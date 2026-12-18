@@ -1,0 +1,19 @@
+{
+  "name": "jj-harness",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Confined coding-agent harness implementing TheHarnesGuide.md, built for Jujutsu (jj) workspaces",
+  "bin": {
+    "jjh": "./src/cli/main.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "lint:imports": "node test/import-boundaries.test.mjs",
+    "replay": "node src/cli/main.mjs replay --fixture fixtures/week1-hello.jsonl --yes --json",
+    "smoke": "node src/cli/main.mjs smoke",
+    "record:fixtures": "node scripts/record-fixtures.mjs"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  }
+}

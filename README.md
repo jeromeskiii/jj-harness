@@ -1,0 +1,137 @@
+# jj-harness (`jjh`)
+
+A confined coding-agent harness implementing `TheHarnesGuide.md` for **Jujutsu (jj)** workspaces. Zero dependencies, Node 24 ESM, headless CLI first.
+
+Built from `/Users/ohmskiii/Builds/Harnesses/jj-harness` · source workspace for the jj integration: `/Users/ohmskiii/Builds/ProjectBuilds/jj`.
+
+## Quickstart
+
+```sh
+cd /Users/ohmskiii/Builds/Harnesses/jj-harness
+
+npm test                                  # 37 tests, all milestones + invariants in CI
+
+# Deterministic offline replay of the recorded Week-1/2 session (writes hello.txt)
+node src/cli/main.mjs replay --fixture fixtures/week1-hello.jsonl --workspace /tmp/demo --yes --json
+
+# Inspect / validate / scrub session logs (not LLM fixtures under fixtures/)
+node src/cli/main.mjs validate ~/.jjh/sessions/<session-id>.jsonl
+node src/cli/main.mjs scrub ~/.jjh/sessions/<session-id>.jsonl --now 2027-12-18T00:00:00Z --out scrubbed.jsonl
+
+# Live provider (OpenAI-compatible)
+JJH_API_KEY=... node src/cli/main.mjs run "Summarize README.md" --provider openai --workspace . --yes
+npm run smoke                             # mandatory pre-release live smoke (fails closed without a key)
+
+# Record a fixture, replay it
+node src/cli/main.mjs run "record me" --provider mock --script script.json --record fixtures/x.jsonl
+node src/cli/main.mjs replay --fixture fixtures/x.jsonl --workspace /tmp/ws --yes
+```
+
+## Layout — one codebase, six modules (D5)
+
+```
+src/session/   D1 event-sourced JSONL log, versioned derive, replay validator, retention, K2 pairing
+src/llm/       D2 LLM seam: normalized streaming deltas + raw JSON arg strings + usage, retry wrapper,
+               mock / OpenAI-compatible / K3 replay-record adapters
+src/tools/     D2 Tools seam: schema validation, canonical JSON results, typed errors, frozen schemas,
+               builtin tools (fs_read, fs_write, fs_glob, process_exec, jj_status, jj_diff, jj_checkpoint)
+src/loop/      D3 minimal Turn/Step loop (~297 lines), four hooks only, no feature flags
+src/runtime/   composition root + hooks: beforeStep (assembly/injection/compaction/cache checks),
+               beforeTool (permission policy), afterTool (truncate/spill/redact/delimit/track mutations),
+               beforeStop (continuation/verification/max steps); FS, Process, Docker sandbox, Config/Secrets
+src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes
+fixtures/      K3 golden fixture (versioned against prompt template; secrets scrubbed at capture)
+scripts/       record-fixtures.mjs, smoke.mjs
+test/          37 node:test cases covering Week 1–4 acceptance + FIND-1 + static import/env gates
+```
+
+Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/runtime/config.mjs` reads `process.env`.
+
+## Decision coverage
+
+| ID | Implementation | Test |
+|---|---|---|
+| **D1** event-sourced log | `session/log.mjs` append-only JSONL, header `deriveVersion`, no authoritative `messages[]`; `session/derive.mjs` versioned derive; compaction events carry `postMessages` snapshot + pre/post hashes; replay validator checks every `llm/request` fingerprint, compaction snapshots and seal | `session.test.mjs`; perturbed log and perturbed derive both fail |
+| **D1** retention | `session/retention.mjs`: raw streams 7d, tool results 30d, skeleton/snapshots 1y, pinned exempt from body windows capped at 90d | `session.test.mjs` |
+| **D2** seams | LLM (`llm/`), FS (`runtime/fs-local.mjs`), Process/Sandbox (`runtime/process-local.mjs`, `runtime/sandbox-docker.mjs`), Tools (`tools/`), Config/Secrets (`runtime/config.mjs`); `AbortSignal` threaded; audit events for every seam side effect | `seams.test.mjs` |
+| **D3** loop + 4 hooks | `loop/loop.mjs` (~297 lines) calls only `beforeStep`, `beforeTool`, `afterTool`, `beforeStop` in `runtime/hooks.mjs` | import-boundaries + e2e |
+| **D4** headless CLI | `cli/main.mjs`: `--json` bounded NDJSON event stream, strict exit codes (0 ok, 1 run/validation, 2 usage, 130 aborted), commands `run/replay/validate/scrub/tools/smoke` | e2e |
+| **D5** modules not packages | single repo, six modules, explicit wiring in `runtime/wire.mjs`, import lint static test | `import-boundaries.test.mjs` |
+| **P1** permissions | `runtime/permissions.mjs` policy object: read-only auto-approve; write gates with persistable `allow_tool` / `allow_path` grants; process/network always gate per call with allowlist; grants/approvals logged as events; throwing check = deny + log + typed error | `tools-permissions.test.mjs` |
+| **P2** compaction | `runtime/compaction.mjs` subsystem: threshold vs effective context window minus margin, turn-boundary only (overflow forced once), recent turns verbatim, pinned files retained, open tool_use/tool_result pairs never compacted across, running model-written summary, payload snapshot event | e2e compaction + `llm.test.mjs` overflow |
+| **S1** containment | FS canonical/realpath containment inside seam, escaping symlinks rejected, glob results re-checked; Process argv arrays only (never shell string), process group kill on timeout, allowlist, cwd confinement; tool results delimited/escaped and never interpolated into system; secret/PII redaction at capture and tool result | `seams.test.mjs`, `tools-permissions.test.mjs` |
+| **E1** errors/retry | `llm/retry.mjs`: jittered backoff on 429/5xx/stream-drop-before-tool_use capped attempts; stream drop after tool_use = repair (no naive retry); schema failures get exactly one repair round-trip then typed tool error; auth/context-overflow/abort fatal; retries logged as `llm/retry` | `llm.test.mjs` |
+| **K1** KV cache | System prompt frozen in one `system` event; deterministic sorted tool schemas frozen in registry; state appended as `context/delta`; `cache/series` records prefix hash + explicit breakpoints; per-request `cache/usage` logs cache hit rate | `llm.test.mjs` |
+| **K2** crash-safe pairing | `session/repair.mjs` synthesizes + logs aborted `tool_result` on resume; real `SIGKILL` mid-tool test resumes cleanly | `session.test.mjs`, `loop.e2e.test.mjs` |
+| **K3** record/replay | `llm/fixture.mjs` replay adapter verifies request/payload hash and prompt-template version; recovers deterministic fixtures; secrets/PII scrubbed at capture; `scripts/smoke.mjs` + `jjh smoke` live gate | `llm.test.mjs`, `loop.e2e.test.mjs` |
+
+## Milestones (all demoable in CI)
+
+- **Week 1** — session log + derive versioning + replay validator + loop + LLM/replay seam + `--json` CLI. Recorded session replays deterministically; validator fails on perturbation.
+- **Week 2** — FS + Process seams with containment, first three tools (`fs_read`, `fs_write`, `fs_glob`), `beforeTool` permission policy. Agent edits files; every side effect in log.
+- **Week 3** — compaction with payload snapshots, error taxonomy, crash-safe pairing. Process killed mid-tool; session resumes cleanly.
+- **Week 4** — Docker sandbox behind Process seam (`DockerProcess`, tested with a shim; needs `docker` for real containers), Config/Secrets seam, cache-hit logging. Same harness local and sandboxed with zero tool changes.
+
+## Jujutsu (jj) integration
+
+Built for jj repositories specifically:
+
+- `jj_status` (read-only, auto-approved), `jj_diff` (read-only, auto-approved), `jj_checkpoint` (`jj new -m <msg>`, process tier — always gated).
+- `jj` binary resolution: `--jj-bin` → `JJH_JJ_BIN` → `/Users/ohmskiii/Builds/ProjectBuilds/jj/target/debug/jj` → `jj` on `PATH`.
+- All jj commands go through the confined Process seam (argv arrays, allowlist, workspace-contained cwd, audit events), so the Docker backend works unchanged.
+- Integration test initializes a temporary jj repo with the built jj binary, runs status/diff/checkpoint through the harness, and asserts the new change is visible in `jj log`.
+
+## Options worth knowing
+
+`run` / `replay`: `--workspace <dir>`, `--provider mock|replay|openai`, `--fixture <file>`, `--script <json>`, `--session <file>`, `--resume <file>`, `--record <file>`, `--yes` / `--auto-write` / `--auto-exec`, `--sandbox local|docker`, `--exec-allowlist a,b,c`, `--pin <file>` (repeatable), `--pinned`, `--context-window`, `--compaction-margin`, `--recent-turns`, `--tool-result-max-bytes`, `--max-steps`, `--verify-argv '<json array>'`, `--goal <text>`, `--json`.
+
+Default approval in non-interactive mode is **deny** (P1 failure default). `replay` defaults to `--yes` so recorded sessions can be replayed unattended; approvals are still logged per call as events.
+
+## Validation (2026-12-18)
+
+Acceptance commands from the Week-1/4 checklist and results:
+
+| Criterion | Command | Result |
+|---|---|---|
+| Unit/e2e suite | `npm test` | **Pass** — 37/37 (36 prior + FIND-1 regression). jj integration needs unrestricted `/tmp` (sandbox blocks `jj git init`). |
+| Import boundaries | `npm run lint:imports` | **Pass** |
+| Deterministic replay | `node src/cli/main.mjs replay --fixture fixtures/week1-hello.jsonl --workspace /tmp/demo --yes --json` | **Pass** — writes `hello.txt`, `validationOk: true` |
+| Live OpenAI turn | `JJH_API_KEY=… node src/cli/main.mjs run "…" --provider openai --workspace <jj-repo> --json` | **Pass (exit 0)** after FIND-1; useful jj status needs a real jj workspace (not a plain git clone of jj sources) and `--yes`/`--auto-exec` for process tools |
+| Live smoke | `JJH_API_KEY=… npm run smoke` | **Pass** — `smoke OK` |
+| Tool inventory | `node src/cli/main.mjs tools` | **Pass** — 7 tools listed |
+| Session validate | `node src/cli/main.mjs validate <session.jsonl>` | **Pass** on `~/.jjh/sessions/*.jsonl`. LLM fixtures under `fixtures/*.jsonl` are **not** session logs (expect `missing header`) |
+| Retention scrub | `node src/cli/main.mjs scrub <session.jsonl> --now 2027-12-18T00:00:00Z --out scrubbed.jsonl` | **Pass** on a real session (streams/results scrubbed) |
+| Record + replay | mock `--record fixtures/x.jsonl` then `replay --fixture fixtures/x.jsonl` | **Pass** |
+
+### Findings addressed
+
+| ID | Severity | Description | Resolution |
+|----|----------|-------------|------------|
+| FIND-1 | Medium | Non-TTY `run` threw inside the approval prompt (`Cannot read properties of undefined (reading 'stdin')`), so process gates logged `PERMISSION_CHECK_FAILED` instead of a clean deny | Forward CLI `io` into `makeApprovalPrompt` and use `io?.stdin?.isTTY`; regression in `test/loop.e2e.test.mjs` |
+| FIND-2 | Low | Docs treated LLM fixtures and session logs interchangeably for `validate`/`scrub` | Documented above; validate/scrub examples require a session path under `~/.jjh/sessions/` |
+
+### How to re-verify
+
+```sh
+npm test
+npm run lint:imports
+node src/cli/main.mjs replay --fixture fixtures/week1-hello.jsonl --workspace /tmp/demo --yes --json
+JJH_API_KEY=… npm run smoke
+# After any run/replay, validate the session path printed in the final/session event:
+node src/cli/main.mjs validate ~/.jjh/sessions/<id>.jsonl
+```
+
+## Remaining risks
+
+- **jj binary / workspace assumptions.** Integration tests hardcode `/Users/ohmskiii/Builds/ProjectBuilds/jj/target/debug/jj`. Live “check jj status” demos need a jj-colocated workspace (`.jj` present), not the jj git source tree alone. `jj` is not required on `PATH` when `--jj-bin` / `JJH_JJ_BIN` / the debug build path resolves.
+- **Approval defaults.** Without `--yes` / `--auto-write` / `--auto-exec`, non-TTY runs deny writes and process/network calls (P1 fail-closed). Operators must opt in explicitly for unattended mutating runs.
+- **Sandbox CI.** Full `npm test` under restricted sandboxes can fail `jj git init` with `EPERM` on `/tmp/.../.git`; re-run with full filesystem permissions. Docker backend is shim-tested; real containers need a local daemon.
+- **Secrets.** `.env.local` / `JJH_API_KEY` must stay out of git. Recording scrubbing covers capture-time secrets in fixtures; do not commit live session logs or scrubbed outputs that may still hold prompt text.
+- **Deferred.** TUI/Web/SDK surfaces (D4/D5), hosted retention policy wiring, and portable jj binary discovery beyond the local debug path.
+
+## Notes / open items (from the guide)
+
+- Headless CLI is the only surface today; TUI/Web/SDK later against the same event stream (D4/D5).
+- Docker path is implemented behind the Process seam and verified with a fake docker shim; real container execution requires a local Docker daemon.
+- Retention numbers are the hosted defaults from D1; wire to policy before any hosted deployment.
+- Week 4 smoke is mandatory before release: `npm run smoke` (requires `JJH_API_KEY` or `OPENAI_API_KEY`, optional `JJH_BASE_URL` / `JJH_MODEL`).

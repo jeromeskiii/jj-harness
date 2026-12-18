@@ -1,0 +1,130 @@
+// Week 4: Docker sandbox behind the Process seam. Same interface as LocalProcess; zero tool changes.
+import { realpathSync } from 'node:fs';
+import { basename, isAbsolute, relative, resolve } from 'node:path';
+import { spawn } from 'node:child_process';
+import {
+  isCommandAllowed,
+  ProcessError,
+  spawnCapture,
+} from './process-local.mjs';
+
+export class DockerProcess {
+  constructor({
+    root,
+    allowlist,
+    audit = () => {},
+    env,
+    image = 'node:24-alpine',
+    dockerBin = 'docker',
+    network = 'none',
+    timeoutMs = 60000,
+    maxBufferBytes = 1024 * 1024,
+    killGraceMs = 500,
+    spawnFn = spawn,
+  }) {
+    this.root = realpathSync(root);
+    this.allowlist = [...(allowlist ?? [])];
+    this.audit = audit;
+    this.env = env;
+    this.image = image;
+    this.dockerBin = dockerBin;
+    this.network = network;
+    this.timeoutMs = timeoutMs;
+    this.maxBufferBytes = maxBufferBytes;
+    this.killGraceMs = killGraceMs;
+    this.spawnFn = spawnFn;
+    this.kind = 'docker';
+    this._seq = 0;
+  }
+
+  _resolveCwd(cwd = '.') {
+    const candidate = isAbsolute(cwd) ? resolve(cwd) : resolve(this.root, cwd);
+    const rel = relative(this.root, candidate);
+    if (rel.startsWith('..') || isAbsolute(rel)) {
+      throw new ProcessError('PROCESS_CWD_ESCAPE', `cwd escapes workspace root: ${cwd}`);
+    }
+    return { rel: rel.split('\\').join('/') || '.' };
+  }
+
+  async exec({ argv, cwd = '.', timeoutMs, signal, stdin } = {}) {
+    if (!Array.isArray(argv) || argv.length === 0 || argv.some((a) => typeof a !== 'string')) {
+      throw new ProcessError('PROCESS_INVALID_ARGV', 'argv must be a non-empty array of strings');
+    }
+    if (!isCommandAllowed(argv[0], this.allowlist)) {
+      throw new ProcessError('PROCESS_NOT_ALLOWED', `command not in allowlist: ${argv[0]}`, { allowlist: this.allowlist });
+    }
+    const cwdInfo = this._resolveCwd(cwd);
+    const name = `jjh-${process.pid}-${++this._seq}-${Date.now()}`;
+    const dockerArgv = [
+      this.dockerBin,
+      'run',
+      '--rm',
+      '-i',
+      '--name',
+      name,
+      '--network',
+      this.network,
+      '-v',
+      `${this.root}:/workspace:rw`,
+      '-w',
+      `/workspace${cwdInfo.rel === '.' ? '' : '/' + cwdInfo.rel}`,
+      '-e',
+      'HOME=/workspace',
+      this.image,
+      ...argv,
+    ];
+    const result = await spawnCapture({
+      argv: dockerArgv,
+      cwd: this.root,
+      env: this.env,
+      timeoutMs: timeoutMs ?? this.timeoutMs,
+      signal,
+      stdin,
+      maxBufferBytes: this.maxBufferBytes,
+      killGraceMs: this.killGraceMs,
+      spawnFn: this.spawnFn,
+    });
+    if (result.spawnError) {
+      throw new ProcessError('PROCESS_SPAWN_FAILED', `failed to spawn docker: ${result.spawnError.message}`);
+    }
+    if (result.timedOut || result.aborted) {
+      // Best effort container cleanup; docker client group was already signalled.
+      try {
+        const cleanup = this.spawnFn(this.dockerBin, ['kill', name], { stdio: 'ignore' });
+        cleanup?.on?.('error', () => {});
+      } catch {
+        /* ignore */
+      }
+    }
+    const out = {
+      argv,
+      cwd: cwdInfo.rel,
+      exitCode: result.exitCode,
+      signal: result.signal,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      timedOut: result.timedOut,
+      aborted: result.aborted,
+      durationMs: result.durationMs,
+      truncated: result.truncated,
+    };
+    this.audit({
+      type: 'process/exec',
+      data: {
+        sandbox: 'docker',
+        image: this.image,
+        containerName: name,
+        argv,
+        cwd: cwdInfo.rel,
+        exitCode: out.exitCode,
+        signal: out.signal,
+        timedOut: out.timedOut,
+        aborted: out.aborted,
+        durationMs: out.durationMs,
+        stdoutBytes: result.totalBytes.stdout,
+        stderrBytes: result.totalBytes.stderr,
+      },
+    });
+    return out;
+  }
+}

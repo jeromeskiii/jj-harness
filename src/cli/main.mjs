@@ -1,0 +1,391 @@
+#!/usr/bin/env node
+// D4: Headless CLI with --json NDJSON streaming and strict exit codes. Thin surface over the event stream.
+import { readFileSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import { createInterface } from 'node:readline/promises';
+import { createRuntime } from '../runtime/wire.mjs';
+import { SessionLog, boundEvent } from '../session/log.mjs';
+import { validateReplay } from '../session/derive.mjs';
+import { applyRetention } from '../session/retention.mjs';
+import { loadFixture } from '../llm/fixture.mjs';
+import { createToolRegistry } from '../tools/registry.mjs';
+import { createBuiltinTools } from '../tools/builtin.mjs';
+import { Config } from '../runtime/config.mjs';
+
+export const EXIT = { OK: 0, RUN_ERROR: 1, USAGE: 2, ABORTED: 130 };
+
+const BOOLEAN = new Set([
+  'json',
+  'yes',
+  'help',
+  'version',
+  'pinned',
+  'skip-repair',
+  'no-seal',
+  'list-tools',
+]);
+const MULTI = new Set(['pin', 'grant']);
+
+class CliError extends Error {
+  constructor(message, exit = EXIT.USAGE, code = 'CLI_USAGE') {
+    super(message);
+    this.exit = exit;
+    this.code = code;
+  }
+}
+
+function parseArgs(argv) {
+  const options = { _: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--') {
+      options._.push(...argv.slice(i + 1));
+      break;
+    }
+    if (!arg.startsWith('--')) {
+      options._.push(arg);
+      continue;
+    }
+    let name = arg.slice(2);
+    let value;
+    const eq = name.indexOf('=');
+    if (eq !== -1) {
+      value = name.slice(eq + 1);
+      name = name.slice(0, eq);
+    }
+    if (BOOLEAN.has(name)) {
+      options[name] = value === undefined ? true : value !== 'false';
+    } else if (value !== undefined) {
+      if (MULTI.has(name)) (options[name] ??= []).push(value);
+      else options[name] = value;
+    } else {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith('--')) {
+        if (MULTI.has(name)) (options[name] ??= []).push(true);
+        else options[name] = true;
+      } else {
+        i++;
+        if (MULTI.has(name)) (options[name] ??= []).push(next);
+        else options[name] = next;
+      }
+    }
+  }
+  return options;
+}
+
+function num(value, fallback) {
+  if (value === undefined) return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n)) throw new CliError(`expected number, got ${value}`);
+  return n;
+}
+
+function makeApprovalPrompt({ yes = false, autoWrite = false, autoExec = false, io }) {
+  return async (req) => {
+    if (req.tier === 'write' && (yes || autoWrite)) return 'allow_tool';
+    if ((req.tier === 'process' || req.tier === 'network') && (yes || autoExec)) return 'allow_once';
+    // Non-interactive / missing io must fail closed with a clean deny (FIND-1).
+    if (io?.stdin?.isTTY) {
+      const rl = createInterface({ input: io.stdin, output: io.stderr });
+      try {
+        const target =
+          req.tier === 'write'
+            ? `write ${req.path} (${req.tool})`
+            : `${req.tier} call: ${(req.argv ?? [req.tool]).join(' ')}`;
+        const answer = (await rl.question(`Approve ${target}? [y]once [a]lways [p]ath [n]o: `)).trim().toLowerCase();
+        if (answer === 'y' || answer === 'yes') return 'allow_once';
+        if (answer === 'a' || answer === 'always') return req.tier === 'write' ? 'allow_tool' : 'allow_once';
+        if (answer === 'p' || answer === 'path') return 'allow_path';
+        return 'deny';
+      } finally {
+        rl.close();
+      }
+    }
+    return 'deny';
+  };
+}
+
+function writeLine(io, text) {
+  io.stdout.write(text + '\n');
+}
+
+function buildRuntimeOptions(opts, extra = {}) {
+  const prompt = opts._.slice(1).join(' ') || opts.prompt || extra.prompt;
+  const options = {
+    workspaceRoot: opts.workspace,
+    sessionPath: opts.session,
+    resumePath: opts.resume,
+    provider: opts.provider ?? extra.provider ?? 'mock',
+    fixturePath: opts.fixture,
+    recordFixturePath: opts.record,
+    model: opts.model,
+    apiKey: opts['api-key'],
+    baseUrl: opts['base-url'],
+    maxAttempts: num(opts['max-attempts'], undefined),
+    baseDelayMs: num(opts['base-delay-ms'], undefined),
+    contextWindow: num(opts['context-window'], undefined),
+    compactionMargin: num(opts['compaction-margin'], undefined),
+    recentTurns: num(opts['recent-turns'], undefined),
+    toolResultMaxBytes: num(opts['tool-result-max-bytes'], undefined),
+    maxSteps: num(opts['max-steps'], undefined),
+    maxContinuations: num(opts['max-continuations'], undefined),
+    goal: opts.goal,
+    pinned: opts.pinned,
+    pinnedFiles: opts.pin ?? [],
+    sandbox: opts.sandbox,
+    dockerImage: opts['docker-image'],
+    dockerBin: opts['docker-bin'],
+    jjBin: opts['jj-bin'],
+    sessionDir: opts['session-dir'],
+    promptTemplateVersion: undefined,
+    skipRepair: opts['skip-repair'],
+    seal: !opts['no-seal'],
+    prompt,
+    approvalPrompt: makeApprovalPrompt({
+      yes: opts.yes ?? extra.yes ?? false,
+      autoWrite: opts['auto-write'] ?? false,
+      autoExec: opts['auto-exec'] ?? false,
+      io: extra.io,
+    }),
+  };
+  if (opts['exec-allowlist']) {
+    options.execAllowlist = String(opts['exec-allowlist'])
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  if (opts.script) {
+    options.script = JSON.parse(readFileSync(opts.script, 'utf8'));
+  }
+  if (opts.verifyArgv) {
+    try {
+      options.verifyArgv = JSON.parse(opts.verifyArgv);
+    } catch {
+      options.verifyArgv = String(opts.verifyArgv).split(/\s+/);
+    }
+  }
+  return { options, prompt };
+}
+
+async function runCommand(opts, io, extra = {}) {
+  // Forward CLI io so approval prompts can detect TTY without throwing (FIND-1).
+  const { options, prompt } = buildRuntimeOptions(opts, { ...extra, io });
+  if (!prompt && options.provider !== 'replay') throw new CliError('missing prompt (usage: jjh run "prompt")');
+  const runtime = createRuntime(options);
+  if (options.provider === 'replay' && extra.assertExhausted) runtime.inner.assertExhausted = true;
+  const json = Boolean(opts.json);
+  let streamed = 0;
+  if (json) {
+    runtime.session.subscribe((event) => {
+      streamed++;
+      writeLine(io, JSON.stringify(boundEvent(event, { maxString: 512, maxArray: 16 })));
+    });
+    writeLine(io, JSON.stringify({ type: 'session', sessionId: runtime.session.header.sessionId, path: runtime.session.path }));
+  }
+  const controller = new AbortController();
+  let result;
+  try {
+    result = await runtime.run({ text: prompt, signal: controller.signal });
+  } catch (err) {
+    if (json) {
+      writeLine(io, JSON.stringify({ type: 'error', code: err.code ?? 'RUNTIME_ERROR', message: err.message }));
+    } else {
+      io.stderr.write(`error: ${err.message}\n`);
+    }
+    if (opts.record && runtime.fixture) {
+      try {
+        writeFileSync(opts.record, JSON.stringify(runtime.fixture()));
+      } catch {
+        /* ignore */
+      }
+    }
+    return { exitCode: err?.exit ?? EXIT.RUN_ERROR, result: null, runtime };
+  }
+  let validation = null;
+  if (opts.validate || extra.validate || options.provider === 'replay') {
+    validation = validateReplay(runtime.session.entries());
+  }
+  const exitCode = !result.ok ? (result.stopReason === 'aborted' ? EXIT.ABORTED : EXIT.RUN_ERROR) : validation && !validation.ok ? EXIT.RUN_ERROR : EXIT.OK;
+  if (json) {
+    writeLine(
+      io,
+      JSON.stringify({
+        type: 'final',
+        ok: result.ok && (!validation || validation.ok),
+        exitCode,
+        sessionId: runtime.session.header.sessionId,
+        sessionPath: runtime.session.path,
+        text: result.text,
+        stopReason: result.stopReason,
+        steps: result.steps,
+        validationOk: validation ? validation.ok : null,
+      }),
+    );
+  } else {
+    if (result.text) writeLine(io, result.text);
+    if (validation && !validation.ok) {
+      io.stderr.write(`validation failed: ${validation.errors.map((e) => e.message).join('; ')}\n`);
+    }
+    if (result.error) io.stderr.write(`error: ${result.error.code}: ${result.error.message}\n`);
+  }
+  return { exitCode, result, runtime, validation };
+}
+
+async function replayCommand(opts, io) {
+  if (!opts.fixture) throw new CliError('replay requires --fixture <path>');
+  const fixture = loadFixture(opts.fixture);
+  const prompt = opts.prompt ?? fixture.header.prompt ?? opts._.slice(1).join(' ');
+  const merged = { ...opts, provider: 'replay', prompt, yes: opts.yes ?? true };
+  return runCommand(merged, io, {
+    provider: 'replay',
+    prompt,
+    yes: opts.yes ?? true,
+    validate: true,
+    assertExhausted: true,
+  });
+}
+
+function readSession(path) {
+  if (!path) throw new CliError('missing session path');
+  const text = readFileSync(path, 'utf8');
+  const lines = text.split('\n').filter((l) => l.trim());
+  return lines.map((l) => JSON.parse(l));
+}
+
+function validateCommand(opts, io) {
+  const entries = readSession(opts._[1] ?? opts.session);
+  const report = validateReplay(entries);
+  if (opts.json) writeLine(io, JSON.stringify(report));
+  else writeLine(io, report.ok ? `OK (${report.checks.length} checks)` : `FAILED (${report.errors.length} errors)`);
+  if (!report.ok && !opts.json) for (const err of report.errors) io.stderr.write(`- ${err.message}\n`);
+  return report.ok ? EXIT.OK : EXIT.RUN_ERROR;
+}
+
+function scrubCommand(opts, io) {
+  const entries = readSession(opts._[1] ?? opts.session);
+  const now = opts.now ? Date.parse(opts.now) : Date.now();
+  if (Number.isNaN(now)) throw new CliError(`invalid --now: ${opts.now}`);
+  const result = applyRetention(entries, { now, pinnedOverride: opts.pinned ? true : undefined });
+  if (opts.out) writeFileSync(opts.out, result.entries.map((e) => JSON.stringify(e)).join('\n') + '\n', 'utf8');
+  const report = { ok: true, summary: result.summary, out: opts.out ?? null };
+  if (opts.json) writeLine(io, JSON.stringify(report));
+  else {
+    writeLine(
+      io,
+      `scrubbed ${result.summary.scrubbedStreams} raw streams, ${result.summary.scrubbedToolResults} tool results; pinExpired=${result.summary.pinExpired}`,
+    );
+  }
+  return EXIT.OK;
+}
+
+function toolsCommand(opts, io) {
+  const registry = createToolRegistry(createBuiltinTools());
+  const rows = registry.tools().map((t) => ({ name: t.name, tier: t.tier, description: t.description }));
+  if (opts.json) writeLine(io, JSON.stringify(rows));
+  else for (const r of rows) writeLine(io, `${r.name}\t${r.tier}\t${r.description}`);
+  return EXIT.OK;
+}
+
+async function smokeCommand(opts, io) {
+  const cfg = Config.load({ workspaceRoot: opts.workspace });
+  if (!cfg.apiKey) {
+    io.stderr.write('live smoke requires JJH_API_KEY or OPENAI_API_KEY\n');
+    return EXIT.USAGE;
+  }
+  const nonce = `SMOKE-${randomUUID().slice(0, 8)}`;
+  const prompt = `Return exactly this token and nothing else: ${nonce}`;
+  const merged = { ...opts, _: ['smoke', prompt], provider: 'openai', prompt, json: true, yes: true };
+  const before = [];
+  const captureIo = {
+    ...io,
+    stdout: { write: (line) => before.push(line) },
+  };
+  const { exitCode, result, runtime } = await runCommand(merged, captureIo, { provider: 'openai', prompt });
+  const final = before.map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l)).find((r) => r.type === 'final');
+  const expected = final?.text?.trim() === nonce;
+  if (opts.json) writeLine(io, JSON.stringify({ type: 'smoke', ok: exitCode === EXIT.OK && expected, nonce, got: final?.text }));
+  else writeLine(io, exitCode === EXIT.OK && expected ? `smoke OK (${nonce})` : `smoke FAILED (got ${JSON.stringify(final?.text)})`);
+  return exitCode === EXIT.OK && expected ? EXIT.OK : EXIT.RUN_ERROR;
+}
+
+const HELP = `jjh — confined coding-agent harness (TheHarnesGuide.md)
+
+Usage:
+  jjh run "<prompt>" [options]            Run one turn with a provider
+  jjh replay --fixture <file> [options]   Deterministic offline replay + validator
+  jjh validate <session.jsonl> [--json]   Replay-validate a session log
+  jjh scrub <session.jsonl> [--out f] [--now ISO] [--json]
+  jjh tools [--json]                      List tools and permission tiers
+  jjh smoke [--json]                      Live provider smoke test (requires API key)
+
+Run options:
+  --workspace <dir>        Confined workspace root (default cwd)
+  --provider mock|replay|openai
+  --fixture <file>         Fixture for replay
+  --script <json>          Scripted mock responses
+  --session <file>         Session log path (.jsonl)
+  --resume <file>          Resume an existing session (crash-safe pairing)
+  --record <file>          Record LLM exchanges into a replay fixture
+  --yes                    Auto-approve writes (session) and allowed process calls (per call)
+  --auto-write             Auto-approve workspace writes only
+  --auto-exec              Auto-approve allowlisted process calls only
+  --sandbox local|docker   Process seam backend (default local)
+  --exec-allowlist a,b,c   Per-call process allowlist
+  --pin <path>             Pin a file into context (repeatable)
+  --pinned                 Exempt this session's bodies from retention (90d cap)
+  --context-window <n>     Model effective context window (tokens)
+  --compaction-margin <n>  Compaction margin (tokens)
+  --recent-turns <n>       Recent turns kept verbatim by compaction
+  --tool-result-max-bytes <n>
+  --max-steps <n>          Step cap per turn
+  --verify-argv <json>     Post-edit verification argv array
+  --goal <text>            Goal metadata
+  --json                   Stream bounded NDJSON events + final record
+`;
+
+export async function main(argv = process.argv.slice(2), io = { stdout: process.stdout, stderr: process.stderr, stdin: process.stdin }) {
+  const opts = parseArgs(argv);
+  const command = opts._[0] ?? (opts.version ? 'version' : opts.help ? 'help' : undefined);
+  try {
+    switch (command) {
+      case 'version':
+        writeLine(io, 'jjh 0.1.0');
+        return EXIT.OK;
+      case 'help':
+      case undefined:
+        writeLine(io, HELP);
+        return EXIT.OK;
+      case 'run': {
+        const res = await runCommand(opts, io, { provider: opts.provider ?? 'mock' });
+        return res.exitCode;
+      }
+      case 'replay':
+        return (await replayCommand(opts, io)).exitCode;
+      case 'validate':
+        return validateCommand(opts, io);
+      case 'scrub':
+        return scrubCommand(opts, io);
+      case 'tools':
+        return toolsCommand(opts, io);
+      case 'smoke':
+        return await smokeCommand(opts, io);
+      default:
+        throw new CliError(`unknown command: ${command}`);
+    }
+  } catch (err) {
+    const exit = err instanceof CliError ? err.exit : EXIT.RUN_ERROR;
+    if (opts.json) {
+      writeLine(io, JSON.stringify({ type: 'error', code: err.code ?? 'ERROR', message: err.message }));
+    } else {
+      io.stderr.write(`error: ${err.message}\n`);
+    }
+    return exit;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().then((code) => {
+    process.exitCode = code;
+  });
+}
