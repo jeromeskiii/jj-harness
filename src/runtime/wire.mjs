@@ -1,0 +1,211 @@
+// D5: explicit composition root wiring the six modules with Disposable/AbortController lifecycles.
+import { join } from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { Config } from './config.mjs';
+import { LocalFs } from './fs-local.mjs';
+import { LocalProcess } from './process-local.mjs';
+import { DockerProcess } from './sandbox-docker.mjs';
+import { PermissionPolicy, DEFAULT_PROMPT } from './permissions.mjs';
+import { CompactionSubsystem } from './compaction.mjs';
+import { createHooks } from './hooks.mjs';
+import { SYSTEM_PROMPT, PROMPT_TEMPLATE_VERSION } from './prompts.mjs';
+import { SessionLog } from '../session/log.mjs';
+import { repairToolPairing } from '../session/repair.mjs';
+import { toolsFingerprint } from '../session/derive.mjs';
+import { createToolRegistry } from '../tools/registry.mjs';
+import { createBuiltinTools } from '../tools/builtin.mjs';
+import { createLoop } from '../loop/loop.mjs';
+import { RetryingLlmAdapter } from '../llm/retry.mjs';
+import { MockLlmAdapter } from '../llm/adapters/mock.mjs';
+import { OpenAiCompatibleAdapter } from '../llm/adapters/openai.mjs';
+import {
+  ReplayLlmAdapter,
+  RecordingLlmAdapter,
+  loadFixture,
+  serializeFixture,
+} from '../llm/fixture.mjs';
+
+export function createRuntime(options = {}) {
+  const config = Config.load(options);
+  const redactor = config.redactor;
+
+  const tools = createToolRegistry(createBuiltinTools());
+  const toolsHash = toolsFingerprint(tools.definitions());
+
+  const sessionId = options.resumePath
+    ? undefined
+    : options.sessionId ?? randomUUID();
+  const sessionPath =
+    options.resumePath ??
+    options.sessionPath ??
+    join(config.sessionDir, `${sessionId}.jsonl`);
+
+  let session;
+  if (options.resumePath) {
+    session = SessionLog.open({ path: options.resumePath, redact: redactor.redact, now: options.now });
+  } else {
+    session = SessionLog.create({
+      path: sessionPath,
+      workspaceRoot: config.workspaceRoot,
+      model: options.model ?? config.model,
+      pinned: config.pinned,
+      toolsHash,
+      sessionId,
+      now: options.now,
+      redact: redactor.redact,
+    });
+  }
+
+  // Provider adapter (D2 LLM seam) + E1 retry wrapper (retries live in the seam, not the loop).
+  let inner;
+  if (config.provider === 'replay') {
+    const fixture = options.fixture ?? loadFixture(options.fixturePath);
+    inner = new ReplayLlmAdapter({
+      fixture,
+      promptTemplateVersion: options.promptTemplateVersion ?? PROMPT_TEMPLATE_VERSION,
+      toolsHash,
+      assertExhausted: options.assertFixtureExhausted ?? false,
+    });
+  } else if (config.provider === 'openai') {
+    inner = new OpenAiCompatibleAdapter({
+      baseUrl: config.baseUrl,
+      apiKey: config.apiKey,
+      model: options.model ?? config.model,
+      fetchImpl: options.fetchImpl,
+    });
+  } else if (config.provider === 'mock') {
+    inner = new MockLlmAdapter({ script: options.script ?? [{ kind: 'stream', text: 'ok' }] });
+  } else {
+    throw new Error(`unknown provider: ${config.provider}`);
+  }
+
+  const retrying = new RetryingLlmAdapter({
+    inner,
+    maxAttempts: options.maxAttempts ?? 3,
+    baseDelayMs: options.baseDelayMs ?? 200,
+    maxDelayMs: options.maxDelayMs ?? 2000,
+    sleep: options.sleep,
+    random: options.random,
+    onRetry: (info) => session.append('llm/retry', info),
+  });
+
+  let recorder = null;
+  let llm = retrying;
+  if (options.recordFixturePath || options.recordFixture) {
+    recorder = new RecordingLlmAdapter({
+      inner: retrying,
+      redactor: (v) => redactor.redact(v),
+      header: {
+        promptTemplateVersion: PROMPT_TEMPLATE_VERSION,
+        model: options.model ?? config.model,
+        toolsHash,
+        prompt: options.prompt,
+        goal: config.goal,
+        recordedAt: options.recordedAt ?? session.header.createdAt,
+      },
+    });
+    llm = recorder;
+  }
+
+  // System prefix is logged first so derive keeps system at index 0 (K1 frozen prefix).
+  if (session.find('system').length === 0) {
+    session.append('system', {
+      text: SYSTEM_PROMPT,
+      templateVersion: PROMPT_TEMPLATE_VERSION,
+      toolsHash,
+      toolNames: tools.names(),
+    });
+  }
+
+  // Seams (D2) — all side effects go through these, and all are audited into the session log.
+  const audit = (event) => session.append(event.type, event.data);
+  const fs = new LocalFs({
+    root: config.workspaceRoot,
+    audit,
+    maxReadBytes: config.maxReadBytes,
+  });
+  const proc =
+    config.sandbox === 'docker'
+      ? new DockerProcess({
+          root: config.workspaceRoot,
+          allowlist: config.allowlist,
+          audit,
+          env: config.childEnv,
+          image: config.dockerImage,
+          dockerBin: config.dockerBin,
+          spawnFn: options.spawnFn,
+        })
+      : new LocalProcess({
+          root: config.workspaceRoot,
+          allowlist: config.allowlist,
+          audit,
+          env: config.childEnv,
+          spawnFn: options.spawnFn,
+        });
+
+  const permissions = new PermissionPolicy({
+    session,
+    config,
+    prompt: options.approvalPrompt ?? DEFAULT_PROMPT,
+  });
+  const compaction = new CompactionSubsystem({ config, session, llm });
+  const hooks = createHooks({
+    session,
+    fs,
+    process: proc,
+    tools,
+    permissions,
+    compaction,
+    config,
+    redactor,
+    llm,
+  });
+  const loop = createLoop({ session, llm, tools, hooks, config, fs, process: proc });
+
+  // Pinned files: read once through FS seam, captured as context/pin events (retained by compaction).
+  const existingPins = new Set(session.find('context/pin').map((e) => e.data?.path));
+  for (const pinPath of config.pinnedFiles) {
+    if (existingPins.has(pinPath)) continue;
+    const file = fs.read(pinPath);
+    session.append('context/pin', { path: file.path, content: file.content });
+  }
+
+  if (options.resumePath && !options.skipRepair) {
+    repairToolPairing(session);
+  }
+
+  let sealed = false;
+  async function run({ text, signal, seal = options.seal ?? true } = {}) {
+    const result = await loop.runTurn({ text, signal });
+    if (options.assertFixtureExhausted && typeof inner.assertDrained === 'function') {
+      inner.assertDrained();
+    }
+    if (options.recordFixturePath) {
+      const fixture = recorder.toFixture();
+      writeFileSync(options.recordFixturePath, serializeFixture(fixture), 'utf8');
+    }
+    if (options.recordFixture) options.recordFixture(recorder?.toFixture());
+    if (seal && !sealed) {
+      sealed = true;
+      session.seal();
+    }
+    return result;
+  }
+
+  return {
+    config,
+    session,
+    llm,
+    inner,
+    tools,
+    fs,
+    process: proc,
+    permissions,
+    compaction,
+    hooks,
+    loop,
+    run,
+    fixture: () => recorder?.toFixture(),
+  };
+}

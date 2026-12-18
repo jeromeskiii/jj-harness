@@ -1,0 +1,155 @@
+// D2: Tools call seams only (ctx.fs / ctx.process); never providers or fs directly.
+import { ToolError, TOOL_CODES } from './registry.mjs';
+
+const obj = (properties, required = Object.keys(properties)) => ({
+  type: 'object',
+  properties,
+  required,
+  additionalProperties: false,
+});
+
+const jjOk = (ctx) => ctx?.config?.jjBin ?? 'jj';
+
+export function createBuiltinTools() {
+  return [
+    {
+      name: 'fs_read',
+      description: 'Read a UTF-8 text file inside the confined workspace.',
+      parameters: obj({ path: { type: 'string', minLength: 1 } }),
+      tier: 'readonly',
+      scope: (args) => args.path,
+      async execute(args, ctx) {
+        return ctx.fs.read(args.path, { signal: ctx.signal });
+      },
+      renderUi(result) {
+        if (result.truncated) return { summary: `read ${result.path} (${result.bytes} bytes, truncated)` };
+        return { summary: `read ${result.path} (${result.bytes} bytes)` };
+      },
+    },
+    {
+      name: 'fs_write',
+      description: 'Write UTF-8 text to a file inside the confined workspace (creates parent dirs).',
+      parameters: obj({
+        path: { type: 'string', minLength: 1 },
+        content: { type: 'string' },
+      }),
+      tier: 'write',
+      scope: (args) => args.path,
+      mutates: true,
+      async execute(args, ctx) {
+        return ctx.fs.write(args.path, args.content, { signal: ctx.signal });
+      },
+      renderUi(result) {
+        return { summary: `wrote ${result.path} (${result.bytes} bytes)` };
+      },
+    },
+    {
+      name: 'fs_glob',
+      description: 'List workspace files matching a glob pattern (support * and **).',
+      parameters: obj({ pattern: { type: 'string', minLength: 1 } }),
+      tier: 'readonly',
+      async execute(args, ctx) {
+        const matches = ctx.fs.glob(args.pattern, { signal: ctx.signal });
+        return { pattern: args.pattern, count: matches.length, matches };
+      },
+      renderUi(result) {
+        return { summary: `glob ${result.pattern}: ${result.count} matches` };
+      },
+    },
+    {
+      name: 'process_exec',
+      description: 'Execute an allowlisted command with an argv array (no shell), confined to the workspace.',
+      parameters: obj({
+        argv: { type: 'array', items: { type: 'string' }, minItems: 1 },
+        cwd: { type: 'string' },
+        timeoutMs: { type: 'integer', minimum: 100 },
+      }, ['argv']),
+      tier: 'process',
+      command: (args) => args.argv,
+      singleton: true,
+      async execute(args, ctx) {
+        return ctx.process.exec({
+          argv: args.argv,
+          cwd: args.cwd ?? '.',
+          timeoutMs: args.timeoutMs,
+          signal: ctx.signal,
+        });
+      },
+      renderUi(result) {
+        const status = result.timedOut
+          ? 'timeout'
+          : result.aborted
+            ? 'aborted'
+            : `exit ${result.exitCode}`;
+        return { summary: `process ${status}`, stdoutBytes: result.stdout?.length ?? 0 };
+      },
+    },
+    {
+      name: 'jj_status',
+      description: 'Show jj working-copy status read-only (Jujutsu VCS).',
+      parameters: obj({}),
+      tier: 'readonly',
+      command: (args, config) => [jjOk({ config }), '--color=never', 'status'],
+      async execute(args, ctx) {
+        const out = await ctx.process.exec({
+          argv: [jjOk(ctx), '--color=never', 'status'],
+          cwd: '.',
+          signal: ctx.signal,
+        });
+        return {
+          exitCode: out.exitCode,
+          stdout: out.stdout,
+          stderr: out.stderr,
+          timedOut: out.timedOut,
+        };
+      },
+      renderUi(result) {
+        return { summary: `jj status exit ${result.exitCode}` };
+      },
+    },
+    {
+      name: 'jj_diff',
+      description: 'Show jj working-copy diff read-only (Jujutsu VCS).',
+      parameters: obj({ revset: { type: 'string' } }, []),
+      tier: 'readonly',
+      async execute(args, ctx) {
+        const argv = [jjOk(ctx), '--color=never', 'diff', '--git'];
+        if (args.revset) argv.push('-r', args.revset);
+        const out = await ctx.process.exec({ argv, cwd: '.', signal: ctx.signal });
+        return {
+          exitCode: out.exitCode,
+          stdout: out.stdout,
+          stderr: out.stderr,
+          timedOut: out.timedOut,
+        };
+      },
+      renderUi(result) {
+        return { summary: `jj diff exit ${result.exitCode}` };
+      },
+    },
+    {
+      name: 'jj_checkpoint',
+      description: 'Create a new jj change with the given description to checkpoint work (Jujutsu VCS).',
+      parameters: obj({ message: { type: 'string', minLength: 1 } }),
+      tier: 'process',
+      command: (args, config) => [jjOk({ config }), '--color=never', 'new', '-m', args.message],
+      mutates: true,
+      async execute(args, ctx) {
+        const out = await ctx.process.exec({
+          argv: [jjOk(ctx), '--color=never', 'new', '-m', args.message],
+          cwd: '.',
+          signal: ctx.signal,
+        });
+        return {
+          exitCode: out.exitCode,
+          stdout: out.stdout,
+          stderr: out.stderr,
+          timedOut: out.timedOut,
+        };
+      },
+      renderUi(result) {
+        return { summary: `jj checkpoint exit ${result.exitCode}` };
+      },
+    },
+  ];
+}

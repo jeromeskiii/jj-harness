@@ -1,0 +1,408 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { main } from '../src/cli/main.mjs';
+import { createRuntime } from '../src/runtime/wire.mjs';
+import { deriveMessages, validateReplay } from '../src/session/derive.mjs';
+import { findDanglingToolCalls } from '../src/session/repair.mjs';
+import { CompactionSubsystem } from '../src/runtime/compaction.mjs';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const FIXTURE = join(ROOT, 'fixtures', 'week1-hello.jsonl');
+const JJ_BIN = '/Users/ohmskiii/Builds/ProjectBuilds/jj/target/debug/jj';
+
+function tempWs(prefix = 'jjh-e2e-') {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+function captureIo() {
+  const out = [];
+  const err = [];
+  return {
+    io: {
+      stdout: { write: (s) => out.push(s) },
+      stderr: { write: (s) => err.push(s) },
+      stdin: { isTTY: false },
+    },
+    out,
+    err,
+    stdoutText: () => out.join(''),
+    stderrText: () => err.join(''),
+  };
+}
+
+test('Week 1 acceptance: recorded session replays deterministically and validator fails on perturbation', async () => {
+  const ws1 = tempWs();
+  const ws2 = tempWs();
+  const s1 = join(ws1, 'session.jsonl');
+  const s2 = join(ws2, 'session.jsonl');
+  const cap1 = captureIo();
+  const exit1 = await main(
+    ['replay', '--fixture', FIXTURE, '--workspace', ws1, '--yes', '--json', '--session', s1],
+    cap1.io,
+  );
+  assert.equal(exit1, 0, cap1.stderrText());
+  const final1 = JSON.parse(cap1.out.join('').trim().split('\n').at(-1));
+  assert.equal(final1.type, 'final');
+  assert.equal(final1.ok, true);
+  assert.equal(final1.validationOk, true);
+  assert.equal(final1.text, 'Done: hello.txt contains hello world.');
+  assert.equal(readFileSync(join(ws1, 'hello.txt'), 'utf8'), 'hello world\n');
+
+  const cap2 = captureIo();
+  const exit2 = await main(
+    ['replay', '--fixture', FIXTURE, '--workspace', ws2, '--yes', '--json', '--session', s2],
+    cap2.io,
+  );
+  assert.equal(exit2, 0, cap2.stderrText());
+  const entries1 = readFileSync(s1, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const entries2 = readFileSync(s2, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(
+    entries1.filter((e) => e.type === 'llm/request').map((e) => e.data.payloadHash),
+    entries2.filter((e) => e.type === 'llm/request').map((e) => e.data.payloadHash),
+  );
+  assert.deepEqual(deriveMessages(entries1), deriveMessages(entries2));
+  assert.equal(validateReplay(entries1).ok, true);
+
+  // CLI validate passes then fails on a perturbed tool result body.
+  const cap3 = captureIo();
+  assert.equal(await main(['validate', s1, '--json'], cap3.io), 0);
+  const tampered = JSON.parse(JSON.stringify(entries1));
+  tampered.find((e) => e.type === 'tool/result').data.content = tampered.find((e) => e.type === 'tool/result').data.content.replace('hello', 'PERTURBED');
+  const tamperedPath = join(ws1, 'tampered.jsonl');
+  writeFileSync(tamperedPath, tampered.map((e) => JSON.stringify(e)).join('\n') + '\n');
+  const cap4 = captureIo();
+  assert.equal(await main(['validate', tamperedPath, '--json'], cap4.io), 1);
+  const report = JSON.parse(cap4.stdoutText());
+  assert.equal(report.ok, false);
+  assert.ok(report.errors.some((e) => e.message.includes('payload fingerprint mismatch')));
+});
+
+test('D4: --json NDJSON is bounded, strict exit codes, and every side effect is in the log', async () => {
+  const ws = tempWs();
+  const session = join(ws, 's.jsonl');
+  const cap = captureIo();
+  const exit = await main(
+    ['replay', '--fixture', FIXTURE, '--workspace', ws, '--yes', '--json', '--session', session],
+    cap.io,
+  );
+  assert.equal(exit, 0);
+  const lines = cap.out.join('').trim().split('\n');
+  for (const line of lines) {
+    assert.ok(line.length <= 16384, `bounded NDJSON line, got ${line.length}`);
+    JSON.parse(line); // every line valid JSON
+  }
+  const types = lines.map((l) => JSON.parse(l).type);
+  assert.ok(types.includes('tool/call'));
+  assert.ok(types.includes('tool/result'));
+  assert.ok(types.includes('final'));
+
+  const entries = readFileSync(session, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const sessionEvents = entries.slice(1);
+  assert.equal(sessionEvents.filter((e) => e.type === 'tool/call').length, 2);
+  assert.equal(sessionEvents.filter((e) => e.type === 'tool/result').length, 2);
+  assert.ok(sessionEvents.some((e) => e.type === 'fs/write' && e.data.path === 'hello.txt'));
+  assert.ok(sessionEvents.some((e) => e.type === 'permission/grant'));
+  assert.ok(sessionEvents.some((e) => e.type === 'permission/decision'));
+  assert.equal(findDanglingToolCalls(entries).length, 0);
+  assert.equal(validateReplay(entries).ok, true);
+
+  // usage errors exit 2
+  const capUsage = captureIo();
+  assert.equal(await main(['run', '--provider', 'mock', '--workspace', ws], capUsage.io), 2);
+  // unknown command exits 2
+  const capUnknown = captureIo();
+  assert.equal(await main(['bogus'], capUnknown.io), 2);
+  // runtime/fixture mismatch exits 1 with error NDJSON
+  const brokenFixture = join(ws, 'broken.jsonl');
+  const fxLines = readFileSync(FIXTURE, 'utf8').trim().split('\n');
+  const header = JSON.parse(fxLines[0]);
+  header.promptTemplateVersion = 'old-template';
+  writeFileSync(brokenFixture, [JSON.stringify(header), ...fxLines.slice(1)].join('\n') + '\n');
+  const capBroken = captureIo();
+  const brokenExit = await main(
+    ['replay', '--fixture', brokenFixture, '--workspace', tempWs(), '--yes', '--json', '--session', join(tempWs(), 's.jsonl')],
+    capBroken.io,
+  );
+  assert.equal(brokenExit, 1);
+  assert.match(capBroken.stdoutText(), /FIXTURE_TEMPLATE_MISMATCH/);
+});
+
+test('FIND-1: non-TTY CLI denies process tools cleanly without stdin TypeError', async () => {
+  const ws = tempWs('jjh-find1-');
+  const script = join(ws, 'script.json');
+  writeFileSync(
+    script,
+    JSON.stringify([
+      {
+        kind: 'stream',
+        toolCalls: [
+          {
+            id: 'p1',
+            name: 'process_exec',
+            argsRaw: JSON.stringify({ argv: [process.execPath, '-e', 'process.stdout.write("x")'], cwd: '.' }),
+          },
+        ],
+      },
+      { kind: 'stream', text: 'denied path done' },
+    ]),
+  );
+  const session = join(ws, 's.jsonl');
+  const cap = captureIo();
+  const exit = await main(
+    [
+      'run',
+      'try process',
+      '--provider',
+      'mock',
+      '--script',
+      script,
+      '--workspace',
+      ws,
+      '--session',
+      session,
+      '--exec-allowlist',
+      process.execPath,
+      '--json',
+    ],
+    cap.io,
+  );
+  assert.equal(exit, 0, cap.stderrText());
+  const log = readFileSync(session, 'utf8');
+  assert.doesNotMatch(log, /PERMISSION_CHECK_FAILED/);
+  assert.doesNotMatch(log, /reading 'stdin'/);
+  assert.match(log, /PERMISSION_DENIED|prompt_denied/);
+  const decisions = log
+    .split('\n')
+    .filter((l) => l.includes('"type":"permission/decision"'))
+    .map((l) => JSON.parse(l));
+  assert.ok(decisions.some((e) => e.data.decision === 'deny' && e.data.reason === 'prompt_denied'));
+});
+
+test('Week 2 acceptance: agent edits files through confined tools; replay validates', async () => {
+  const ws = tempWs();
+  const rt = createRuntime({
+    workspaceRoot: ws,
+    provider: 'mock',
+    script: [
+      { kind: 'stream', toolCalls: [{ id: 'w1', name: 'fs_write', argsRaw: JSON.stringify({ path: 'dir/a.txt', content: 'hello' }) }] },
+      { kind: 'stream', toolCalls: [{ id: 'g1', name: 'fs_glob', argsRaw: JSON.stringify({ pattern: '**/*.txt' }) }] },
+      { kind: 'stream', text: 'done' },
+    ],
+    sessionPath: join(ws, 's.jsonl'),
+    approvalPrompt: async () => 'allow_tool',
+  });
+  const res = await rt.run({ text: 'write then glob' });
+  assert.equal(res.ok, true);
+  assert.equal(readFileSync(join(ws, 'dir/a.txt'), 'utf8'), 'hello');
+  const globResult = rt.session.find('tool/result')[1];
+  assert.match(globResult.data.content, /dir\/a\.txt/);
+  assert.equal(rt.session.find('fs/write').some((e) => e.data.path === 'dir/a.txt'), true);
+  assert.equal(rt.session.find('worktree/mutation').some((e) => e.data.path === 'dir/a.txt'), true);
+  assert.equal(validateReplay(rt.session.entries()).ok, true);
+});
+
+test('Week 3 P2: compaction keeps recent turns + pinned files, carries snapshot, logs model summary', async () => {
+  const ws = tempWs();
+  writeFileSync(join(ws, 'pin.txt'), 'PINNED CONTENT');
+  const rt = createRuntime({
+    workspaceRoot: ws,
+    provider: 'mock',
+    script: [
+      { kind: 'stream', text: 'answer to turn one' },
+      { kind: 'summarize', summary: 'MODEL SUMMARY: turn one was about files.' },
+      { kind: 'stream', text: 'answer to turn two' },
+    ],
+    sessionPath: join(ws, 's.jsonl'),
+    pinnedFiles: ['pin.txt'],
+    contextWindow: 20,
+    compactionMargin: 5,
+    recentTurns: 1,
+  });
+  await rt.run({ text: 'user one question', seal: false });
+  const second = await rt.run({ text: 'user two question', seal: false });
+  assert.equal(second.ok, true);
+  const compactions = rt.session.find('compaction');
+  assert.equal(compactions.length, 1);
+  const c = compactions[0].data;
+  assert.equal(c.trigger, 'threshold');
+  assert.equal(c.atTurnBoundary, true);
+  assert.equal(c.summary, 'MODEL SUMMARY: turn one was about files.');
+  assert.equal(c.pinnedRetained, 1);
+  assert.ok(Array.isArray(c.postMessages));
+  assert.equal(typeof c.preMessagesHash, 'string');
+  assert.equal(typeof c.postMessagesHash, 'string');
+  const derived = deriveMessages(rt.session.entries());
+  assert.ok(derived.some((m) => String(m.content).includes('<compaction_summary>')));
+  assert.ok(derived.some((m) => String(m.content).includes('<pinned_file path="pin.txt">')));
+  assert.ok(derived.some((m) => String(m.content).includes('user two question')));
+  assert.ok(!derived.some((m) => String(m.content).includes('user one question')));
+  assert.ok(derived.some((m) => String(m.content).includes('answer to turn two')));
+  assert.equal(validateReplay(rt.session.entries()).ok, true);
+
+  // Pending open tool_use is never compacted across.
+  let seq = 0;
+  const fakeSession = {
+    lastOfType: () => null,
+    append: (type, data) => ({ seq: ++seq, type, data }),
+  };
+  const sub = new CompactionSubsystem({
+    config: { contextWindow: 1, compactionMargin: 0, recentTurns: 1 },
+    session: fakeSession,
+    llm: { summarize: async () => 'SUMMARY' },
+  });
+  const pendingAssistant = {
+    role: 'assistant',
+    content: '',
+    toolCalls: [{ id: 'pending-1', name: 'process_exec', argsRaw: '{"argv":["node"]}' }],
+  };
+  const messages = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'old turn' },
+    pendingAssistant,
+    { role: 'assistant', content: 'more old' },
+    { role: 'user', content: 'recent turn' },
+  ];
+  const res = await sub.compact({ messages, turn: 2, step: 1, atTurnBoundary: true });
+  assert.equal(res.compacted, true);
+  assert.ok(res.postMessages.includes(pendingAssistant), 'pending tool_use pair kept verbatim');
+  assert.ok(res.postMessages.some((m) => m.content === 'recent turn'));
+  assert.ok(!res.postMessages.some((m) => m.content === 'old turn'));
+});
+
+test('Week 3 acceptance: process killed mid-tool; session resumes cleanly with synthesized aborted result', async () => {
+  const ws = tempWs();
+  const sessionPath = join(ws, 'session.jsonl');
+  const scriptFile = join(ws, 'script.json');
+  writeFileSync(
+    scriptFile,
+    JSON.stringify([
+      {
+        kind: 'stream',
+        toolCalls: [{ id: 'slow1', name: 'process_exec', argsRaw: JSON.stringify({ argv: ['node', '-e', 'setTimeout(()=>{}, 1200)'] }) }],
+      },
+      { kind: 'stream', text: 'should not happen before kill' },
+    ]),
+  );
+  const child = spawn(
+    process.execPath,
+    ['src/cli/main.mjs', 'run', '--provider', 'mock', '--script', scriptFile, '--workspace', ws, '--session', sessionPath, '--prompt', 'run slow tool', '--yes', '--json'],
+    { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  const waitFor = async (predicate, timeoutMs = 4000) => {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (predicate()) return true;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    return false;
+  };
+  const sawCall = await waitFor(() => {
+    try {
+      return readFileSync(sessionPath, 'utf8').includes('"name":"process_exec"');
+    } catch {
+      return false;
+    }
+  });
+  assert.equal(sawCall, true, 'session should log tool/call before kill');
+  await new Promise((r) => setTimeout(r, 120));
+  child.kill('SIGKILL');
+  await new Promise((resolve) => child.once('close', resolve));
+  const before = readFileSync(sessionPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(findDanglingToolCalls(before).length, 1);
+  assert.ok(before.some((e) => e.type === 'tool/call' && e.data.toolCallId === 'slow1'));
+
+  const resumeScript = join(ws, 'resume.json');
+  writeFileSync(resumeScript, JSON.stringify([{ kind: 'stream', text: 'resumed-ok' }]));
+  const cap = captureIo();
+  const exit = await main(
+    ['run', '--resume', sessionPath, '--provider', 'mock', '--script', resumeScript, '--prompt', 'continue', '--workspace', ws, '--yes', '--json'],
+    cap.io,
+  );
+  assert.equal(exit, 0, cap.stderrText() + cap.stdoutText());
+  const final = JSON.parse(cap.out.join('').trim().split('\n').at(-1));
+  assert.equal(final.ok, true);
+  assert.equal(final.text, 'resumed-ok');
+  const after = readFileSync(sessionPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(findDanglingToolCalls(after).length, 0);
+  assert.ok(after.some((e) => e.type === 'tool/result' && e.data.toolCallId === 'slow1' && e.data.synthesized === true && e.data.aborted === true));
+  assert.ok(after.some((e) => e.type === 'session/recovered'));
+  assert.equal(validateReplay(after).ok, true);
+});
+
+test('D3 beforeStop: stopping is a decision — post-edit verification continuation injects delta in beforeStep', async () => {
+  const ws = tempWs();
+  const verifyScript = "const fs=require('node:fs');const p='verify-count';let n=fs.existsSync(p)?+fs.readFileSync(p,'utf8'):0;fs.writeFileSync(p,String(n+1));process.exit(n===0?1:0);";
+  const rt = createRuntime({
+    workspaceRoot: ws,
+    provider: 'mock',
+    script: [
+      { kind: 'stream', toolCalls: [{ id: 'w1', name: 'fs_write', argsRaw: JSON.stringify({ path: 'out.txt', content: 'x' }) }] },
+      { kind: 'stream', text: 'first try' },
+      { kind: 'stream', text: 'second try after verification' },
+    ],
+    sessionPath: join(ws, 's.jsonl'),
+    approvalPrompt: async () => 'allow_tool',
+    verifyArgv: [process.execPath, '-e', verifyScript],
+    maxContinuations: 2,
+  });
+  const res = await rt.run({ text: 'edit and verify' });
+  assert.equal(res.ok, true);
+  assert.equal(res.text, 'second try after verification');
+  const verify = rt.session.find('verify/result');
+  assert.equal(verify.length, 2);
+  assert.equal(verify[0].data.ok, false);
+  assert.equal(verify[1].data.ok, true);
+  const stops = rt.session.find('stop/decision');
+  assert.ok(stops.some((e) => e.data.stop === false && e.data.reason === 'verify_failed'));
+  assert.ok(stops.some((e) => e.data.stop === true && e.data.reason === 'verified'));
+  const delta = rt.session.find('context/delta');
+  assert.equal(delta.length, 1);
+  assert.match(delta[0].data.text, /Post-edit verification failed/);
+  assert.equal(rt.session.lastOfType('turn/end').data.reason, 'verified');
+  assert.equal(validateReplay(rt.session.entries()).ok, true);
+});
+
+test('jj integration: read-only status/diff auto-approve, checkpoint gates per call, side effects confined', { skip: !existsSync(JJ_BIN) }, async () => {
+  const repo = tempWs('jjh-jj-');
+  const jj = (args) => spawnSync(JJ_BIN, args, { cwd: repo, encoding: 'utf8' });
+  assert.equal(jj(['git', 'init']).status, 0);
+  assert.equal(jj(['config', 'set', '--repo', 'user.name', 'Test']).status, 0);
+  assert.equal(jj(['config', 'set', '--repo', 'user.email', 't@e.com']).status, 0);
+  writeFileSync(join(repo, 'a.txt'), 'hello jj');
+  let prompts = 0;
+  const rt = createRuntime({
+    workspaceRoot: repo,
+    jjBin: JJ_BIN,
+    execAllowlist: ['jj'],
+    provider: 'mock',
+    script: [
+      { kind: 'stream', toolCalls: [{ id: 'j1', name: 'jj_status', argsRaw: '{}' }] },
+      { kind: 'stream', toolCalls: [{ id: 'j2', name: 'jj_diff', argsRaw: '{}' }] },
+      { kind: 'stream', toolCalls: [{ id: 'j3', name: 'jj_checkpoint', argsRaw: JSON.stringify({ message: 'agent checkpoint' }) }] },
+      { kind: 'stream', text: 'jj done' },
+    ],
+    sessionPath: join(repo, 's.jsonl'),
+    approvalPrompt: async (req) => {
+      prompts++;
+      assert.equal(req.tier, 'process');
+      return 'allow_once';
+    },
+  });
+  const res = await rt.run({ text: 'inspect jj' });
+  assert.equal(res.ok, true);
+  const results = rt.session.find('tool/result').map((e) => e.data);
+  assert.match(results[0].content, /a\.txt/);
+  assert.match(results[1].content, /hello jj/);
+  assert.match(results[2].content, /"exitCode":0/);
+  assert.equal(prompts, 1, 'only the mutating process tool gated');
+  const logOut = jj(['log', '--no-graph', '-T', 'description.first_line() ++ "\\n"']);
+  assert.match(logOut.stdout, /agent checkpoint/);
+  assert.equal(rt.session.find('process/exec').length, 3);
+  assert.equal(validateReplay(rt.session.entries()).ok, true);
+});

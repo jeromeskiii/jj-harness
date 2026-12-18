@@ -1,0 +1,117 @@
+// D2 Config/Secrets seam. Nothing else in src/ reads process.env.
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, join } from 'node:path';
+
+export const SECRET_PATTERNS = [
+  [/sk-(?:proj-)?[A-Za-z0-9_-]{8,}/g, '[REDACTED:sk-key]'],
+  [/gh[pousr]_[A-Za-z0-9]{10,}/g, '[REDACTED:github-token]'],
+  [/AKIA[0-9A-Z]{16}/g, '[REDACTED:aws-key]'],
+  [/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [REDACTED]'],
+  [/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[REDACTED:jwt]'],
+  [/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED:email]'],
+];
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function createRedactor({ secrets = [] } = {}) {
+  const known = [...new Set(secrets.filter((s) => typeof s === 'string' && s.length >= 6))].sort(
+    (a, b) => b.length - a.length,
+  );
+  const redactString = (text) => {
+    if (typeof text !== 'string') return text;
+    let out = text;
+    for (const secret of known) {
+      if (out.includes(secret)) out = out.replace(new RegExp(escapeRegExp(secret), 'g'), '[REDACTED:secret]');
+    }
+    for (const [pattern, replacement] of SECRET_PATTERNS) {
+      out = out.replace(pattern, replacement);
+    }
+    return out;
+  };
+  const redact = (value) => {
+    if (typeof value === 'string') return redactString(value);
+    if (Array.isArray(value)) return value.map(redact);
+    if (value && typeof value === 'object') {
+      const out = {};
+      for (const [k, v] of Object.entries(value)) out[k] = redact(v);
+      return out;
+    }
+    return value;
+  };
+  return { redactString, redact, secrets: known };
+}
+
+const DEFAULT_ALLOWLIST = ['jj', 'git', 'node', 'rg', 'ls', 'cat'];
+
+function resolveJjBin(env, explicit) {
+  const candidates = [
+    explicit,
+    env.JJH_JJ_BIN,
+    '/Users/ohmskiii/Builds/ProjectBuilds/jj/target/debug/jj',
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (candidate === 'jj' || existsSync(candidate)) return candidate;
+  }
+  return 'jj';
+}
+
+export class Config {
+  static load(options = {}) {
+    const env = options.env ?? process.env;
+    const workspaceRoot = options.workspaceRoot ?? process.cwd();
+    const apiKey = options.apiKey ?? env.JJH_API_KEY ?? env.OPENAI_API_KEY ?? null;
+    const baseUrl =
+      options.baseUrl ?? env.JJH_BASE_URL ?? env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1';
+    const model = options.model ?? env.JJH_MODEL ?? 'gpt-4o-mini';
+    const jjBin = resolveJjBin(env, options.jjBin);
+    const allowlist = options.execAllowlist
+      ? [...options.execAllowlist]
+      : env.JJH_EXEC_ALLOWLIST
+        ? env.JJH_EXEC_ALLOWLIST.split(',').map((s) => s.trim()).filter(Boolean)
+        : [...new Set([...DEFAULT_ALLOWLIST, basename(jjBin)])];
+    const secretValues = [apiKey];
+    for (const [key, value] of Object.entries(env)) {
+      if (typeof value === 'string' && value.length >= 6 && /(KEY|TOKEN|SECRET|PASSWORD|PASS)$/i.test(key)) {
+        secretValues.push(value);
+      }
+    }
+    const redactor = createRedactor({ secrets: (options.secrets ?? secretValues).filter(Boolean) });
+    const childEnv = {
+      PATH: env.PATH ?? '/usr/bin:/bin',
+      HOME: env.HOME ?? homedir(),
+      LANG: env.LANG ?? 'C.UTF-8',
+      TMPDIR: env.TMPDIR ?? '/tmp',
+      ...(options.childEnv ?? {}),
+    };
+    return {
+      workspaceRoot,
+      model,
+      provider: options.provider ?? 'mock',
+      apiKey,
+      baseUrl,
+      jjBin,
+      allowlist,
+      childEnv,
+      redactor,
+      sessionDir: options.sessionDir ?? env.JJH_SESSION_DIR ?? join(homedir(), '.jjh', 'sessions'),
+      spillDir: options.spillDir ?? join(workspaceRoot, '.jjh', 'spill'),
+      contextWindow: options.contextWindow ?? (Number(env.JJH_CONTEXT_WINDOW) || 128000),
+      compactionMargin: options.compactionMargin ?? 8192,
+      recentTurns: options.recentTurns ?? 2,
+      toolResultMaxBytes: options.toolResultMaxBytes ?? 4096,
+      maxSteps: options.maxSteps ?? 16,
+      maxContinuations: options.maxContinuations ?? 2,
+      verifyArgv: options.verifyArgv ?? null,
+      goal: options.goal ?? null,
+      pinned: Boolean(options.pinned),
+      pinnedFiles: options.pinnedFiles ?? [],
+      sandbox: options.sandbox ?? env.JJH_SANDBOX ?? 'local',
+      dockerImage: options.dockerImage ?? env.JJH_DOCKER_IMAGE ?? 'node:24-alpine',
+      dockerBin: options.dockerBin ?? env.JJH_DOCKER_BIN ?? 'docker',
+      maxReadBytes: options.maxReadBytes ?? 2 * 1024 * 1024,
+    };
+  }
+}
