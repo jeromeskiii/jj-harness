@@ -89,6 +89,8 @@ Default approval in non-interactive mode is **deny** (P1 failure default). `repl
 
 ## Validation (2026-12-18)
 
+Remediation write-up (cleanup inventory + kept evidence): [`docs/remediation-report.md`](docs/remediation-report.md).
+
 Acceptance commands from the Week-1/4 checklist and results:
 
 | Criterion | Command | Result |
