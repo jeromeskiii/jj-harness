@@ -27,6 +27,9 @@ npm run smoke                             # mandatory pre-release live smoke (fa
 # Record a fixture, replay it
 node src/cli/main.mjs run "record me" --provider mock --script script.json --record fixtures/x.jsonl
 node src/cli/main.mjs replay --fixture fixtures/x.jsonl --workspace /tmp/ws --yes
+
+# Interactive multi-turn REPL ( /exit to quit; --resume to continue an unsealed session)
+JJH_API_KEY=... node src/cli/main.mjs chat --provider openai --workspace . --yes
 ```
 
 ## Layout — one codebase, six modules (D5)
@@ -41,7 +44,7 @@ src/loop/      D3 minimal Turn/Step loop (~301 lines), four hooks only, no featu
 src/runtime/   composition root + hooks: beforeStep (assembly/injection/compaction/cache checks),
                beforeTool (permission policy), afterTool (truncate/spill/redact/delimit/track mutations),
                beforeStop (continuation/verification/max steps); FS, Process, Docker sandbox, Config/Secrets
-src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes
+src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes; `chat` is a thin readline REPL over the same runtime
 fixtures/      K3 golden fixture (versioned against prompt template; secrets scrubbed at capture)
 scripts/       record-fixtures.mjs, smoke.mjs
 test/          37 node:test cases covering Week 1–4 acceptance + FIND-1 + static import/env gates
@@ -57,7 +60,7 @@ Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/r
 | **D1** retention | `session/retention.mjs`: raw streams 7d, tool results 30d, skeleton/snapshots 1y, pinned exempt from body windows capped at 90d | `session.test.mjs` |
 | **D2** seams | LLM (`llm/`), FS (`runtime/fs-local.mjs`), Process/Sandbox (`runtime/process-local.mjs`, `runtime/sandbox-docker.mjs`), Tools (`tools/`), Config/Secrets (`runtime/config.mjs`); `AbortSignal` threaded; audit events for every seam side effect | `seams.test.mjs` |
 | **D3** loop + 4 hooks | `loop/loop.mjs` (~301 lines) calls only `beforeStep`, `beforeTool`, `afterTool`, `beforeStop` in `runtime/hooks.mjs` | import-boundaries + e2e |
-| **D4** headless CLI | `cli/main.mjs`: `--json` bounded NDJSON event stream, strict exit codes (0 ok, 1 run/validation, 2 usage, 130 aborted), commands `run/replay/validate/scrub/tools/smoke` | e2e |
+| **D4** headless CLI | `cli/main.mjs`: `--json` bounded NDJSON event stream, strict exit codes (0 ok, 1 run/validation, 2 usage, 130 aborted), commands `run/chat/replay/validate/scrub/tools/smoke` | e2e |
 | **D5** modules not packages | single repo, six modules, explicit wiring in `runtime/wire.mjs`, import lint static test | `import-boundaries.test.mjs` |
 | **P1** permissions | `runtime/permissions.mjs` policy object: read-only auto-approve; write gates with persistable `allow_tool` / `allow_path` grants; process/network always gate per call with allowlist; grants/approvals logged as events; throwing check = deny + log + typed error | `tools-permissions.test.mjs` |
 | **P2** compaction | `runtime/compaction.mjs` subsystem: threshold vs effective context window minus margin, turn-boundary only (overflow forced once), recent turns verbatim, pinned files retained, open tool_use/tool_result pairs never compacted across, running model-written summary, payload snapshot event | e2e compaction + `llm.test.mjs` overflow |
@@ -86,7 +89,7 @@ Built for jj repositories specifically:
 
 ## Options worth knowing
 
-`run` / `replay`: `--workspace <dir>`, `--provider mock|replay|openai|anthropic`, `--fixture <file>`, `--script <json>`, `--session <file>`, `--resume <file>`, `--record <file>`, `--yes` / `--auto-write` / `--auto-exec`, `--sandbox local|docker`, `--docker-image <img>`, `--exec-allowlist a,b,c`, `--pin <file>` (repeatable), `--pinned`, `--context-window`, `--compaction-margin`, `--recent-turns`, `--tool-result-max-bytes`, `--max-steps`, `--verify-argv '<json array>'`, `--jj-snapshot`, `--rollback-on-verify-fail`, `--goal <text>`, `--json`. Anthropic requests send explicit `cache_control` breakpoints on the frozen system prefix and last tool (`CACHE_BREAKPOINTS`, 1h TTL) and round-trip thinking/tool_use blocks via `providerContent`.
+`run` / `chat` / `replay`: `--workspace <dir>`, `--provider mock|replay|openai|anthropic`, `--fixture <file>`, `--script <json>`, `--session <file>`, `--resume <file>`, `--record <file>`, `--yes` / `--auto-write` / `--auto-exec`, `--sandbox local|docker`, `--docker-image <img>`, `--exec-allowlist a,b,c`, `--pin <file>` (repeatable), `--pinned`, `--context-window`, `--compaction-margin`, `--recent-turns`, `--tool-result-max-bytes`, `--max-steps`, `--verify-argv '<json array>'`, `--jj-snapshot`, `--rollback-on-verify-fail`, `--goal <text>`, `--json`. Anthropic requests send explicit `cache_control` breakpoints on the frozen system prefix and last tool (`CACHE_BREAKPOINTS`, 1h TTL) and round-trip thinking/tool_use blocks via `providerContent`. `chat` keeps one unsealed session across turns and seals on `/exit`, `/quit`, or EOF.
 
 Default approval in non-interactive mode is **deny** (P1 failure default). `replay` defaults to `--yes` so recorded sessions can be replayed unattended; approvals are still logged per call as events.
 
@@ -160,7 +163,7 @@ printf '%s\n' 'pending edit for status demo' > notes.txt
 
 ## Notes / open items (from the guide)
 
-- Headless CLI is the only surface today; TUI/Web/SDK later against the same event stream (D4/D5).
+- Headless CLI is the only surface today (`run` plus a thin `chat` REPL); TUI/Web/SDK later against the same event stream (D4/D5).
 - Docker path is implemented behind the Process seam and verified against both a shim and a real `node:24-alpine` container (`JJH_DOCKER_TEST=1`).
 - Retention numbers are the hosted defaults from D1; wire to policy before any hosted deployment.
 - Week 4 smoke is mandatory before release: `npm run smoke` (requires `JJH_API_KEY` or `OPENAI_API_KEY`, optional `JJH_BASE_URL` / `JJH_MODEL`).
