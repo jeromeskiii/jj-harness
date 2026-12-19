@@ -4,6 +4,10 @@
   "type": "module",
   "description": "Confined coding-agent harness implementing TheHarnesGuide.md, built for Jujutsu (jj) workspaces",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jeromeskiii/jj-harness.git"
+  },
   "files": [
     "src/",
     "fixtures/",
