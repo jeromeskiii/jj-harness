@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install jj
+        run: |
+          url=$(curl -fsSL https://api.github.com/repos/jj-vcs/jj/releases/latest \
+            | grep -o 'https://[^"]*x86_64-unknown-linux-musl.tar.gz' | head -1)
+          echo "Installing $url"
+          curl -fsSL --retry 3 "$url" | tar -xz
+          sudo mv jj /usr/local/bin/jj
+          jj --version
+      - name: Test suite
+        run: npm test
+      - name: Lint imports
+        run: npm run lint:imports
