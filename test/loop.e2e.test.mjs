@@ -432,7 +432,8 @@ test('D4 CLI: runs when invoked through a symlink (npm bin / npx)', () => {
     symlinkSync(join(ROOT, 'src', 'cli', 'main.mjs'), link);
     const res = spawnSync(process.execPath, [link, '--version'], { encoding: 'utf8' });
     assert.equal(res.status, 0, res.stderr);
-    assert.match(res.stdout, /^jjh \d+\.\d+\.\d+/);
+    const { version } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+    assert.equal(res.stdout.trim(), `jjh ${version}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

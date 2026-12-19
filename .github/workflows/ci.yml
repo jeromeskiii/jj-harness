@@ -41,7 +41,7 @@ jobs:
           mkdir -p "$tmp/install" "$tmp/ws"
           npm --prefix "$tmp/install" install --no-save "$tmp/$tarball" --silent
           jjh="$tmp/install/node_modules/.bin/jjh"
-          "$jjh" --version
+          test "$("$jjh" --version)" = "jjh $(node -p "require('./package.json').version")"
           "$jjh" tools
           "$jjh" replay --fixture "$tmp/install/node_modules/jj-harness/fixtures/week1-hello.jsonl" --workspace "$tmp/ws" --yes --json | tail -n 1
           grep -q "hello world" "$tmp/ws/hello.txt"
