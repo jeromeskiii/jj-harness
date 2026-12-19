@@ -85,9 +85,10 @@ export class Config {
       }
     }
     const redactor = createRedactor({ secrets: (options.secrets ?? secretValues).filter(Boolean) });
+    // Minimal child env: never inherit the host HOME (and ~/.ssh etc.) unless explicitly overridden.
     const childEnv = {
       PATH: env.PATH ?? '/usr/bin:/bin',
-      HOME: env.HOME ?? homedir(),
+      HOME: join(workspaceRoot, '.jjh', 'home'),
       LANG: env.LANG ?? 'C.UTF-8',
       TMPDIR: env.TMPDIR ?? '/tmp',
       ...(options.childEnv ?? {}),

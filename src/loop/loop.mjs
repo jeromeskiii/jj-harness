@@ -15,10 +15,15 @@ export function createLoop({ session, llm, tools, hooks, config, fs, process: pr
     let forceCompaction = false;
     let overflowCompacted = false;
 
+    const stopFromHook = async (extra = {}) => {
+      const decision = await hooks.beforeStop({ session, turn, step, signal, ...extra });
+      session.append('stop/decision', { turn, step, ...decision });
+      return decision;
+    };
+
     for (;;) {
       if (signal?.aborted) {
-        session.append('stop/decision', { turn, step, stop: true, reason: 'aborted' });
-        stopReason = 'aborted';
+        stopReason = (await stopFromHook()).reason ?? 'aborted';
         break;
       }
       step++;
@@ -255,23 +260,14 @@ export function createLoop({ session, llm, tools, hooks, config, fs, process: pr
         }
         session.append('step/end', { turn, step });
         if (signal?.aborted) {
-          session.append('stop/decision', { turn, step, stop: true, reason: 'aborted' });
-          stopReason = 'aborted';
+          stopReason = (await stopFromHook()).reason ?? 'aborted';
           break;
         }
         continue;
       }
 
       // No tool calls: stopping is a decision, not a default.
-      const decision = await hooks.beforeStop({
-        session,
-        turn,
-        step,
-        lastAssistant: stream,
-        toolCallCount: 0,
-        signal,
-      });
-      session.append('stop/decision', { turn, step, ...decision });
+      const decision = await stopFromHook({ lastAssistant: stream, toolCallCount: 0 });
       session.append('step/end', { turn, step });
       if (decision.stop) {
         stopReason = decision.reason ?? 'completed';
@@ -287,8 +283,10 @@ export function createLoop({ session, llm, tools, hooks, config, fs, process: pr
       text: finalText,
       error: fatalError ? { code: fatalError.code ?? 'ERROR', message: fatalError.message } : null,
     });
+    // max_steps / truncated replies fail; verify rollbacks keep ok=true (CLI maps exit).
+    const failedStop = /^(llm_error|before_step_error|max_steps|max_steps_rolled_back|length)$/;
     return {
-      ok: !fatalError && stopReason !== 'llm_error' && stopReason !== 'before_step_error',
+      ok: !fatalError && !failedStop.test(stopReason),
       text: finalText,
       stopReason,
       steps: step,

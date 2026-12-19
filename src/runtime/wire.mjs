@@ -1,6 +1,6 @@
 // D5: explicit composition root wiring the six modules with Disposable/AbortController lifecycles.
 import { join } from 'node:path';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { Config } from './config.mjs';
 import { LocalFs } from './fs-local.mjs';
@@ -128,6 +128,13 @@ export function createRuntime(options = {}) {
 
   // Seams (D2) — all side effects go through these, and all are audited into the session log.
   const audit = (event) => session.append(event.type, event.data);
+  if (typeof config.childEnv?.HOME === 'string' && config.childEnv.HOME.length > 0) {
+    try {
+      mkdirSync(config.childEnv.HOME, { recursive: true });
+    } catch {
+      /* best-effort confined HOME */
+    }
+  }
   const fs = new LocalFs({
     root: config.workspaceRoot,
     audit,

@@ -27,14 +27,19 @@ export function createHooks({
   let pendingDelta = null;
   let mutatedSinceVerify = false;
   let verifyAttempts = 0;
+  // Snapshot baseline is scoped per turn; failed attempts are retried on the next mutating tool.
   let baselineOpId = null;
-  let snapshotAttempted = false;
   const lastSeries = session.lastOfType('cache/series');
   let lastPrefixHash = lastSeries?.data?.prefixHash ?? null;
   let seriesId = lastSeries?.seq ?? null;
 
+  function resetTurnSnapshotState() {
+    baselineOpId = null;
+    mutatedSinceVerify = false;
+    verifyAttempts = 0;
+  }
+
   async function captureJjSnapshot({ toolCallId, tool, signal }) {
-    snapshotAttempted = true;
     let out = null;
     let error = null;
     try {
@@ -53,6 +58,7 @@ export function createHooks({
       session.append('jj/snapshot', { opId, toolCallId, tool });
       return opId;
     }
+    // Leave baselineOpId unset so a later mutating tool can retry the snapshot.
     session.append('jj/snapshot_skipped', {
       toolCallId,
       tool,
@@ -107,6 +113,9 @@ export function createHooks({
       ensureSystemEvent();
       let messages = deriveMessages(session.entries());
       const atBoundary = Boolean(ctx.atTurnBoundary ?? ctx.step === 1);
+      // Chat/multi-turn: scope jj snapshots to the current turn so a later failed verify
+      // cannot roll back earlier successful turns.
+      if (atBoundary) resetTurnSnapshotState();
 
       if (atBoundary || ctx.forceCompaction) {
         if (compaction.shouldCompact({ messages, force: Boolean(ctx.forceCompaction) })) {
@@ -190,7 +199,12 @@ export function createHooks({
       const mutating = Boolean(
         ctx.toolDef?.mutates || ctx.toolDef?.tier === 'write' || ctx.toolDef?.tier === 'process',
       );
-      if (decision.allowed && mutating && !snapshotAttempted && (config.jjSnapshot || config.rollbackOnVerifyFail)) {
+      if (
+        decision.allowed &&
+        mutating &&
+        !baselineOpId &&
+        (config.jjSnapshot || config.rollbackOnVerifyFail)
+      ) {
         await captureJjSnapshot({
           toolCallId: ctx.toolCallId ?? ctx.call?.id,
           tool: ctx.toolDef?.name ?? ctx.call?.name,
@@ -270,6 +284,10 @@ export function createHooks({
           return { stop: true, reason: rolledBack ? 'max_steps_rolled_back' : 'max_steps' };
         }
         return { stop: true, reason: 'max_steps' };
+      }
+      // Truncated model output is not a successful completion.
+      if (ctx.lastAssistant?.finishReason === 'length') {
+        return { stop: true, reason: 'length' };
       }
 
       if (config.verifyArgv && mutatedSinceVerify) {

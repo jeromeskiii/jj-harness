@@ -1,7 +1,7 @@
 // D2/S1: Process/Sandbox seam. argv arrays only (never a shell string), process groups, allowlist, containment.
 import { spawn } from 'node:child_process';
-import { realpathSync, statSync } from 'node:fs';
-import { basename, isAbsolute, relative, resolve } from 'node:path';
+import { accessSync, constants as fsConstants, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, relative, resolve } from 'node:path';
 
 export class ProcessError extends Error {
   constructor(code, message, details) {
@@ -12,10 +12,60 @@ export class ProcessError extends Error {
   }
 }
 
-export function isCommandAllowed(argv0, allowlist) {
+function hasPathSep(value) {
+  return value.includes('/') || value.includes('\\');
+}
+
+function isExecutable(path) {
+  try {
+    accessSync(path, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Resolve a bare name via PATH, or canonicalize an explicit path. Returns null if unresolved. */
+export function resolveCommandPath(cmd, pathEnv = '/usr/bin:/bin') {
+  if (typeof cmd !== 'string' || cmd.length === 0) return null;
+  if (hasPathSep(cmd)) {
+    try {
+      return realpathSync(cmd);
+    } catch {
+      return null;
+    }
+  }
+  const delim = pathEnv.includes(';') && !pathEnv.includes(':') ? ';' : ':';
+  for (const dir of String(pathEnv).split(delim)) {
+    if (!dir) continue;
+    const candidate = resolve(dir, cmd);
+    if (!isExecutable(candidate)) continue;
+    try {
+      return realpathSync(candidate);
+    } catch {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/**
+ * Allowlist match against exact resolved binary paths (or bare names resolved via PATH).
+ * Basename-only matching of arbitrary paths (e.g. /tmp/evil/ls vs allowlist "ls") is rejected.
+ */
+export function isCommandAllowed(argv0, allowlist, { pathEnv = '/usr/bin:/bin' } = {}) {
   if (!Array.isArray(allowlist) || allowlist.length === 0) return false;
-  const base = basename(argv0);
-  return allowlist.some((entry) => entry === argv0 || entry === base || basename(entry) === base);
+  if (typeof argv0 !== 'string' || argv0.length === 0) return false;
+
+  const resolvedArgv = resolveCommandPath(argv0, pathEnv);
+
+  for (const entry of allowlist) {
+    if (typeof entry !== 'string' || entry.length === 0) continue;
+    if (entry === argv0) return true;
+    const resolvedEntry = resolveCommandPath(entry, pathEnv);
+    if (resolvedArgv && resolvedEntry && resolvedArgv === resolvedEntry) return true;
+  }
+  return false;
 }
 
 function killGroup(pid, sig) {
@@ -220,7 +270,8 @@ export class LocalProcess {
     if (!Array.isArray(argv) || argv.length === 0 || argv.some((a) => typeof a !== 'string')) {
       throw new ProcessError('PROCESS_INVALID_ARGV', 'argv must be a non-empty array of strings');
     }
-    if (!isCommandAllowed(argv[0], this.allowlist)) {
+    const pathEnv = this.env?.PATH ?? '/usr/bin:/bin';
+    if (!isCommandAllowed(argv[0], this.allowlist, { pathEnv })) {
       throw new ProcessError('PROCESS_NOT_ALLOWED', `command not in allowlist: ${argv[0]}`, { allowlist: this.allowlist });
     }
     const cwdInfo = this._resolveCwd(cwd);
