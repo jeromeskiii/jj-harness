@@ -14,16 +14,29 @@ export function createBuiltinTools() {
   return [
     {
       name: 'fs_read',
-      description: 'Read a UTF-8 text file inside the confined workspace.',
-      parameters: obj({ path: { type: 'string', minLength: 1 } }),
+      description: 'Read a UTF-8 text file inside the confined workspace (optionally a 1-indexed startLine..endLine slice).',
+      parameters: obj(
+        {
+          path: { type: 'string', minLength: 1 },
+          startLine: { type: 'integer', minimum: 1 },
+          endLine: { type: 'integer', minimum: 1 },
+        },
+        ['path'],
+      ),
       tier: 'readonly',
       scope: (args) => args.path,
       async execute(args, ctx) {
-        return ctx.fs.read(args.path, { signal: ctx.signal });
+        return ctx.fs.read(args.path, {
+          signal: ctx.signal,
+          startLine: args.startLine,
+          endLine: args.endLine,
+        });
       },
       renderUi(result) {
-        if (result.truncated) return { summary: `read ${result.path} (${result.bytes} bytes, truncated)` };
-        return { summary: `read ${result.path} (${result.bytes} bytes)` };
+        const range =
+          result.startLine !== undefined ? ` lines ${result.startLine}-${result.endLine}/${result.totalLines}` : '';
+        if (result.truncated) return { summary: `read ${result.path}${range} (${result.bytes} bytes, truncated)` };
+        return { summary: `read ${result.path}${range} (${result.bytes} bytes)` };
       },
     },
     {
@@ -44,6 +57,34 @@ export function createBuiltinTools() {
       },
     },
     {
+      name: 'fs_edit',
+      description:
+        'Replace exact text in an existing UTF-8 file inside the confined workspace (fails if 0 matches, or >1 unless replaceAll is true).',
+      parameters: obj(
+        {
+          path: { type: 'string', minLength: 1 },
+          oldText: { type: 'string', minLength: 1 },
+          newText: { type: 'string' },
+          replaceAll: { type: 'boolean' },
+        },
+        ['path', 'oldText', 'newText'],
+      ),
+      tier: 'write',
+      scope: (args) => args.path,
+      mutates: true,
+      async execute(args, ctx) {
+        return ctx.fs.edit(args.path, {
+          oldText: args.oldText,
+          newText: args.newText,
+          replaceAll: args.replaceAll ?? false,
+          signal: ctx.signal,
+        });
+      },
+      renderUi(result) {
+        return { summary: `edited ${result.path} (${result.replacements} replacement${result.replacements === 1 ? '' : 's'})` };
+      },
+    },
+    {
       name: 'fs_glob',
       description: 'List workspace files matching a glob pattern (support * and **).',
       parameters: obj({ pattern: { type: 'string', minLength: 1 } }),
@@ -54,6 +95,35 @@ export function createBuiltinTools() {
       },
       renderUi(result) {
         return { summary: `glob ${result.pattern}: ${result.count} matches` };
+      },
+    },
+    {
+      name: 'fs_grep',
+      description:
+        'Search UTF-8 workspace files for a literal substring or regex (read-only, confined, skips binaries and ignored dirs).',
+      parameters: obj(
+        {
+          pattern: { type: 'string', minLength: 1 },
+          glob: { type: 'string', minLength: 1 },
+          regex: { type: 'boolean' },
+          caseSensitive: { type: 'boolean' },
+          maxMatches: { type: 'integer', minimum: 1, maximum: 500 },
+        },
+        ['pattern'],
+      ),
+      tier: 'readonly',
+      async execute(args, ctx) {
+        return ctx.fs.grep(args.pattern, {
+          glob: args.glob,
+          regex: args.regex ?? false,
+          caseSensitive: args.caseSensitive ?? true,
+          maxMatches: args.maxMatches ?? 100,
+          signal: ctx.signal,
+        });
+      },
+      renderUi(result) {
+        const suffix = result.truncated ? ' (truncated)' : '';
+        return { summary: `grep "${result.pattern}": ${result.count} matches${suffix}` };
       },
     },
     {

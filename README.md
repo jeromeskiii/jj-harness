@@ -34,7 +34,7 @@ src/session/   D1 event-sourced JSONL log, versioned derive, replay validator, r
 src/llm/       D2 LLM seam: normalized streaming deltas + raw JSON arg strings + usage, retry wrapper,
                mock / OpenAI-compatible / K3 replay-record adapters
 src/tools/     D2 Tools seam: schema validation, canonical JSON results, typed errors, frozen schemas,
-               builtin tools (fs_read, fs_write, fs_glob, process_exec, jj_status, jj_diff, jj_checkpoint)
+               builtin tools (fs_read, fs_write, fs_edit, fs_glob, fs_grep, process_exec, jj_status, jj_diff, jj_checkpoint)
 src/loop/      D3 minimal Turn/Step loop (~297 lines), four hooks only, no feature flags
 src/runtime/   composition root + hooks: beforeStep (assembly/injection/compaction/cache checks),
                beforeTool (permission policy), afterTool (truncate/spill/redact/delimit/track mutations),

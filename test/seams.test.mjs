@@ -57,6 +57,92 @@ test('S1 FS seam: path containment, writes, reads and globs stay inside root', (
   assert.equal(fs.read('link-in.txt').content, 'alpha');
 });
 
+test('S1 FS seam: read line ranges, targeted edit, and confined grep', () => {
+  const root = tempWorkspace('jjh-fs-ext-');
+  const outside = tempWorkspace('jjh-fs-ext-out-');
+  try {
+    writeFileSync(join(outside, 'secret.txt'), 'needle outside\n');
+    const audits = [];
+    const fs = new LocalFs({ root, audit: (e) => audits.push(e), maxReadBytes: 64 });
+
+    // Line-range read: works even when total file size exceeds maxReadBytes
+    const lines = Array.from({ length: 20 }, (_, i) => `line-${String(i + 1).padStart(2, '0')}: payload`);
+    writeFileSync(join(root, 'big.txt'), lines.join('\r\n') + '\r\n');
+    const whole = fs.read('big.txt');
+    assert.equal(whole.truncated, true);
+    const tail = fs.read('big.txt', { startLine: 18, endLine: 20 });
+    assert.equal(tail.truncated, false);
+    assert.equal(tail.startLine, 18);
+    assert.equal(tail.endLine, 20);
+    assert.equal(tail.totalLines, 20);
+    assert.equal(tail.content, 'line-18: payload\nline-19: payload\nline-20: payload');
+
+    const pastEof = fs.read('big.txt', { startLine: 99 });
+    assert.equal(pastEof.content, '');
+    assert.equal(pastEof.endLine, 0);
+    assert.equal(pastEof.totalLines, 20);
+    assert.throws(() => fs.read('big.txt', { startLine: 5, endLine: 3 }), (e) => e.code === 'FS_INVALID_RANGE');
+
+    // Targeted edit: exact match, ambiguity guard, replaceAll, containment, audit event
+    const fs2 = new LocalFs({ root, audit: (e) => audits.push(e) });
+    writeFileSync(join(root, 'code.js'), 'const a = 1;\nconst b = 1;\nreturn a + b;\n');
+    assert.throws(
+      () => fs2.edit('code.js', { oldText: 'missing', newText: 'x' }),
+      (e) => e.code === 'FS_EDIT_NOT_FOUND',
+    );
+    assert.throws(
+      () => fs2.edit('code.js', { oldText: '= 1;', newText: '= 2;' }),
+      (e) => e.code === 'FS_EDIT_AMBIGUOUS' && e.details?.matches === 2,
+    );
+    assert.throws(
+      () => fs2.edit('code.js', { oldText: 'const a = 1;', newText: 'const a = 1;' }),
+      (e) => e.code === 'FS_EDIT_NOOP',
+    );
+    const single = fs2.edit('code.js', { oldText: 'const a = 1;', newText: 'const a = 42;' });
+    assert.equal(single.replacements, 1);
+    assert.equal(readFileSync(join(root, 'code.js'), 'utf8'), 'const a = 42;\nconst b = 1;\nreturn a + b;\n');
+    assert.equal(audits.at(-1).type, 'fs/write');
+    assert.equal(audits.at(-1).data.edit, true);
+    assert.equal(audits.at(-1).data.replacements, 1);
+
+    const multi = fs2.edit('code.js', { oldText: 'const ', newText: 'let ', replaceAll: true });
+    assert.equal(multi.replacements, 2);
+    assert.equal(readFileSync(join(root, 'code.js'), 'utf8'), 'let a = 42;\nlet b = 1;\nreturn a + b;\n');
+
+    symlinkSync(join(outside, 'secret.txt'), join(root, 'escape.txt'));
+    assert.throws(
+      () => fs2.edit('escape.txt', { oldText: 'needle', newText: 'pwned' }),
+      (e) => e.code === 'FS_PATH_ESCAPE',
+    );
+
+    // Confined grep: literal, case-insensitive, regex, glob filter, skips binary/ignored/escaping symlink
+    mkdirSync(join(root, 'src'), { recursive: true });
+    mkdirSync(join(root, 'node_modules', 'pkg'), { recursive: true });
+    writeFileSync(join(root, 'src', 'app.js'), 'export const Needle = 1;\n// needle again\n');
+    writeFileSync(join(root, 'node_modules', 'pkg', 'index.js'), 'needle in ignored dir\n');
+    writeFileSync(join(root, 'src', 'bin.dat'), Buffer.from([0x6e, 0x65, 0x65, 0x64, 0x6c, 0x65, 0x00, 0x01]));
+
+    const lit = fs2.grep('needle', { caseSensitive: true });
+    assert.deepEqual(lit.matches, [{ path: 'src/app.js', line: 2, text: '// needle again' }]);
+    assert.equal(lit.truncated, false);
+
+    const ci = fs2.grep('needle', { caseSensitive: false, glob: 'src/*.js' });
+    assert.equal(ci.count, 2);
+    assert.equal(ci.matches[0].line, 1);
+    assert.equal(ci.matches[1].line, 2);
+
+    const re = fs2.grep('let [ab] = \\d+', { regex: true, maxMatches: 1 });
+    assert.equal(re.count, 1);
+    assert.equal(re.truncated, true);
+    assert.equal(re.matches[0].path, 'code.js');
+
+    assert.throws(() => fs2.grep('[unclosed', { regex: true }), (e) => e.code === 'FS_INVALID_PATTERN');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
 test('S1 Process seam: allowlist, argv array (no shell), cwd confinement, env isolation', async () => {
   const root = tempWorkspace();
   writeFileSync(join(root, 'a.txt'), 'x');
