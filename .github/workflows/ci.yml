@@ -38,10 +38,14 @@ jobs:
         run: |
           docker pull node:24-alpine
           docker build -t jj-harness-sandbox:ci .
-      - name: Test suite
+      - name: Test suite (Linux, including Docker)
+        if: runner.os == 'Linux'
         env:
-          JJH_DOCKER_TEST: ${{ runner.os == 'Linux' && '1' || '0' }}
+          JJH_DOCKER_TEST: '1'
           JJH_DOCKER_JJ_IMAGE: jj-harness-sandbox:ci
+        run: npm test
+      - name: Test suite (macOS)
+        if: runner.os == 'macOS'
         run: npm test
       - name: Lint imports
         run: npm run lint:imports
