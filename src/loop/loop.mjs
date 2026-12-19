@@ -76,7 +76,11 @@ export function createLoop({ session, llm, tools, hooks, config, fs, process: pr
       session.append('llm/stream', {
         turn,
         step,
-        assistant: { text: stream.text, toolCalls: stream.toolCalls },
+        assistant: {
+          text: stream.text,
+          toolCalls: stream.toolCalls,
+          ...(stream.assistantBlocks?.length ? { providerContent: stream.assistantBlocks } : {}),
+        },
         usage: stream.usage,
         finishReason: stream.finishReason,
         streamError: stream.error,

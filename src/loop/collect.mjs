@@ -7,6 +7,7 @@ export async function collectStream(llm, request) {
     finishReason: 'stop',
     error: null,
     deltas: [],
+    assistantBlocks: null,
   };
   const byIndex = new Map();
   let sawFinish = false;
@@ -32,6 +33,9 @@ export async function collectStream(llm, request) {
       }
       case 'usage':
         result.usage = ev.usage ?? result.usage;
+        break;
+      case 'assistant_blocks':
+        result.assistantBlocks = ev.blocks ?? result.assistantBlocks;
         break;
       case 'finish':
         sawFinish = true;

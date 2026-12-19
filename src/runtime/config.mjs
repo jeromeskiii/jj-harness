@@ -58,10 +58,20 @@ export class Config {
   static load(options = {}) {
     const env = options.env ?? process.env;
     const workspaceRoot = options.workspaceRoot ?? process.cwd();
-    const apiKey = options.apiKey ?? env.JJH_API_KEY ?? env.OPENAI_API_KEY ?? null;
+    const provider = options.provider ?? 'mock';
+    const anthropic = provider === 'anthropic';
+    const apiKey =
+      options.apiKey ??
+      env.JJH_API_KEY ??
+      (anthropic ? env.ANTHROPIC_API_KEY : env.OPENAI_API_KEY) ??
+      null;
     const baseUrl =
-      options.baseUrl ?? env.JJH_BASE_URL ?? env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1';
-    const model = options.model ?? env.JJH_MODEL ?? 'gpt-4o-mini';
+      options.baseUrl ??
+      env.JJH_BASE_URL ??
+      (anthropic
+        ? env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com'
+        : env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1');
+    const model = options.model ?? env.JJH_MODEL ?? (anthropic ? 'claude-sonnet-5-5' : 'gpt-4o-mini');
     const jjBin = resolveJjBin(env, options.jjBin);
     const allowlist = options.execAllowlist
       ? [...options.execAllowlist]
@@ -85,7 +95,7 @@ export class Config {
     return {
       workspaceRoot,
       model,
-      provider: options.provider ?? 'mock',
+      provider,
       apiKey,
       baseUrl,
       jjBin,

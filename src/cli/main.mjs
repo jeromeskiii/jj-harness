@@ -328,7 +328,7 @@ Usage:
 
 Run options:
   --workspace <dir>        Confined workspace root (default cwd)
-  --provider mock|replay|openai
+  --provider mock|replay|openai|anthropic
   --fixture <file>         Fixture for replay
   --script <json>          Scripted mock responses
   --session <file>         Session log path (.jsonl)

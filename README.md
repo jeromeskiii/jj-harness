@@ -18,6 +18,8 @@ node src/cli/main.mjs scrub ~/.jjh/sessions/<session-id>.jsonl --now 2027-12-18T
 
 # Live provider (OpenAI-compatible)
 JJH_API_KEY=... node src/cli/main.mjs run "Summarize README.md" --provider openai --workspace . --yes
+# Live provider (Anthropic Messages; JJH_API_KEY or ANTHROPIC_API_KEY)
+JJH_API_KEY=... node src/cli/main.mjs run "Summarize README.md" --provider anthropic --workspace . --yes
 # Live jj status needs a colocated jj workspace (.jj present)
 JJH_API_KEY=... node src/cli/main.mjs run "Check jj status and summarize what changed" --provider openai --workspace /path/to/jj-workspace --json
 npm run smoke                             # mandatory pre-release live smoke (fails closed without a key)
@@ -32,10 +34,10 @@ node src/cli/main.mjs replay --fixture fixtures/x.jsonl --workspace /tmp/ws --ye
 ```
 src/session/   D1 event-sourced JSONL log, versioned derive, replay validator, retention, K2 pairing
 src/llm/       D2 LLM seam: normalized streaming deltas + raw JSON arg strings + usage, retry wrapper,
-               mock / OpenAI-compatible / K3 replay-record adapters
+               mock / OpenAI-compatible / Anthropic Messages / K3 replay-record adapters
 src/tools/     D2 Tools seam: schema validation, canonical JSON results, typed errors, frozen schemas,
                builtin tools (fs_read, fs_write, fs_edit, fs_glob, fs_grep, process_exec, jj_status, jj_diff, jj_log, jj_checkpoint, jj_undo)
-src/loop/      D3 minimal Turn/Step loop (~297 lines), four hooks only, no feature flags
+src/loop/      D3 minimal Turn/Step loop (~301 lines), four hooks only, no feature flags
 src/runtime/   composition root + hooks: beforeStep (assembly/injection/compaction/cache checks),
                beforeTool (permission policy), afterTool (truncate/spill/redact/delimit/track mutations),
                beforeStop (continuation/verification/max steps); FS, Process, Docker sandbox, Config/Secrets
@@ -54,14 +56,14 @@ Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/r
 | **D1** event-sourced log | `session/log.mjs` append-only JSONL, header `deriveVersion`, no authoritative `messages[]`; `session/derive.mjs` versioned derive; compaction events carry `postMessages` snapshot + pre/post hashes; replay validator checks every `llm/request` fingerprint, compaction snapshots and seal | `session.test.mjs`; perturbed log and perturbed derive both fail |
 | **D1** retention | `session/retention.mjs`: raw streams 7d, tool results 30d, skeleton/snapshots 1y, pinned exempt from body windows capped at 90d | `session.test.mjs` |
 | **D2** seams | LLM (`llm/`), FS (`runtime/fs-local.mjs`), Process/Sandbox (`runtime/process-local.mjs`, `runtime/sandbox-docker.mjs`), Tools (`tools/`), Config/Secrets (`runtime/config.mjs`); `AbortSignal` threaded; audit events for every seam side effect | `seams.test.mjs` |
-| **D3** loop + 4 hooks | `loop/loop.mjs` (~297 lines) calls only `beforeStep`, `beforeTool`, `afterTool`, `beforeStop` in `runtime/hooks.mjs` | import-boundaries + e2e |
+| **D3** loop + 4 hooks | `loop/loop.mjs` (~301 lines) calls only `beforeStep`, `beforeTool`, `afterTool`, `beforeStop` in `runtime/hooks.mjs` | import-boundaries + e2e |
 | **D4** headless CLI | `cli/main.mjs`: `--json` bounded NDJSON event stream, strict exit codes (0 ok, 1 run/validation, 2 usage, 130 aborted), commands `run/replay/validate/scrub/tools/smoke` | e2e |
 | **D5** modules not packages | single repo, six modules, explicit wiring in `runtime/wire.mjs`, import lint static test | `import-boundaries.test.mjs` |
 | **P1** permissions | `runtime/permissions.mjs` policy object: read-only auto-approve; write gates with persistable `allow_tool` / `allow_path` grants; process/network always gate per call with allowlist; grants/approvals logged as events; throwing check = deny + log + typed error | `tools-permissions.test.mjs` |
 | **P2** compaction | `runtime/compaction.mjs` subsystem: threshold vs effective context window minus margin, turn-boundary only (overflow forced once), recent turns verbatim, pinned files retained, open tool_use/tool_result pairs never compacted across, running model-written summary, payload snapshot event | e2e compaction + `llm.test.mjs` overflow |
 | **S1** containment | FS canonical/realpath containment inside seam, escaping symlinks rejected, glob results re-checked; Process argv arrays only (never shell string), process group kill on timeout, allowlist, cwd confinement; tool results delimited/escaped and never interpolated into system; secret/PII redaction at capture and tool result | `seams.test.mjs`, `tools-permissions.test.mjs` |
 | **E1** errors/retry | `llm/retry.mjs`: jittered backoff on 429/5xx/stream-drop-before-tool_use capped attempts; stream drop after tool_use = repair (no naive retry); schema failures get exactly one repair round-trip then typed tool error; auth/context-overflow/abort fatal; retries logged as `llm/retry` | `llm.test.mjs` |
-| **K1** KV cache | System prompt frozen in one `system` event; deterministic sorted tool schemas frozen in registry; state appended as `context/delta`; `cache/series` records prefix hash + explicit breakpoints; per-request `cache/usage` logs cache hit rate | `llm.test.mjs` |
+| **K1** KV cache | System prompt frozen in one `system` event; deterministic sorted tool schemas frozen in registry; state appended as `context/delta`; `cache/series` records prefix hash + explicit breakpoints; Anthropic adapter wires those breakpoints as `cache_control`; per-request `cache/usage` logs cache hit rate | `llm.test.mjs` |
 | **K2** crash-safe pairing | `session/repair.mjs` synthesizes + logs aborted `tool_result` on resume; real `SIGKILL` mid-tool test resumes cleanly | `session.test.mjs`, `loop.e2e.test.mjs` |
 | **K3** record/replay | `llm/fixture.mjs` replay adapter verifies request/payload hash and prompt-template version; recovers deterministic fixtures; secrets/PII scrubbed at capture; `scripts/smoke.mjs` + `jjh smoke` live gate | `llm.test.mjs`, `loop.e2e.test.mjs` |
 
@@ -84,7 +86,7 @@ Built for jj repositories specifically:
 
 ## Options worth knowing
 
-`run` / `replay`: `--workspace <dir>`, `--provider mock|replay|openai`, `--fixture <file>`, `--script <json>`, `--session <file>`, `--resume <file>`, `--record <file>`, `--yes` / `--auto-write` / `--auto-exec`, `--sandbox local|docker`, `--docker-image <img>`, `--exec-allowlist a,b,c`, `--pin <file>` (repeatable), `--pinned`, `--context-window`, `--compaction-margin`, `--recent-turns`, `--tool-result-max-bytes`, `--max-steps`, `--verify-argv '<json array>'`, `--jj-snapshot`, `--rollback-on-verify-fail`, `--goal <text>`, `--json`.
+`run` / `replay`: `--workspace <dir>`, `--provider mock|replay|openai|anthropic`, `--fixture <file>`, `--script <json>`, `--session <file>`, `--resume <file>`, `--record <file>`, `--yes` / `--auto-write` / `--auto-exec`, `--sandbox local|docker`, `--docker-image <img>`, `--exec-allowlist a,b,c`, `--pin <file>` (repeatable), `--pinned`, `--context-window`, `--compaction-margin`, `--recent-turns`, `--tool-result-max-bytes`, `--max-steps`, `--verify-argv '<json array>'`, `--jj-snapshot`, `--rollback-on-verify-fail`, `--goal <text>`, `--json`. Anthropic requests send explicit `cache_control` breakpoints on the frozen system prefix and last tool (`CACHE_BREAKPOINTS`, 1h TTL) and round-trip thinking/tool_use blocks via `providerContent`.
 
 Default approval in non-interactive mode is **deny** (P1 failure default). `replay` defaults to `--yes` so recorded sessions can be replayed unattended; approvals are still logged per call as events.
 

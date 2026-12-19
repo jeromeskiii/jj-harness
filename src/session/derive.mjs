@@ -54,6 +54,9 @@ export function deriveV1(entries) {
               argsRaw: t.argsRaw,
             }));
           }
+          if (Array.isArray(a.providerContent) && a.providerContent.length > 0) {
+            message.providerContent = a.providerContent;
+          }
           pushIfMeaningful(messages, message);
         }
         break;

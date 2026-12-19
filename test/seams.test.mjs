@@ -407,4 +407,21 @@ test('D2 Config/Secrets seam: env read once, redaction of secrets and PII', () =
   assert.deepEqual(redacted, { nested: ['[REDACTED:secret]', { k: '[REDACTED:secret]' }] });
   assert.equal(cfg.childEnv.JJH_API_KEY, undefined);
   assert.equal(cfg.childEnv.EXTRA_TOKEN, undefined);
+
+  const openai = Config.load({ env: { PATH: '/usr/bin:/bin', HOME: '/tmp' }, provider: 'openai' });
+  assert.equal(openai.baseUrl, 'https://api.openai.com/v1');
+  assert.equal(openai.model, 'gpt-4o-mini');
+  const anthropic = Config.load({
+    env: {
+      PATH: '/usr/bin:/bin',
+      HOME: '/tmp',
+      ANTHROPIC_API_KEY: 'anth-secret-key-123',
+      ANTHROPIC_BASE_URL: 'https://anthropic.example/v1',
+    },
+    provider: 'anthropic',
+  });
+  assert.equal(anthropic.apiKey, 'anth-secret-key-123');
+  assert.equal(anthropic.baseUrl, 'https://anthropic.example/v1');
+  assert.equal(anthropic.model, 'claude-sonnet-5-5');
+  assert.equal(anthropic.redactor.redactString('anth-secret-key-123'), '[REDACTED:secret]');
 });
