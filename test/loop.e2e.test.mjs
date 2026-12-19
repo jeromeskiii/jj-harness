@@ -14,7 +14,9 @@ import { CompactionSubsystem } from '../src/runtime/compaction.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const FIXTURE = join(ROOT, 'fixtures', 'week1-hello.jsonl');
-const JJ_BIN = '/Users/ohmskiii/Builds/ProjectBuilds/jj/target/debug/jj';
+const LOCAL_JJ_BIN = '/Users/ohmskiii/Builds/ProjectBuilds/jj/target/debug/jj';
+const JJ_BIN = process.env.JJH_JJ_BIN || (existsSync(LOCAL_JJ_BIN) ? LOCAL_JJ_BIN : 'jj');
+const HAS_JJ = spawnSync(JJ_BIN, ['--version']).status === 0;
 
 function tempWs(prefix = 'jjh-e2e-') {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -368,7 +370,7 @@ test('D3 beforeStop: stopping is a decision — post-edit verification continuat
   assert.equal(validateReplay(rt.session.entries()).ok, true);
 });
 
-test('jj integration: read-only status/diff auto-approve, checkpoint gates per call, side effects confined', { skip: !existsSync(JJ_BIN) }, async () => {
+test('jj integration: read-only status/diff auto-approve, checkpoint gates per call, side effects confined', { skip: !HAS_JJ }, async () => {
   const repo = tempWs('jjh-jj-');
   const jj = (args) => spawnSync(JJ_BIN, args, { cwd: repo, encoding: 'utf8' });
   assert.equal(jj(['git', 'init']).status, 0);
