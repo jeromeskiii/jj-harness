@@ -630,3 +630,51 @@ test('D4: jjh chat runs multiple mock turns on one session and seals on /exit', 
   assert.equal(await main(['chat', '--resume', session, '--workspace', ws, '--provider', 'mock'], capSealed.io), 2);
   assert.match(capSealed.stderrText(), /sealed session/);
 });
+
+test('cli: --help lists --jj-bin and verify failure exits non-zero', async () => {
+  const capHelp = captureIo();
+  assert.equal(await main(['--help'], capHelp.io), 0);
+  assert.match(capHelp.stdoutText(), /--jj-bin <path>/);
+
+  const ws = mkdtempSync(join(tmpdir(), 'jjh-verify-exit-'));
+  const session = join(ws, 'session.jsonl');
+  const script = join(ws, 'script.json');
+  writeFileSync(
+    script,
+    JSON.stringify([
+      {
+        kind: 'stream',
+        toolCalls: [{ id: 'w1', name: 'fs_write', argsRaw: JSON.stringify({ path: 'a.txt', content: 'bad\n' }) }],
+      },
+      { kind: 'stream', text: 'attempt 1' },
+      { kind: 'stream', text: 'attempt 2' },
+      { kind: 'stream', text: 'giving up' },
+    ]),
+  );
+  const cap = captureIo();
+  const exit = await main(
+    [
+      'run',
+      'write a.txt',
+      '--provider',
+      'mock',
+      '--script',
+      script,
+      '--workspace',
+      ws,
+      '--session',
+      session,
+      '--yes',
+      '--verify-argv',
+      JSON.stringify([process.execPath, '-e', 'process.exit(1)']),
+      '--json',
+    ],
+    cap.io,
+  );
+  assert.equal(exit, 1);
+  const final = JSON.parse(cap.stdoutText().trim().split('\n').at(-1));
+  assert.equal(final.type, 'final');
+  assert.equal(final.ok, false);
+  assert.equal(final.exitCode, 1);
+  assert.equal(final.stopReason, 'verify_failed_budget');
+});

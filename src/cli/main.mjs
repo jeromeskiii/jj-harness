@@ -15,6 +15,19 @@ import { Config } from '../runtime/config.mjs';
 
 export const EXIT = { OK: 0, RUN_ERROR: 1, USAGE: 2, ABORTED: 130 };
 
+const ABORT_STOP_REASONS = new Set(['aborted', 'aborted_rolled_back']);
+const FAILED_STOP_REASONS = new Set([
+  'verify_failed_budget',
+  'verify_failed_rolled_back',
+  'max_steps_rolled_back',
+]);
+
+function classifyRunExit(result) {
+  if (ABORT_STOP_REASONS.has(result.stopReason)) return EXIT.ABORTED;
+  if (!result.ok || FAILED_STOP_REASONS.has(result.stopReason)) return EXIT.RUN_ERROR;
+  return EXIT.OK;
+}
+
 const BOOLEAN = new Set([
   'json',
   'yes',
@@ -214,13 +227,14 @@ async function runCommand(opts, io, extra = {}) {
   if (opts.validate || extra.validate || options.provider === 'replay') {
     validation = validateReplay(runtime.session.entries());
   }
-  const exitCode = !result.ok ? (result.stopReason === 'aborted' ? EXIT.ABORTED : EXIT.RUN_ERROR) : validation && !validation.ok ? EXIT.RUN_ERROR : EXIT.OK;
+  const runExit = classifyRunExit(result);
+  const exitCode = runExit !== EXIT.OK ? runExit : validation && !validation.ok ? EXIT.RUN_ERROR : EXIT.OK;
   if (json) {
     writeLine(
       io,
       JSON.stringify({
         type: 'final',
-        ok: result.ok && (!validation || validation.ok),
+        ok: exitCode === EXIT.OK,
         exitCode,
         sessionId: runtime.session.header.sessionId,
         sessionPath: runtime.session.path,
@@ -374,13 +388,14 @@ async function chatCommand(opts, io) {
       }
       try {
         const result = await runtime.run({ text, seal: false });
-        lastOk = Boolean(result.ok);
+        const turnOk = classifyRunExit(result) === EXIT.OK;
+        lastOk = turnOk;
         if (json) {
           writeLine(
             io,
             JSON.stringify({
               type: 'turn',
-              ok: result.ok,
+              ok: turnOk,
               text: result.text,
               stopReason: result.stopReason,
               steps: result.steps,
@@ -475,6 +490,7 @@ Run options:
   --tool-result-max-bytes <n>
   --max-steps <n>          Step cap per turn
   --verify-argv <json>     Post-edit verification argv array
+  --jj-bin <path>          Path to jj binary (default JJH_JJ_BIN or jj on PATH)
   --jj-snapshot            Capture pre-mutation jj operation ID into the session log
   --rollback-on-verify-fail Restore pre-mutation jj op if verification fails or run aborts
   --goal <text>            Goal metadata
