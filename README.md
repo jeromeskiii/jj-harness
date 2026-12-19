@@ -2,7 +2,7 @@
 
 A confined coding-agent harness implementing `TheHarnesGuide.md` for **Jujutsu (jj)** workspaces. Zero dependencies, Node 24 ESM, headless CLI first.
 
-Built from `/Users/ohmskiii/Builds/Harnesses/jj-harness` · source workspace for the jj integration: `/Users/ohmskiii/Builds/ProjectBuilds/jj`.
+Built from `/Users/ohmskiii/Builds/Harnesses/jj-harness`. The `jj` binary comes from `/Users/ohmskiii/Builds/ProjectBuilds/jj/target/debug/jj`. Live `jj status` needs a colocated jj workspace (`.jj` present), not that git clone.
 
 ## Quickstart
 
@@ -20,6 +20,8 @@ node src/cli/main.mjs scrub ~/.jjh/sessions/<session-id>.jsonl --now 2027-12-18T
 
 # Live provider (OpenAI-compatible)
 JJH_API_KEY=... node src/cli/main.mjs run "Summarize README.md" --provider openai --workspace . --yes
+# Live jj status needs a colocated jj workspace, e.g. /Users/ohmskiii/Builds/Harnesses/jj-demo
+JJH_API_KEY=... node src/cli/main.mjs run "Check jj status and summarize what changed" --provider openai --workspace /Users/ohmskiii/Builds/Harnesses/jj-demo --json
 npm run smoke                             # mandatory pre-release live smoke (fails closed without a key)
 
 # Record a fixture, replay it
@@ -98,7 +100,7 @@ Acceptance commands from the Week-1/4 checklist and results:
 | Unit/e2e suite | `npm test` | **Pass** — 37/37 (36 prior + FIND-1 regression). jj integration needs unrestricted `/tmp` (sandbox blocks `jj git init`). |
 | Import boundaries | `npm run lint:imports` | **Pass** |
 | Deterministic replay | `node src/cli/main.mjs replay --fixture fixtures/week1-hello.jsonl --workspace /tmp/demo --yes --json` | **Pass** — writes `hello.txt`, `validationOk: true` |
-| Live OpenAI turn | `JJH_API_KEY=… node src/cli/main.mjs run "…" --provider openai --workspace <jj-repo> --json` | **Pass (exit 0)** after FIND-1; useful jj status needs a real jj workspace (not a plain git clone of jj sources) and `--yes`/`--auto-exec` for process tools |
+| Live OpenAI turn | `JJH_API_KEY=… node src/cli/main.mjs run "…" --provider openai --workspace /Users/ohmskiii/Builds/Harnesses/jj-demo --json` | **Pass (exit 0)** after FIND-1. Use a colocated jj workspace (`.jj` present). `--yes`/`--auto-exec` still required for process tools |
 | Live smoke | `JJH_API_KEY=… npm run smoke` | **Pass** — `smoke OK` |
 | Tool inventory | `node src/cli/main.mjs tools` | **Pass** — 7 tools listed |
 | Session validate | `node src/cli/main.mjs validate <session.jsonl>` | **Pass** on `~/.jjh/sessions/*.jsonl`. LLM fixtures under `fixtures/*.jsonl` are **not** session logs (expect `missing header`) |
@@ -125,7 +127,7 @@ node src/cli/main.mjs validate ~/.jjh/sessions/<id>.jsonl
 
 ## Remaining risks
 
-- **jj binary / workspace assumptions.** Integration tests hardcode `/Users/ohmskiii/Builds/ProjectBuilds/jj/target/debug/jj`. Live “check jj status” demos need a jj-colocated workspace (`.jj` present), not the jj git source tree alone. `jj` is not required on `PATH` when `--jj-bin` / `JJH_JJ_BIN` / the debug build path resolves.
+- **jj binary / workspace assumptions.** Integration tests hardcode `/Users/ohmskiii/Builds/ProjectBuilds/jj/target/debug/jj`. Live “check jj status” demos use a colocated jj workspace such as `/Users/ohmskiii/Builds/Harnesses/jj-demo`. The jj git source tree has no `.jj` and is not a workspace. `jj` is not required on `PATH` when `--jj-bin` / `JJH_JJ_BIN` / the debug build path resolves.
 - **Approval defaults.** Without `--yes` / `--auto-write` / `--auto-exec`, non-TTY runs deny writes and process/network calls (P1 fail-closed). Operators must opt in explicitly for unattended mutating runs.
 - **Sandbox CI.** Full `npm test` under restricted sandboxes can fail `jj git init` with `EPERM` on `/tmp/.../.git`; re-run with full filesystem permissions. Docker backend is shim-tested; real containers need a local daemon.
 - **Secrets.** `.env.local` / `JJH_API_KEY` must stay out of git. Recording scrubbing covers capture-time secrets in fixtures; do not commit live session logs or scrubbed outputs that may still hold prompt text.
