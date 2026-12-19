@@ -85,25 +85,26 @@ function num(value, fallback) {
   return n;
 }
 
-function makeApprovalPrompt({ yes = false, autoWrite = false, autoExec = false, io }) {
+function makeApprovalPrompt({ yes = false, autoWrite = false, autoExec = false, io, rl } = {}) {
   return async (req) => {
     if (req.tier === 'write' && (yes || autoWrite)) return 'allow_tool';
     if ((req.tier === 'process' || req.tier === 'network') && (yes || autoExec)) return 'allow_once';
     // Non-interactive / missing io must fail closed with a clean deny (FIND-1).
-    if (io?.stdin?.isTTY) {
-      const rl = createInterface({ input: io.stdin, output: io.stderr });
+    if (rl || io?.stdin?.isTTY) {
+      const own = !rl;
+      const iface = rl ?? createInterface({ input: io.stdin, output: io.stderr });
       try {
         const target =
           req.tier === 'write'
             ? `write ${req.path} (${req.tool})`
             : `${req.tier} call: ${(req.argv ?? [req.tool]).join(' ')}`;
-        const answer = (await rl.question(`Approve ${target}? [y]once [a]lways [p]ath [n]o: `)).trim().toLowerCase();
+        const answer = (await iface.question(`Approve ${target}? [y]once [a]lways [p]ath [n]o: `)).trim().toLowerCase();
         if (answer === 'y' || answer === 'yes') return 'allow_once';
         if (answer === 'a' || answer === 'always') return req.tier === 'write' ? 'allow_tool' : 'allow_once';
         if (answer === 'p' || answer === 'path') return 'allow_path';
         return 'deny';
       } finally {
-        rl.close();
+        if (own) iface.close();
       }
     }
     return 'deny';
@@ -294,6 +295,132 @@ function toolsCommand(opts, io) {
   return EXIT.OK;
 }
 
+const CHAT_HELP = `chat commands: /help  /session  /exit  /quit`;
+
+function isChatExit(line) {
+  const cmd = line.trim().toLowerCase();
+  return cmd === '/exit' || cmd === '/quit' || cmd === '/q';
+}
+
+async function chatCommand(opts, io) {
+  if (opts.resume) {
+    const entries = readSession(opts.resume);
+    if (entries.at(-1)?.type === 'session/seal') {
+      throw new CliError('cannot resume a sealed session');
+    }
+  }
+  const rl = createInterface({ input: io.stdin, output: io.stderr });
+  let runtime;
+  try {
+    const { options } = buildRuntimeOptions(
+      { ...opts, 'no-seal': true },
+      {
+        io,
+        provider: opts.provider ?? 'mock',
+      },
+    );
+    options.seal = false;
+    options.approvalPrompt = makeApprovalPrompt({
+      yes: opts.yes ?? false,
+      autoWrite: opts['auto-write'] ?? false,
+      autoExec: opts['auto-exec'] ?? false,
+      io,
+      rl,
+    });
+    runtime = createRuntime(options);
+  } catch (err) {
+    rl.close();
+    throw err;
+  }
+  const json = Boolean(opts.json);
+  if (json) {
+    runtime.session.subscribe((event) => {
+      writeLine(io, JSON.stringify(boundEvent(event, { maxString: 512, maxArray: 16 })));
+    });
+    writeLine(
+      io,
+      JSON.stringify({ type: 'session', sessionId: runtime.session.header.sessionId, path: runtime.session.path }),
+    );
+  } else if (io.stdin?.isTTY) {
+    io.stderr.write(`jjh chat  session ${runtime.session.path}\n${CHAT_HELP}\n`);
+  }
+
+  let lastOk = true;
+  const prompt = () => {
+    if (io.stdin?.isTTY) io.stderr.write('jjh> ');
+  };
+  try {
+    prompt();
+    for await (const line of rl) {
+      const text = String(line ?? '').trim();
+      if (!text) {
+        prompt();
+        continue;
+      }
+      if (isChatExit(text)) break;
+      if (text === '/help') {
+        if (!json) io.stderr.write(`${CHAT_HELP}\n`);
+        prompt();
+        continue;
+      }
+      if (text === '/session') {
+        if (json) {
+          writeLine(io, JSON.stringify({ type: 'session', sessionId: runtime.session.header.sessionId, path: runtime.session.path }));
+        } else {
+          writeLine(io, runtime.session.path);
+        }
+        prompt();
+        continue;
+      }
+      try {
+        const result = await runtime.run({ text, seal: false });
+        lastOk = Boolean(result.ok);
+        if (json) {
+          writeLine(
+            io,
+            JSON.stringify({
+              type: 'turn',
+              ok: result.ok,
+              text: result.text,
+              stopReason: result.stopReason,
+              steps: result.steps,
+              turn: result.turn,
+            }),
+          );
+        } else {
+          if (result.text) writeLine(io, result.text);
+          if (result.error) io.stderr.write(`error: ${result.error.code}: ${result.error.message}\n`);
+        }
+      } catch (err) {
+        lastOk = false;
+        if (json) writeLine(io, JSON.stringify({ type: 'error', code: err.code ?? 'RUNTIME_ERROR', message: err.message }));
+        else io.stderr.write(`error: ${err.message}\n`);
+      }
+      prompt();
+    }
+  } finally {
+    rl.close();
+    runtime.session.seal();
+  }
+
+  const validation = validateReplay(runtime.session.entries());
+  if (json) {
+    writeLine(
+      io,
+      JSON.stringify({
+        type: 'final',
+        ok: lastOk && validation.ok,
+        sessionId: runtime.session.header.sessionId,
+        sessionPath: runtime.session.path,
+        validationOk: validation.ok,
+      }),
+    );
+  } else if (!validation.ok) {
+    io.stderr.write(`validation failed: ${validation.errors.map((e) => e.message).join('; ')}\n`);
+  }
+  return lastOk && validation.ok ? EXIT.OK : EXIT.RUN_ERROR;
+}
+
 async function smokeCommand(opts, io) {
   const cfg = Config.load({ workspaceRoot: opts.workspace });
   if (!cfg.apiKey) {
@@ -320,6 +447,7 @@ const HELP = `jjh — confined coding-agent harness (TheHarnesGuide.md)
 
 Usage:
   jjh run "<prompt>" [options]            Run one turn with a provider
+  jjh chat [options]                      Interactive multi-turn REPL (same options as run)
   jjh replay --fixture <file> [options]   Deterministic offline replay + validator
   jjh validate <session.jsonl> [--json]   Replay-validate a session log
   jjh scrub <session.jsonl> [--out f] [--now ISO] [--json]
@@ -369,6 +497,8 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
         const res = await runCommand(opts, io, { provider: opts.provider ?? 'mock' });
         return res.exitCode;
       }
+      case 'chat':
+        return await chatCommand(opts, io);
       case 'replay':
         return (await replayCommand(opts, io)).exitCode;
       case 'validate':

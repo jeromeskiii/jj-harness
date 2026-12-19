@@ -4,6 +4,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { Readable } from 'node:stream';
+
 import { fileURLToPath } from 'node:url';
 
 import { main } from '../src/cli/main.mjs';
@@ -19,6 +21,21 @@ const HAS_JJ = spawnSync(JJ_BIN, ['--version']).status === 0;
 
 function tempWs(prefix = 'jjh-e2e-') {
   return mkdtempSync(join(tmpdir(), prefix));
+}
+
+function scriptedStdin(lines) {
+  let i = 0;
+  const stdin = new Readable({
+    read() {
+      if (i >= lines.length) {
+        this.push(null);
+        return;
+      }
+      this.push(lines[i++]);
+    },
+  });
+  stdin.isTTY = false;
+  return stdin;
 }
 
 function captureIo() {
@@ -570,4 +587,45 @@ test('jj_log and jj_undo: log is readonly, undo gates per call and rejects flag-
     rmSync(repo, { recursive: true, force: true });
     rmSync(sessionDir, { recursive: true, force: true });
   }
+});
+
+test('D4: jjh chat runs multiple mock turns on one session and seals on /exit', async () => {
+  const ws = tempWs('jjh-chat-');
+  const session = join(ws, 'chat.jsonl');
+  const script = join(ws, 'script.json');
+  writeFileSync(
+    script,
+    JSON.stringify([
+      { kind: 'stream', text: 'first reply' },
+      { kind: 'stream', text: 'second reply' },
+    ]),
+  );
+  const cap = captureIo();
+  cap.io.stdin = scriptedStdin(['hello\n', '/help\n', 'again\n', '/exit\n']);
+  const exit = await main(
+    ['chat', '--provider', 'mock', '--script', script, '--workspace', ws, '--session', session, '--yes', '--json'],
+    cap.io,
+  );
+  assert.equal(exit, 0, cap.stderrText());
+  const lines = cap.stdoutText().trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(lines[0].type, 'session');
+  const turns = lines.filter((l) => l.type === 'turn');
+  assert.equal(turns.length, 2);
+  assert.equal(turns[0].text, 'first reply');
+  assert.equal(turns[1].text, 'second reply');
+  assert.equal(turns[0].turn, 1);
+  assert.equal(turns[1].turn, 2);
+  const final = lines.at(-1);
+  assert.equal(final.type, 'final');
+  assert.equal(final.ok, true);
+  assert.equal(final.validationOk, true);
+  const entries = readFileSync(session, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(entries.filter((e) => e.type === 'user/input').length, 2);
+  assert.equal(entries.at(-1).type, 'session/seal');
+  assert.equal(validateReplay(entries).ok, true);
+
+  const capSealed = captureIo();
+  capSealed.io.stdin = scriptedStdin(['/exit\n']);
+  assert.equal(await main(['chat', '--resume', session, '--workspace', ws, '--provider', 'mock'], capSealed.io), 2);
+  assert.match(capSealed.stderrText(), /sealed session/);
 });
