@@ -333,13 +333,20 @@ test(
     const ws = tempWorkspace('jjh-docker-jj-');
     const sessDir = tempWorkspace('jjh-docker-jj-sess-');
     try {
+      const userArgs =
+        typeof process.getuid === 'function' && typeof process.getgid === 'function'
+          ? ['--user', `${process.getuid()}:${process.getgid()}`]
+          : [];
       const init = spawnSync(
         'docker',
         [
           'run',
           '--rm',
+          ...userArgs,
           '--network',
           'none',
+          '-e',
+          'HOME=/workspace',
           '-v',
           `${ws}:/workspace:rw`,
           '-w',

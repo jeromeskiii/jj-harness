@@ -55,11 +55,16 @@ export class DockerProcess {
     }
     const cwdInfo = this._resolveCwd(cwd);
     const name = `jjh-${process.pid}-${++this._seq}-${Date.now()}`;
+    const userArgs =
+      typeof process.getuid === 'function' && typeof process.getgid === 'function'
+        ? ['--user', `${process.getuid()}:${process.getgid()}`]
+        : [];
     const dockerArgv = [
       this.dockerBin,
       'run',
       '--rm',
       '-i',
+      ...userArgs,
       '--name',
       name,
       '--network',
