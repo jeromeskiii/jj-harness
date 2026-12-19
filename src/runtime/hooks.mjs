@@ -27,9 +27,68 @@ export function createHooks({
   let pendingDelta = null;
   let mutatedSinceVerify = false;
   let verifyAttempts = 0;
+  let baselineOpId = null;
+  let snapshotAttempted = false;
   const lastSeries = session.lastOfType('cache/series');
   let lastPrefixHash = lastSeries?.data?.prefixHash ?? null;
   let seriesId = lastSeries?.seq ?? null;
+
+  async function captureJjSnapshot({ toolCallId, tool, signal }) {
+    snapshotAttempted = true;
+    let out = null;
+    let error = null;
+    try {
+      out = await proc.exec({
+        argv: [config.jjBin, '--no-pager', '--color=never', 'op', 'log', '--no-graph', '-n', '1', '-T', 'id ++ "\\n"'],
+        cwd: '.',
+        timeoutMs: 10000,
+        signal,
+      });
+    } catch (err) {
+      error = { code: err?.code ?? 'JJ_SNAPSHOT_ERROR', message: err?.message ?? String(err) };
+    }
+    const opId = out && out.exitCode === 0 ? String(out.stdout ?? '').trim().split(/\r?\n/)[0]?.trim() : '';
+    if (opId && /^[a-zA-Z0-9]+$/.test(opId)) {
+      baselineOpId = opId;
+      session.append('jj/snapshot', { opId, toolCallId, tool });
+      return opId;
+    }
+    session.append('jj/snapshot_skipped', {
+      toolCallId,
+      tool,
+      exitCode: out?.exitCode ?? null,
+      stderr: (out?.stderr ?? '').slice(0, 500),
+      error,
+    });
+    return null;
+  }
+
+  async function restoreJjSnapshot({ reason }) {
+    if (!baselineOpId) return false;
+    let out = null;
+    let error = null;
+    try {
+      out = await proc.exec({
+        argv: [config.jjBin, '--no-pager', '--color=never', 'op', 'restore', baselineOpId],
+        cwd: '.',
+        timeoutMs: 15000,
+      });
+    } catch (err) {
+      error = { code: err?.code ?? 'JJ_ROLLBACK_ERROR', message: err?.message ?? String(err) };
+    }
+    const ok = Boolean(out && out.exitCode === 0 && !out.timedOut && !out.aborted);
+    session.append('jj/rollback', {
+      opId: baselineOpId,
+      reason,
+      ok,
+      exitCode: out?.exitCode ?? null,
+      stdout: (out?.stdout ?? '').slice(0, 1000),
+      stderr: (out?.stderr ?? '').slice(0, 1000),
+      error,
+    });
+    if (ok) mutatedSinceVerify = false;
+    return ok;
+  }
 
   function ensureSystemEvent() {
     if (session.find('system').length > 0) return;
@@ -120,7 +179,7 @@ export function createHooks({
 
     // beforeTool — every side effect passes exactly one gate (permission policy object).
     beforeTool: async (ctx = {}) => {
-      return permissions.evaluate({
+      const decision = await permissions.evaluate({
         toolDef: ctx.toolDef,
         tool: ctx.call?.name,
         args: ctx.args ?? {},
@@ -128,6 +187,17 @@ export function createHooks({
         signal: ctx.signal,
         sandbox: config.sandbox,
       });
+      const mutating = Boolean(
+        ctx.toolDef?.mutates || ctx.toolDef?.tier === 'write' || ctx.toolDef?.tier === 'process',
+      );
+      if (decision.allowed && mutating && !snapshotAttempted && (config.jjSnapshot || config.rollbackOnVerifyFail)) {
+        await captureJjSnapshot({
+          toolCallId: ctx.toolCallId ?? ctx.call?.id,
+          tool: ctx.toolDef?.name ?? ctx.call?.name,
+          signal: ctx.signal,
+        });
+      }
+      return decision;
     },
 
     // afterTool — truncation, spill-to-disk, mutation tracking, redaction, delimiting untrusted data.
@@ -187,11 +257,27 @@ export function createHooks({
 
     // beforeStop — stopping is a decision, not a default (continuation, goal checks, post-edit verify).
     beforeStop: async (ctx = {}) => {
-      if (ctx.signal?.aborted) return { stop: true, reason: 'aborted' };
-      if (config.maxSteps && ctx.step >= config.maxSteps) return { stop: true, reason: 'max_steps' };
+      if (ctx.signal?.aborted) {
+        if (config.rollbackOnVerifyFail && baselineOpId && mutatedSinceVerify) {
+          const rolledBack = await restoreJjSnapshot({ reason: 'aborted' });
+          return { stop: true, reason: rolledBack ? 'aborted_rolled_back' : 'aborted' };
+        }
+        return { stop: true, reason: 'aborted' };
+      }
+      if (config.maxSteps && ctx.step >= config.maxSteps) {
+        if (config.rollbackOnVerifyFail && baselineOpId && mutatedSinceVerify) {
+          const rolledBack = await restoreJjSnapshot({ reason: 'max_steps' });
+          return { stop: true, reason: rolledBack ? 'max_steps_rolled_back' : 'max_steps' };
+        }
+        return { stop: true, reason: 'max_steps' };
+      }
 
       if (config.verifyArgv && mutatedSinceVerify) {
         if (verifyAttempts >= (config.maxContinuations ?? 2)) {
+          if (config.rollbackOnVerifyFail && baselineOpId) {
+            const rolledBack = await restoreJjSnapshot({ reason: 'verify_failed_budget' });
+            return { stop: true, reason: rolledBack ? 'verify_failed_rolled_back' : 'verify_failed_budget' };
+          }
           return { stop: true, reason: 'verify_failed_budget' };
         }
         verifyAttempts++;

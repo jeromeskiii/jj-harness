@@ -34,7 +34,7 @@ src/session/   D1 event-sourced JSONL log, versioned derive, replay validator, r
 src/llm/       D2 LLM seam: normalized streaming deltas + raw JSON arg strings + usage, retry wrapper,
                mock / OpenAI-compatible / K3 replay-record adapters
 src/tools/     D2 Tools seam: schema validation, canonical JSON results, typed errors, frozen schemas,
-               builtin tools (fs_read, fs_write, fs_edit, fs_glob, fs_grep, process_exec, jj_status, jj_diff, jj_checkpoint)
+               builtin tools (fs_read, fs_write, fs_edit, fs_glob, fs_grep, process_exec, jj_status, jj_diff, jj_log, jj_checkpoint, jj_undo)
 src/loop/      D3 minimal Turn/Step loop (~297 lines), four hooks only, no feature flags
 src/runtime/   composition root + hooks: beforeStep (assembly/injection/compaction/cache checks),
                beforeTool (permission policy), afterTool (truncate/spill/redact/delimit/track mutations),
@@ -76,14 +76,15 @@ Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/r
 
 Built for jj repositories specifically:
 
-- `jj_status` (read-only, auto-approved), `jj_diff` (read-only, auto-approved), `jj_checkpoint` (`jj new -m <msg>`, process tier — always gated).
+- `jj_status` (read-only, auto-approved), `jj_diff` (read-only, auto-approved), `jj_log` (read-only, auto-approved), `jj_checkpoint` (`jj new -m <msg>`, process tier — always gated), `jj_undo` (`jj op restore <opId>` / `jj undo`, process tier — always gated).
 - `jj` binary resolution: `--jj-bin` → `JJH_JJ_BIN` → `jj` on `PATH`.
-- All jj commands go through the confined Process seam (argv arrays, allowlist, workspace-contained cwd, audit events), so the Docker backend works unchanged.
-- Integration test initializes a temporary jj repo, runs status/diff/checkpoint through the harness, and asserts the new change is visible in `jj log`.
+- Pre-mutation op-log snapshots & rollback: pass `--jj-snapshot` to record the pre-mutation `jj` operation ID (`jj/snapshot`), or `--rollback-on-verify-fail` with `--verify-argv` to automatically `jj op restore` (`jj/rollback`) if verification exhausts its budget or the run aborts.
+- All jj commands go through the confined Process seam (argv arrays, allowlist, workspace-contained cwd, audit events). Build the included `Dockerfile` (`docker build -t jj-harness-sandbox .`) to run `jj_*` tools inside `--sandbox docker --docker-image jj-harness-sandbox`.
+- Integration tests initialize temporary jj repos (locally and inside Docker), exercise status/diff/log/checkpoint/undo and automatic rollback, and assert replay validation passes.
 
 ## Options worth knowing
 
-`run` / `replay`: `--workspace <dir>`, `--provider mock|replay|openai`, `--fixture <file>`, `--script <json>`, `--session <file>`, `--resume <file>`, `--record <file>`, `--yes` / `--auto-write` / `--auto-exec`, `--sandbox local|docker`, `--exec-allowlist a,b,c`, `--pin <file>` (repeatable), `--pinned`, `--context-window`, `--compaction-margin`, `--recent-turns`, `--tool-result-max-bytes`, `--max-steps`, `--verify-argv '<json array>'`, `--goal <text>`, `--json`.
+`run` / `replay`: `--workspace <dir>`, `--provider mock|replay|openai`, `--fixture <file>`, `--script <json>`, `--session <file>`, `--resume <file>`, `--record <file>`, `--yes` / `--auto-write` / `--auto-exec`, `--sandbox local|docker`, `--docker-image <img>`, `--exec-allowlist a,b,c`, `--pin <file>` (repeatable), `--pinned`, `--context-window`, `--compaction-margin`, `--recent-turns`, `--tool-result-max-bytes`, `--max-steps`, `--verify-argv '<json array>'`, `--jj-snapshot`, `--rollback-on-verify-fail`, `--goal <text>`, `--json`.
 
 Default approval in non-interactive mode is **deny** (P1 failure default). `replay` defaults to `--yes` so recorded sessions can be replayed unattended; approvals are still logged per call as events.
 

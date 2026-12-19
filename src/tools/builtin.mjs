@@ -159,10 +159,10 @@ export function createBuiltinTools() {
       description: 'Show jj working-copy status read-only (Jujutsu VCS).',
       parameters: obj({}),
       tier: 'readonly',
-      command: (args, config) => [jjOk({ config }), '--color=never', 'status'],
+      command: (args, config) => [jjOk({ config }), '--no-pager', '--color=never', 'status'],
       async execute(args, ctx) {
         const out = await ctx.process.exec({
-          argv: [jjOk(ctx), '--color=never', 'status'],
+          argv: [jjOk(ctx), '--no-pager', '--color=never', 'status'],
           cwd: '.',
           signal: ctx.signal,
         });
@@ -180,11 +180,11 @@ export function createBuiltinTools() {
     {
       name: 'jj_diff',
       description: 'Show jj working-copy diff read-only (Jujutsu VCS).',
-      parameters: obj({ revset: { type: 'string' } }, []),
+      parameters: obj({ revset: { type: 'string', minLength: 1 } }, []),
       tier: 'readonly',
       async execute(args, ctx) {
-        const argv = [jjOk(ctx), '--color=never', 'diff', '--git'];
-        if (args.revset) argv.push('-r', args.revset);
+        const argv = [jjOk(ctx), '--no-pager', '--color=never', 'diff', '--git'];
+        if (args.revset) argv.push(`-r=${args.revset}`);
         const out = await ctx.process.exec({ argv, cwd: '.', signal: ctx.signal });
         return {
           exitCode: out.exitCode,
@@ -198,15 +198,42 @@ export function createBuiltinTools() {
       },
     },
     {
+      name: 'jj_log',
+      description: 'Show jj revision history read-only (Jujutsu VCS).',
+      parameters: obj(
+        {
+          revset: { type: 'string', minLength: 1 },
+          limit: { type: 'integer', minimum: 1, maximum: 100 },
+        },
+        [],
+      ),
+      tier: 'readonly',
+      async execute(args, ctx) {
+        const limit = args.limit ?? 10;
+        const argv = [jjOk(ctx), '--no-pager', '--color=never', 'log', '--no-graph', '-n', String(limit)];
+        if (args.revset) argv.push(`-r=${args.revset}`);
+        const out = await ctx.process.exec({ argv, cwd: '.', signal: ctx.signal });
+        return {
+          exitCode: out.exitCode,
+          stdout: out.stdout,
+          stderr: out.stderr,
+          timedOut: out.timedOut,
+        };
+      },
+      renderUi(result) {
+        return { summary: `jj log exit ${result.exitCode}` };
+      },
+    },
+    {
       name: 'jj_checkpoint',
       description: 'Create a new jj change with the given description to checkpoint work (Jujutsu VCS).',
       parameters: obj({ message: { type: 'string', minLength: 1 } }),
       tier: 'process',
-      command: (args, config) => [jjOk({ config }), '--color=never', 'new', '-m', args.message],
+      command: (args, config) => [jjOk({ config }), '--no-pager', '--color=never', 'new', '-m', args.message],
       mutates: true,
       async execute(args, ctx) {
         const out = await ctx.process.exec({
-          argv: [jjOk(ctx), '--color=never', 'new', '-m', args.message],
+          argv: [jjOk(ctx), '--no-pager', '--color=never', 'new', '-m', args.message],
           cwd: '.',
           signal: ctx.signal,
         });
@@ -219,6 +246,35 @@ export function createBuiltinTools() {
       },
       renderUi(result) {
         return { summary: `jj checkpoint exit ${result.exitCode}` };
+      },
+    },
+    {
+      name: 'jj_undo',
+      description: 'Restore a previous jj operation by opId (jj op restore) or undo the latest operation (jj undo).',
+      parameters: obj({ opId: { type: 'string', minLength: 1 } }, []),
+      tier: 'process',
+      command: (args, config) =>
+        args?.opId
+          ? [jjOk({ config }), '--no-pager', '--color=never', 'op', 'restore', args.opId]
+          : [jjOk({ config }), '--no-pager', '--color=never', 'undo'],
+      mutates: true,
+      async execute(args, ctx) {
+        if (args.opId !== undefined && !/^[a-zA-Z0-9]+$/.test(args.opId)) {
+          throw new ToolError(TOOL_CODES.INVALID_ARGS, `invalid jj operation id: ${args.opId}`);
+        }
+        const argv = args.opId
+          ? [jjOk(ctx), '--no-pager', '--color=never', 'op', 'restore', args.opId]
+          : [jjOk(ctx), '--no-pager', '--color=never', 'undo'];
+        const out = await ctx.process.exec({ argv, cwd: '.', signal: ctx.signal });
+        return {
+          exitCode: out.exitCode,
+          stdout: out.stdout,
+          stderr: out.stderr,
+          timedOut: out.timedOut,
+        };
+      },
+      renderUi(result) {
+        return { summary: `jj undo exit ${result.exitCode}` };
       },
     },
   ];

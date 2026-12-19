@@ -101,6 +101,8 @@ export class Config {
       maxSteps: options.maxSteps ?? 16,
       maxContinuations: options.maxContinuations ?? 2,
       verifyArgv: options.verifyArgv ?? null,
+      jjSnapshot: Boolean(options.jjSnapshot || options.rollbackOnVerifyFail),
+      rollbackOnVerifyFail: Boolean(options.rollbackOnVerifyFail),
       goal: options.goal ?? null,
       pinned: Boolean(options.pinned),
       pinnedFiles: options.pinnedFiles ?? [],

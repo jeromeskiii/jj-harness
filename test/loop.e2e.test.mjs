@@ -469,3 +469,105 @@ test('FS tools e2e: fs_grep + fs_read line range auto-approve; fs_edit gates wri
     rmSync(ws, { recursive: true, force: true });
   }
 });
+
+test('jj snapshot + rollback: failed verification restores working copy via jj op restore', { skip: !HAS_JJ }, async () => {
+  const repo = tempWs('jjh-jj-rb-');
+  const sessionDir = tempWs('jjh-jj-rb-sess-');
+  try {
+    const jj = (args) => spawnSync(JJ_BIN, ['--no-pager', '--color=never', ...args], { cwd: repo, encoding: 'utf8' });
+    assert.equal(jj(['git', 'init']).status, 0);
+    assert.equal(jj(['config', 'set', '--repo', 'user.name', 'Test']).status, 0);
+    assert.equal(jj(['config', 'set', '--repo', 'user.email', 't@e.com']).status, 0);
+    writeFileSync(join(repo, 'app.txt'), 'good\n');
+    assert.equal(jj(['commit', '-m', 'seed']).status, 0);
+
+    const rt = createRuntime({
+      workspaceRoot: repo,
+      jjBin: JJ_BIN,
+      execAllowlist: ['jj', 'node'],
+      provider: 'mock',
+      script: [
+        {
+          kind: 'stream',
+          toolCalls: [
+            { id: 'w1', name: 'fs_write', argsRaw: JSON.stringify({ path: 'app.txt', content: 'broken\n' }) },
+            { id: 'w2', name: 'fs_write', argsRaw: JSON.stringify({ path: 'junk.txt', content: 'temp\n' }) },
+          ],
+        },
+        { kind: 'stream', text: 'first attempt done' },
+        { kind: 'stream', text: 'giving up without fix' },
+      ],
+      sessionPath: join(sessionDir, 'session.jsonl'),
+      verifyArgv: [process.execPath, '-e', 'process.exit(1)'],
+      maxContinuations: 1,
+      rollbackOnVerifyFail: true,
+      approvalPrompt: async () => 'allow_tool',
+    });
+    const res = await rt.run({ text: 'edit and verify' });
+    assert.equal(res.ok, true);
+    assert.equal(res.stopReason, 'verify_failed_rolled_back');
+
+    const snaps = rt.session.find('jj/snapshot');
+    assert.equal(snaps.length, 1);
+    assert.match(snaps[0].data.opId, /^[a-zA-Z0-9]+$/);
+    const rollbacks = rt.session.find('jj/rollback');
+    assert.equal(rollbacks.length, 1);
+    assert.equal(rollbacks[0].data.ok, true);
+    assert.equal(rollbacks[0].data.opId, snaps[0].data.opId);
+
+    assert.equal(readFileSync(join(repo, 'app.txt'), 'utf8'), 'good\n');
+    assert.equal(existsSync(join(repo, 'junk.txt')), false);
+    assert.equal(validateReplay(rt.session.entries()).ok, true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(sessionDir, { recursive: true, force: true });
+  }
+});
+
+test('jj_log and jj_undo: log is readonly, undo gates per call and rejects flag-like opId', { skip: !HAS_JJ }, async () => {
+  const repo = tempWs('jjh-jj-undo-');
+  const sessionDir = tempWs('jjh-jj-undo-sess-');
+  try {
+    const jj = (args) => spawnSync(JJ_BIN, ['--no-pager', '--color=never', ...args], { cwd: repo, encoding: 'utf8' });
+    assert.equal(jj(['git', 'init']).status, 0);
+    assert.equal(jj(['config', 'set', '--repo', 'user.name', 'Test']).status, 0);
+    assert.equal(jj(['config', 'set', '--repo', 'user.email', 't@e.com']).status, 0);
+    writeFileSync(join(repo, 'f.txt'), 'v1\n');
+    assert.equal(jj(['commit', '-m', 'seed-commit']).status, 0);
+    const opId = jj(['op', 'log', '--no-graph', '-n', '1', '-T', 'id ++ "\\n"']).stdout.trim();
+    writeFileSync(join(repo, 'f.txt'), 'v2\n');
+
+    let prompts = 0;
+    const rt = createRuntime({
+      workspaceRoot: repo,
+      jjBin: JJ_BIN,
+      execAllowlist: ['jj'],
+      provider: 'mock',
+      script: [
+        { kind: 'stream', toolCalls: [{ id: 'l1', name: 'jj_log', argsRaw: JSON.stringify({ limit: 5 }) }] },
+        { kind: 'stream', toolCalls: [{ id: 'u0', name: 'jj_undo', argsRaw: JSON.stringify({ opId: '--help' }) }] },
+        { kind: 'stream', toolCalls: [{ id: 'u1', name: 'jj_undo', argsRaw: JSON.stringify({ opId }) }] },
+        { kind: 'stream', text: 'restored' },
+      ],
+      sessionPath: join(sessionDir, 'session.jsonl'),
+      approvalPrompt: async (req) => {
+        prompts++;
+        assert.equal(req.tier, 'process');
+        return 'allow_once';
+      },
+    });
+    const res = await rt.run({ text: 'inspect and restore' });
+    assert.equal(res.ok, true);
+    assert.equal(prompts, 2, 'jj_log auto-approved; both jj_undo calls gated');
+    const results = rt.session.find('tool/result').map((e) => e.data);
+    assert.match(results[0].content, /seed-commit/);
+    assert.equal(results[1].isError, true);
+    assert.match(results[1].content, /TOOL_SCHEMA_INVALID/);
+    assert.equal(results[2].isError, false);
+    assert.equal(readFileSync(join(repo, 'f.txt'), 'utf8'), 'v1\n');
+    assert.equal(validateReplay(rt.session.entries()).ok, true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(sessionDir, { recursive: true, force: true });
+  }
+});
