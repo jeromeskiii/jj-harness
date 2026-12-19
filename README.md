@@ -46,11 +46,19 @@ src/runtime/   composition root + hooks: beforeStep (assembly/injection/compacti
                beforeStop (continuation/verification/max steps); FS, Process, Docker sandbox, Config/Secrets
 src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes; `chat` is a thin readline REPL over the same runtime
 fixtures/      K3 golden fixture (versioned against prompt template; secrets scrubbed at capture)
-scripts/       record-fixtures.mjs, smoke.mjs
+scripts/       record-fixtures.mjs, smoke.mjs, build-dist.mjs
 test/          37 node:test cases covering Week 1–4 acceptance + FIND-1 + static import/env gates
 ```
 
 Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/runtime/config.mjs` reads `process.env`.
+
+## Release build
+
+Shipped code is BLA-hardened (`bla-agents`, pinned in `devDependencies`). `npm run build`
+hardens `src/` into `dist/` (same directory depth, so `../../package.json` and relative
+paths still resolve), and `prepack` runs it on every `npm pack` / `npm publish`.
+`dist/` is gitignored and is what the published package ships (`bin.jjh` → `./dist/cli/main.mjs`).
+The seed lives in `.blarc` so release builds are reproducible.
 
 ## Decision coverage
 

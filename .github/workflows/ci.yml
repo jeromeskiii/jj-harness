@@ -13,6 +13,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Install dev dependencies
+        run: npm install --no-audit --no-fund
       - name: Install jj
         run: |
           url=$(curl -fsSL https://api.github.com/repos/jj-vcs/jj/releases/latest \
@@ -32,7 +34,9 @@ jobs:
         run: npm test
       - name: Lint imports
         run: npm run lint:imports
-      - name: Verify npm pack and jjh bin
+      - name: Build hardened dist
+        run: npm run build
+      - name: Verify npm pack and jjh bin (hardened dist)
         run: |
           set -euo pipefail
           tmp=$(mktemp -d)

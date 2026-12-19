@@ -24,6 +24,8 @@ jobs:
         run: |
           version=$(node -p "require('./package.json').version")
           test "$RELEASE_TAG" = "v$version"
+      - run: npm install --no-audit --no-fund
       - run: npm test
       - run: npm run lint:imports
+      - run: npm run build
       - run: npm publish --provenance
