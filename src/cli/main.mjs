@@ -18,12 +18,16 @@ export const EXIT = { OK: 0, RUN_ERROR: 1, USAGE: 2, ABORTED: 130 };
 const BOOLEAN = new Set([
   'json',
   'yes',
+  'auto-write',
+  'auto-exec',
   'help',
   'version',
   'pinned',
   'skip-repair',
   'no-seal',
   'list-tools',
+  'jj-snapshot',
+  'rollback-on-verify-fail',
 ]);
 const MULTI = new Set(['pin', 'grant']);
 
@@ -137,6 +141,8 @@ function buildRuntimeOptions(opts, extra = {}) {
     dockerImage: opts['docker-image'],
     dockerBin: opts['docker-bin'],
     jjBin: opts['jj-bin'],
+    jjSnapshot: Boolean(opts['jj-snapshot']),
+    rollbackOnVerifyFail: Boolean(opts['rollback-on-verify-fail']),
     sessionDir: opts['session-dir'],
     promptTemplateVersion: undefined,
     skipRepair: opts['skip-repair'],
@@ -158,11 +164,12 @@ function buildRuntimeOptions(opts, extra = {}) {
   if (opts.script) {
     options.script = JSON.parse(readFileSync(opts.script, 'utf8'));
   }
-  if (opts.verifyArgv) {
+  const rawVerify = opts['verify-argv'] ?? opts.verifyArgv;
+  if (rawVerify) {
     try {
-      options.verifyArgv = JSON.parse(opts.verifyArgv);
+      options.verifyArgv = JSON.parse(rawVerify);
     } catch {
-      options.verifyArgv = String(opts.verifyArgv).split(/\s+/);
+      options.verifyArgv = String(rawVerify).split(/\s+/);
     }
   }
   return { options, prompt };
@@ -340,6 +347,8 @@ Run options:
   --tool-result-max-bytes <n>
   --max-steps <n>          Step cap per turn
   --verify-argv <json>     Post-edit verification argv array
+  --jj-snapshot            Capture pre-mutation jj operation ID into the session log
+  --rollback-on-verify-fail Restore pre-mutation jj op if verification fails or run aborts
   --goal <text>            Goal metadata
   --json                   Stream bounded NDJSON events + final record
 `;

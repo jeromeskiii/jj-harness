@@ -320,6 +320,75 @@ test(
   },
 );
 
+const DOCKER_JJ_IMAGE = process.env.JJH_DOCKER_JJ_IMAGE || 'jj-harness-sandbox:local';
+const HAS_DOCKER_JJ =
+  Boolean(process.env.JJH_DOCKER_JJ_IMAGE) ||
+  (spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0 &&
+    spawnSync('docker', ['image', 'inspect', DOCKER_JJ_IMAGE], { stdio: 'ignore' }).status === 0);
+
+test(
+  'Week 4: Docker sandbox image with jj runs jj_status and jj_log inside container with zero tool changes',
+  { skip: !HAS_DOCKER_JJ },
+  async () => {
+    const ws = tempWorkspace('jjh-docker-jj-');
+    const sessDir = tempWorkspace('jjh-docker-jj-sess-');
+    try {
+      const userArgs =
+        typeof process.getuid === 'function' && typeof process.getgid === 'function'
+          ? ['--user', `${process.getuid()}:${process.getgid()}`]
+          : [];
+      const init = spawnSync(
+        'docker',
+        [
+          'run',
+          '--rm',
+          ...userArgs,
+          '--network',
+          'none',
+          '-e',
+          'HOME=/workspace',
+          '-v',
+          `${ws}:/workspace:rw`,
+          '-w',
+          '/workspace',
+          DOCKER_JJ_IMAGE,
+          'sh',
+          '-c',
+          'jj git init && jj config set --repo user.name test && jj config set --repo user.email t@e.com && printf "hi\\n" > a.txt && jj commit -m "in-container" && printf "pending\\n" > b.txt',
+        ],
+        { encoding: 'utf8' },
+      );
+      assert.equal(init.status, 0, init.stderr);
+
+      const rt = createRuntime({
+        workspaceRoot: ws,
+        provider: 'mock',
+        script: [
+          { kind: 'stream', toolCalls: [{ id: 's1', name: 'jj_status', argsRaw: '{}' }] },
+          { kind: 'stream', toolCalls: [{ id: 'l1', name: 'jj_log', argsRaw: JSON.stringify({ limit: 5 }) }] },
+          { kind: 'stream', text: 'jj in docker ok' },
+        ],
+        sessionPath: join(sessDir, 'session.jsonl'),
+        sandbox: 'docker',
+        dockerImage: DOCKER_JJ_IMAGE,
+        jjBin: 'jj',
+      });
+      const res = await rt.run({ text: 'inspect jj in docker' });
+      assert.equal(res.ok, true);
+      const results = rt.session.find('tool/result').map((e) => e.data);
+      assert.match(results[0].content, /b\.txt/);
+      assert.match(results[1].content, /in-container/);
+      const execs = rt.session.find('process/exec');
+      assert.equal(execs.length, 2);
+      assert.ok(execs.every((e) => e.data.sandbox === 'docker' && e.data.exitCode === 0));
+      assert.equal(validateReplay(rt.session.entries()).ok, true);
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+      rmSync(sessDir, { recursive: true, force: true });
+    }
+  },
+);
+
 test('D2 Config/Secrets seam: env read once, redaction of secrets and PII', () => {
   const cfg = Config.load({
     env: {
