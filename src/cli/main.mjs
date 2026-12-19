@@ -350,7 +350,7 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
   try {
     switch (command) {
       case 'version':
-        writeLine(io, 'jjh 0.1.0');
+        writeLine(io, 'jjh 0.1.1');
         return EXIT.OK;
       case 'help':
       case undefined:
