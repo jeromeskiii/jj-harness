@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,8 +14,7 @@ import { CompactionSubsystem } from '../src/runtime/compaction.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const FIXTURE = join(ROOT, 'fixtures', 'week1-hello.jsonl');
-const LOCAL_JJ_BIN = '/Users/ohmskiii/Builds/ProjectBuilds/jj/target/debug/jj';
-const JJ_BIN = process.env.JJH_JJ_BIN || (existsSync(LOCAL_JJ_BIN) ? LOCAL_JJ_BIN : 'jj');
+const JJ_BIN = process.env.JJH_JJ_BIN || 'jj';
 const HAS_JJ = spawnSync(JJ_BIN, ['--version']).status === 0;
 
 function tempWs(prefix = 'jjh-e2e-') {
@@ -407,4 +406,17 @@ test('jj integration: read-only status/diff auto-approve, checkpoint gates per c
   assert.match(logOut.stdout, /agent checkpoint/);
   assert.equal(rt.session.find('process/exec').length, 3);
   assert.equal(validateReplay(rt.session.entries()).ok, true);
+});
+
+test('D4 CLI: runs when invoked through a symlink (npm bin / npx)', () => {
+  const dir = tempWs('jjh-bin-');
+  try {
+    const link = join(dir, 'jjh');
+    symlinkSync(join(ROOT, 'src', 'cli', 'main.mjs'), link);
+    const res = spawnSync(process.execPath, [link, '--version'], { encoding: 'utf8' });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /^jjh \d+\.\d+\.\d+/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

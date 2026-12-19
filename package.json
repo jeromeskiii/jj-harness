@@ -3,6 +3,13 @@
   "version": "0.1.0",
   "type": "module",
   "description": "Confined coding-agent harness implementing TheHarnesGuide.md, built for Jujutsu (jj) workspaces",
+  "license": "MIT",
+  "files": [
+    "src/",
+    "fixtures/",
+    "README.md",
+    "LICENSE"
+  ],
   "bin": {
     "jjh": "./src/cli/main.mjs"
   },
