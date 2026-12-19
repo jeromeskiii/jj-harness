@@ -678,3 +678,41 @@ test('cli: --help lists --jj-bin and verify failure exits non-zero', async () =>
   assert.equal(final.exitCode, 1);
   assert.equal(final.stopReason, 'verify_failed_budget');
 });
+
+test('required checks report the latest result and preserve optional tool behavior', async () => {
+  const ws = tempWs();
+  try {
+    const script = join(ws, 'script.json');
+    const command = (id, status) => ({
+      kind: 'stream',
+      toolCalls: [{
+        id, name: 'process_exec',
+        argsRaw: JSON.stringify({ argv: [process.execPath, '-e', `process.exit(${status})`] }),
+      }],
+    });
+    let i = 0;
+    async function run(scripted, extra) {
+      writeFileSync(script, JSON.stringify([...scripted, { kind: 'stream', text: 'done' }]));
+      const cap = captureIo();
+      const exit = await main(['run', 'check a process', '--script', script, '--json', '--workspace', ws,
+        '--session', join(ws, `run-${i++}.jsonl`), '--yes', '--exec-allowlist', 'node', ...extra], cap.io);
+      return { exit, final: JSON.parse(cap.out.at(-1)) };
+    }
+    const required = ['--require-tool', 'process_exec'];
+    const failed = await run([command('p1', 7)], required);
+    assert.equal(failed.exit, 1);
+    assert.deepEqual(failed.final.requiredChecks, [{ name: 'process_exec', status: 'failed', exitCode: 7 }]);
+    const recovered = await run([command('p1', 7), command('p2', 0)], required);
+    assert.equal(recovered.exit, 0);
+    assert.deepEqual(recovered.final.requiredChecks, [{ name: 'process_exec', status: 'passed', exitCode: 0 }]);
+    const regression = await run([command('p1', 0), command('p2', 7)], required);
+    assert.equal(regression.exit, 1);
+    const optional = await run([command('p1', 7)], []);
+    assert.equal(optional.exit, 0);
+    const unknown = await run([], ['--require-tool', 'not_a_tool']);
+    assert.equal(unknown.exit, 2);
+    assert.equal(unknown.final.type, 'error');
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});

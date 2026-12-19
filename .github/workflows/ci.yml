@@ -7,7 +7,11 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -15,7 +19,8 @@ jobs:
           node-version: '24'
       - name: Install dev dependencies
         run: npm install --no-audit --no-fund
-      - name: Install jj
+      - name: Install jj (Linux)
+        if: runner.os == 'Linux'
         run: |
           url=$(curl -fsSL https://api.github.com/repos/jj-vcs/jj/releases/latest \
             | grep -o 'https://[^"]*x86_64-unknown-linux-musl.tar.gz' | head -1)
@@ -23,13 +28,19 @@ jobs:
           curl -fsSL --retry 3 "$url" | tar -xz
           sudo mv jj /usr/local/bin/jj
           jj --version
+      - name: Install jj (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install jj
+          jj --version
       - name: Pull Docker sandbox image & build jj sandbox image
+        if: runner.os == 'Linux'
         run: |
           docker pull node:24-alpine
           docker build -t jj-harness-sandbox:ci .
       - name: Test suite
         env:
-          JJH_DOCKER_TEST: '1'
+          JJH_DOCKER_TEST: ${{ runner.os == 'Linux' && '1' || '0' }}
           JJH_DOCKER_JJ_IMAGE: jj-harness-sandbox:ci
         run: npm test
       - name: Lint imports
@@ -49,3 +60,4 @@ jobs:
           "$jjh" tools
           "$jjh" replay --fixture "$tmp/install/node_modules/jj-harness/fixtures/week1-hello.jsonl" --workspace "$tmp/ws" --yes --json | tail -n 1
           grep -q "hello world" "$tmp/ws/hello.txt"
+          node scripts/verify-packaged-cli.mjs "$jjh"
