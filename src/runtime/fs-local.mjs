@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { sha256Hex } from '../session/canonical.mjs';
 
 export class FsError extends Error {
@@ -120,8 +121,20 @@ export class LocalFs {
     }
   }
 
-  read(inputPath, { signal, maxBytes } = {}) {
+  read(inputPath, { signal, maxBytes, startLine, endLine } = {}) {
     this._checkAbort(signal);
+    const hasRange = startLine !== undefined || endLine !== undefined;
+    if (hasRange) {
+      if (startLine !== undefined && (!Number.isInteger(startLine) || startLine < 1)) {
+        throw new FsError('FS_INVALID_RANGE', 'startLine must be an integer >= 1');
+      }
+      if (endLine !== undefined && (!Number.isInteger(endLine) || endLine < 1)) {
+        throw new FsError('FS_INVALID_RANGE', 'endLine must be an integer >= 1');
+      }
+      if (startLine !== undefined && endLine !== undefined && endLine < startLine) {
+        throw new FsError('FS_INVALID_RANGE', 'endLine must be >= startLine');
+      }
+    }
     const info = this._resolve(inputPath);
     let st;
     try {
@@ -132,20 +145,213 @@ export class LocalFs {
     }
     if (st.isDirectory()) throw new FsError('FS_IS_DIRECTORY', `path is a directory: ${inputPath}`);
     const cap = maxBytes ?? this.maxReadBytes;
-    const fd = openSync(info.real, 'r');
-    try {
-      const buf = Buffer.alloc(Math.min(cap + 1, Math.max(1, st.size + 1)));
-      const bytesRead = readSync(fd, buf, 0, buf.length, 0);
-      let content = buf.subarray(0, bytesRead).toString('utf8');
-      let truncated = false;
-      if (bytesRead > cap || st.size > cap) {
-        truncated = true;
-        content = buf.subarray(0, cap).toString('utf8');
+    if (!hasRange) {
+      const fd = openSync(info.real, 'r');
+      try {
+        const buf = Buffer.alloc(Math.min(cap + 1, Math.max(1, st.size + 1)));
+        const bytesRead = readSync(fd, buf, 0, buf.length, 0);
+        let content = buf.subarray(0, bytesRead).toString('utf8');
+        let truncated = false;
+        if (bytesRead > cap || st.size > cap) {
+          truncated = true;
+          content = buf.subarray(0, cap).toString('utf8');
+        }
+        return { path: info.rel, content, bytes: st.size, truncated };
+      } finally {
+        closeSync(fd);
       }
-      return { path: info.rel, content, bytes: st.size, truncated };
+    }
+
+    const from = startLine ?? 1;
+    const to = endLine ?? Number.POSITIVE_INFINITY;
+    const fd = openSync(info.real, 'r');
+    const chunk = Buffer.alloc(65536);
+    const decoder = new StringDecoder('utf8');
+    const selected = [];
+    let selectedBytes = 0;
+    let truncated = false;
+    let totalLines = 0;
+    let carry = '';
+    try {
+      const pushLine = (lineText) => {
+        totalLines++;
+        if (totalLines < from || totalLines > to) return;
+        if (truncated) return;
+        const piece = selected.length === 0 ? lineText : `\n${lineText}`;
+        const pieceBytes = Buffer.byteLength(piece, 'utf8');
+        if (selectedBytes + pieceBytes > cap) {
+          const remaining = Math.max(0, cap - selectedBytes);
+          if (remaining > 0) selected.push(Buffer.from(piece, 'utf8').subarray(0, remaining).toString('utf8'));
+          selectedBytes = cap;
+          truncated = true;
+        } else {
+          selected.push(piece);
+          selectedBytes += pieceBytes;
+        }
+      };
+      for (;;) {
+        this._checkAbort(signal);
+        const n = readSync(fd, chunk, 0, chunk.length, null);
+        if (n === 0) break;
+        const text = carry + decoder.write(chunk.subarray(0, n));
+        const parts = text.split('\n');
+        carry = parts.pop();
+        for (const line of parts) pushLine(line.endsWith('\r') ? line.slice(0, -1) : line);
+      }
+      carry += decoder.end();
+      if (carry.length > 0) {
+        pushLine(carry.endsWith('\r') ? carry.slice(0, -1) : carry);
+      }
     } finally {
       closeSync(fd);
     }
+    const content = selected.join('');
+    const actualEnd = totalLines === 0 || from > totalLines ? 0 : Math.min(to, totalLines);
+    return {
+      path: info.rel,
+      content,
+      bytes: st.size,
+      startLine: from,
+      endLine: actualEnd,
+      totalLines,
+      truncated,
+    };
+  }
+
+  edit(inputPath, { oldText, newText, replaceAll = false, signal } = {}) {
+    this._checkAbort(signal);
+    if (typeof oldText !== 'string' || oldText.length === 0) {
+      throw new FsError('FS_INVALID_EDIT', 'oldText must be a non-empty string');
+    }
+    if (typeof newText !== 'string') {
+      throw new FsError('FS_INVALID_EDIT', 'newText must be a string');
+    }
+    if (oldText === newText) {
+      throw new FsError('FS_EDIT_NOOP', 'newText is identical to oldText');
+    }
+    const info = this._resolve(inputPath);
+    let st;
+    try {
+      st = statSync(info.real);
+    } catch (err) {
+      if (err.code === 'ENOENT') throw new FsError('FS_NOT_FOUND', `file not found: ${inputPath}`);
+      throw new FsError('FS_STAT_FAILED', err.message);
+    }
+    if (st.isDirectory()) throw new FsError('FS_IS_DIRECTORY', `cannot edit directory: ${inputPath}`);
+    if (st.size > this.maxReadBytes) {
+      throw new FsError('FS_TOO_LARGE', `file exceeds maxReadBytes (${this.maxReadBytes}): ${info.rel}`);
+    }
+    const fd = openSync(info.real, 'r');
+    let current;
+    try {
+      const buf = Buffer.alloc(st.size);
+      const bytesRead = st.size > 0 ? readSync(fd, buf, 0, st.size, 0) : 0;
+      current = buf.subarray(0, bytesRead).toString('utf8');
+    } finally {
+      closeSync(fd);
+    }
+    let count = 0;
+    let idx = current.indexOf(oldText);
+    while (idx !== -1) {
+      count++;
+      idx = current.indexOf(oldText, idx + oldText.length);
+    }
+    if (count === 0) {
+      throw new FsError('FS_EDIT_NOT_FOUND', `oldText not found in ${info.rel}`);
+    }
+    if (count > 1 && !replaceAll) {
+      throw new FsError(
+        'FS_EDIT_AMBIGUOUS',
+        `oldText matched ${count} times in ${info.rel}; provide more context or set replaceAll: true`,
+        { matches: count },
+      );
+    }
+    const updated = replaceAll
+      ? current.split(oldText).join(newText)
+      : current.slice(0, current.indexOf(oldText)) + newText + current.slice(current.indexOf(oldText) + oldText.length);
+    const replacements = replaceAll ? count : 1;
+    try {
+      writeFileSync(info.real, updated, 'utf8');
+    } catch (err) {
+      throw new FsError('FS_WRITE_FAILED', err.message);
+    }
+    const bytes = Buffer.byteLength(updated);
+    this.audit({
+      type: 'fs/write',
+      data: { path: info.rel, bytes, sha256: sha256Hex(updated), edit: true, replacements },
+    });
+    return { path: info.rel, replacements, bytes };
+  }
+
+  grep(pattern, { glob, regex = false, caseSensitive = true, maxMatches = 100, signal } = {}) {
+    this._checkAbort(signal);
+    if (typeof pattern !== 'string' || pattern.length === 0) {
+      throw new FsError('FS_INVALID_PATTERN', 'pattern must be a non-empty string');
+    }
+    let matcher;
+    if (regex) {
+      try {
+        const re = new RegExp(pattern, caseSensitive ? '' : 'i');
+        matcher = (line) => re.test(line);
+      } catch (err) {
+        throw new FsError('FS_INVALID_PATTERN', `invalid regular expression: ${err.message}`);
+      }
+    } else {
+      const needle = caseSensitive ? pattern : pattern.toLowerCase();
+      matcher = (line) => (caseSensitive ? line : line.toLowerCase()).includes(needle);
+    }
+    const cap = Math.max(1, Math.min(500, maxMatches));
+    const files = this.glob(glob ?? '**/*', { signal });
+    const matches = [];
+    let truncated = false;
+    const probeBuf = Buffer.alloc(8192);
+    for (const rel of files) {
+      this._checkAbort(signal);
+      const info = this._resolve(rel);
+      let st;
+      try {
+        st = statSync(info.real);
+      } catch {
+        continue;
+      }
+      if (!st.isFile() || st.size === 0 || st.size > this.maxReadBytes) continue;
+      const fd = openSync(info.real, 'r');
+      let content;
+      try {
+        const probeLen = Math.min(probeBuf.length, st.size);
+        const readProbe = readSync(fd, probeBuf, 0, probeLen, 0);
+        if (probeBuf.subarray(0, readProbe).includes(0)) continue; // skip binary files
+        const full = st.size <= probeLen
+          ? probeBuf.subarray(0, readProbe)
+          : (() => {
+              const buf = Buffer.alloc(st.size);
+              probeBuf.copy(buf, 0, 0, readProbe);
+              let offset = readProbe;
+              while (offset < st.size) {
+                const n = readSync(fd, buf, offset, st.size - offset, offset);
+                if (n === 0) break;
+                offset += n;
+              }
+              return buf.subarray(0, offset);
+            })();
+        content = full.toString('utf8');
+      } finally {
+        closeSync(fd);
+      }
+      const lines = content.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        if (matcher(lines[i])) {
+          if (matches.length >= cap) {
+            truncated = true;
+            break;
+          }
+          const text = lines[i].length > 500 ? `${lines[i].slice(0, 500)}…` : lines[i];
+          matches.push({ path: rel, line: i + 1, text });
+        }
+      }
+      if (truncated) break;
+    }
+    return { pattern, count: matches.length, truncated, matches };
   }
 
   write(inputPath, content, { signal } = {}) {

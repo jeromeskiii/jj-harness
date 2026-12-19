@@ -420,3 +420,52 @@ test('D4 CLI: runs when invoked through a symlink (npm bin / npx)', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('FS tools e2e: fs_grep + fs_read line range auto-approve; fs_edit gates write and replays cleanly', async () => {
+  const ws = tempWs('jjh-fs-tools-');
+  try {
+    writeFileSync(join(ws, 'app.js'), 'line1\nconst target = "old";\nline3\n');
+    let prompts = 0;
+    const rt = createRuntime({
+      workspaceRoot: ws,
+      provider: 'mock',
+      script: [
+        { kind: 'stream', toolCalls: [{ id: 'g1', name: 'fs_grep', argsRaw: JSON.stringify({ pattern: 'target' }) }] },
+        {
+          kind: 'stream',
+          toolCalls: [{ id: 'r1', name: 'fs_read', argsRaw: JSON.stringify({ path: 'app.js', startLine: 2, endLine: 2 }) }],
+        },
+        {
+          kind: 'stream',
+          toolCalls: [
+            {
+              id: 'e1',
+              name: 'fs_edit',
+              argsRaw: JSON.stringify({ path: 'app.js', oldText: 'const target = "old";', newText: 'const target = "new";' }),
+            },
+          ],
+        },
+        { kind: 'stream', text: 'updated target' },
+      ],
+      sessionPath: join(ws, 'session.jsonl'),
+      approvalPrompt: async (req) => {
+        prompts++;
+        assert.equal(req.tool, 'fs_edit');
+        assert.equal(req.tier, 'write');
+        return 'allow_tool';
+      },
+    });
+    const res = await rt.run({ text: 'update target' });
+    assert.equal(res.ok, true);
+    assert.equal(prompts, 1, 'fs_grep and fs_read auto-approve; only fs_edit prompts');
+    assert.equal(readFileSync(join(ws, 'app.js'), 'utf8'), 'line1\nconst target = "new";\nline3\n');
+    const results = rt.session.find('tool/result').map((e) => e.data);
+    assert.match(results[0].content, /"line":2/);
+    assert.match(results[1].content, /"startLine":2/);
+    assert.match(results[2].content, /"replacements":1/);
+    assert.equal(rt.session.find('fs/write').length, 1);
+    assert.equal(validateReplay(rt.session.entries()).ok, true);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});

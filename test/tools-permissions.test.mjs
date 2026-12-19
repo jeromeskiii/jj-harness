@@ -48,7 +48,17 @@ test('D2 Tools: schema validation, canonical JSON determinism, frozen tool schem
   const regA = createToolRegistry(createBuiltinTools());
   const regB = createToolRegistry([...createBuiltinTools()].reverse());
   assert.equal(JSON.stringify(regA.definitions()), JSON.stringify(regB.definitions()));
-  assert.deepEqual(regA.names(), ['fs_glob', 'fs_read', 'fs_write', 'jj_checkpoint', 'jj_diff', 'jj_status', 'process_exec']);
+  assert.deepEqual(regA.names(), [
+    'fs_edit',
+    'fs_glob',
+    'fs_grep',
+    'fs_read',
+    'fs_write',
+    'jj_checkpoint',
+    'jj_diff',
+    'jj_status',
+    'process_exec',
+  ]);
   const check = regA.validateArgs('fs_read', { path: 3 });
   assert.equal(check.ok, false);
   assert.equal(check.code, 'TOOL_SCHEMA_INVALID');
