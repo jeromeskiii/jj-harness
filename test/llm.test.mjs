@@ -6,10 +6,12 @@ import { join } from 'node:path';
 
 import { RetryingLlmAdapter } from '../src/llm/retry.mjs';
 import { MockLlmAdapter } from '../src/llm/adapters/mock.mjs';
+import { AnthropicMessagesAdapter, toAnthropicMessages } from '../src/llm/adapters/anthropic.mjs';
 import { LlmError, LLM_CODES } from '../src/llm/errors.mjs';
 import { ReplayLlmAdapter, loadFixture } from '../src/llm/fixture.mjs';
 import { collectStream } from '../src/loop/collect.mjs';
 import { createRuntime } from '../src/runtime/wire.mjs';
+import { CACHE_BREAKPOINTS } from '../src/runtime/prompts.mjs';
 import { SessionLog } from '../src/session/log.mjs';
 import { deriveMessages, validateReplay } from '../src/session/derive.mjs';
 
@@ -331,4 +333,203 @@ test('K3: recording scrubs secrets at capture in fixtures', async () => {
   assert.match(fixtureText, /REDACTED/);
   const logText = readFileSync(rt.session.path, 'utf8');
   assert.ok(!logText.includes(secret));
+});
+
+function sseBody(events) {
+  return events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join('');
+}
+
+function sseResponse(events, { status = 200 } = {}) {
+  return new Response(sseBody(events), {
+    status,
+    headers: { 'content-type': 'text/event-stream' },
+  });
+}
+
+test('D2/K1: Anthropic adapter maps Messages SSE, wires cache breakpoints, and round-trips thinking', async () => {
+  const captured = [];
+  const adapter = new AnthropicMessagesAdapter({
+    apiKey: 'anth-test-key',
+    model: 'claude-sonnet-5-5',
+    fetchImpl: async (url, init) => {
+      captured.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+      return sseResponse([
+        [
+          'message_start',
+          {
+            type: 'message_start',
+            message: {
+              usage: {
+                input_tokens: 40,
+                cache_read_input_tokens: 60,
+                cache_creation_input_tokens: 20,
+                output_tokens: 1,
+              },
+            },
+          },
+        ],
+        ['content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } }],
+        ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'plan' } }],
+        ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'sig_1' } }],
+        ['content_block_stop', { type: 'content_block_stop', index: 0 }],
+        ['content_block_start', { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } }],
+        ['content_block_delta', { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'Reading' } }],
+        ['content_block_stop', { type: 'content_block_stop', index: 1 }],
+        [
+          'content_block_start',
+          { type: 'content_block_start', index: 2, content_block: { type: 'tool_use', id: 'toolu_1', name: 'fs_read', input: {} } },
+        ],
+        ['content_block_delta', { type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: '{"path":' } }],
+        ['content_block_delta', { type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: '"a.txt"}' } }],
+        ['content_block_stop', { type: 'content_block_stop', index: 2 }],
+        ['message_delta', { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 18 } }],
+        ['message_stop', { type: 'message_stop' }],
+      ]);
+    },
+  });
+
+  const collected = await collectStream(adapter, {
+    messages: [
+      { role: 'system', content: 'FROZEN SYSTEM' },
+      { role: 'user', content: 'read a' },
+    ],
+    tools: [
+      { name: 'fs_read', description: 'read', parameters: { type: 'object', properties: { path: { type: 'string' } } } },
+      { name: 'fs_write', description: 'write', parameters: { type: 'object', properties: { path: { type: 'string' } } } },
+    ],
+    cacheBreakpoints: CACHE_BREAKPOINTS,
+  });
+
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].url, 'https://api.anthropic.com/v1/messages');
+  assert.equal(captured[0].headers['x-api-key'], 'anth-test-key');
+  assert.equal(captured[0].headers['anthropic-version'], '2026-10-21');
+  assert.equal(captured[0].body.stream, true);
+  assert.deepEqual(captured[0].body.system, [
+    { type: 'text', text: 'FROZEN SYSTEM', cache_control: { type: 'ephemeral', ttl: '1h' } },
+  ]);
+  assert.equal(captured[0].body.tools[0].cache_control, undefined);
+  assert.deepEqual(captured[0].body.tools[1].cache_control, { type: 'ephemeral', ttl: '1h' });
+  assert.equal(captured[0].body.tools[1].input_schema.properties.path.type, 'string');
+  assert.deepEqual(captured[0].body.messages, [{ role: 'user', content: [{ type: 'text', text: 'read a' }] }]);
+
+  assert.equal(collected.text, 'Reading');
+  assert.equal(collected.toolCalls.length, 1);
+  assert.equal(collected.toolCalls[0].id, 'toolu_1');
+  assert.equal(collected.toolCalls[0].name, 'fs_read');
+  assert.equal(collected.toolCalls[0].argsRaw, '{"path":"a.txt"}');
+  assert.equal(collected.finishReason, 'tool_calls');
+  assert.deepEqual(collected.usage, {
+    inputTokens: 120,
+    outputTokens: 18,
+    cacheReadTokens: 60,
+    cacheWriteTokens: 20,
+  });
+  assert.deepEqual(collected.assistantBlocks, [
+    { type: 'thinking', thinking: 'plan', signature: 'sig_1' },
+    { type: 'text', text: 'Reading' },
+    { type: 'tool_use', id: 'toolu_1', name: 'fs_read', input: { path: 'a.txt' } },
+  ]);
+
+  const converted = toAnthropicMessages([
+    { role: 'system', content: 'FROZEN SYSTEM' },
+    { role: 'user', content: 'read a' },
+    {
+      role: 'assistant',
+      content: 'Reading',
+      toolCalls: [{ id: 'toolu_1', name: 'fs_read', argsRaw: '{"path":"a.txt"}' }],
+      providerContent: collected.assistantBlocks,
+    },
+    { role: 'tool', toolCallId: 'toolu_1', content: 'hello', isError: false },
+  ]);
+  assert.equal(converted.system, 'FROZEN SYSTEM');
+  assert.deepEqual(converted.messages[1].content, collected.assistantBlocks);
+  assert.equal(converted.messages[2].content[0].type, 'tool_result');
+  assert.equal(converted.messages[2].content[0].tool_use_id, 'toolu_1');
+});
+
+test('E1: Anthropic adapter maps auth, rate-limit, server, and context errors', async () => {
+  const cases = [
+    { status: 401, body: '{"error":{"type":"authentication_error"}}', code: LLM_CODES.AUTH },
+    { status: 429, body: '{"error":{"type":"rate_limit_error"}}', code: LLM_CODES.RATE_LIMIT },
+    { status: 529, body: '{"error":{"type":"overloaded_error"}}', code: LLM_CODES.SERVER },
+    { status: 400, body: '{"error":{"message":"prompt is too long"}}', code: LLM_CODES.CONTEXT_OVERFLOW },
+  ];
+  for (const c of cases) {
+    const adapter = new AnthropicMessagesAdapter({
+      apiKey: 'x',
+      model: 'claude-sonnet-5-5',
+      fetchImpl: async () => new Response(c.body, { status: c.status }),
+    });
+    await assert.rejects(() => collectStream(adapter, { messages: [{ role: 'user', content: 'hi' }] }), (e) => e.code === c.code);
+  }
+});
+
+test('D2: Anthropic runtime turn preserves providerContent and validates replay', async () => {
+  const ws = tempWs();
+  writeFileSync(join(ws, 'a.txt'), 'hello-anthropic');
+  let step = 0;
+  const bodies = [];
+  const rt = createRuntime({
+    workspaceRoot: ws,
+    provider: 'anthropic',
+    apiKey: 'anth-runtime-key',
+    model: 'claude-sonnet-5-5',
+    sessionPath: join(ws, 's.jsonl'),
+    fetchImpl: async (_url, init) => {
+      bodies.push(JSON.parse(init.body));
+      step += 1;
+      if (step === 1) {
+        return sseResponse([
+          ['message_start', { type: 'message_start', message: { usage: { input_tokens: 10, output_tokens: 1 } } }],
+          [
+            'content_block_start',
+            { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } },
+          ],
+          ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'need file' } }],
+          ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'sig_rt' } }],
+          ['content_block_stop', { type: 'content_block_stop', index: 0 }],
+          [
+            'content_block_start',
+            {
+              type: 'content_block_start',
+              index: 1,
+              content_block: { type: 'tool_use', id: 'toolu_rt', name: 'fs_read', input: {} },
+            },
+          ],
+          [
+            'content_block_delta',
+            { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"path":"a.txt"}' } },
+          ],
+          ['content_block_stop', { type: 'content_block_stop', index: 1 }],
+          ['message_delta', { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 12 } }],
+          ['message_stop', { type: 'message_stop' }],
+        ]);
+      }
+      return sseResponse([
+        ['message_start', { type: 'message_start', message: { usage: { input_tokens: 20, cache_read_input_tokens: 8, output_tokens: 1 } } }],
+        ['content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }],
+        ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'done' } }],
+        ['content_block_stop', { type: 'content_block_stop', index: 0 }],
+        ['message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 4 } }],
+        ['message_stop', { type: 'message_stop' }],
+      ]);
+    },
+  });
+  const res = await rt.run({ text: 'read a.txt' });
+  assert.equal(res.ok, true);
+  assert.equal(res.text, 'done');
+  assert.equal(rt.inner.kind, 'anthropic');
+  assert.equal(bodies.length, 2);
+  assert.ok(bodies[0].system[0].cache_control);
+  const secondAssistant = bodies[1].messages.find((m) => m.role === 'assistant');
+  assert.equal(secondAssistant.content[0].type, 'thinking');
+  assert.equal(secondAssistant.content[0].signature, 'sig_rt');
+  assert.equal(secondAssistant.content[1].type, 'tool_use');
+  const derived = deriveMessages(rt.session.entries());
+  assert.ok(derived.some((m) => m.role === 'assistant' && m.providerContent?.[0]?.signature === 'sig_rt'));
+  assert.match(rt.session.find('tool/result')[0].data.content, /hello-anthropic/);
+  assert.equal(validateReplay(rt.session.entries()).ok, true);
+  const usage = rt.session.find('cache/usage');
+  assert.equal(usage[1].data.cacheReadTokens, 8);
 });

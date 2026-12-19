@@ -19,6 +19,7 @@ import { createLoop } from '../loop/loop.mjs';
 import { RetryingLlmAdapter } from '../llm/retry.mjs';
 import { MockLlmAdapter } from '../llm/adapters/mock.mjs';
 import { OpenAiCompatibleAdapter } from '../llm/adapters/openai.mjs';
+import { AnthropicMessagesAdapter } from '../llm/adapters/anthropic.mjs';
 import {
   ReplayLlmAdapter,
   RecordingLlmAdapter,
@@ -69,6 +70,13 @@ export function createRuntime(options = {}) {
     });
   } else if (config.provider === 'openai') {
     inner = new OpenAiCompatibleAdapter({
+      baseUrl: config.baseUrl,
+      apiKey: config.apiKey,
+      model: options.model ?? config.model,
+      fetchImpl: options.fetchImpl,
+    });
+  } else if (config.provider === 'anthropic') {
+    inner = new AnthropicMessagesAdapter({
       baseUrl: config.baseUrl,
       apiKey: config.apiKey,
       model: options.model ?? config.model,
