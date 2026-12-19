@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -175,6 +177,62 @@ test('Week 4: Docker sandbox sits behind the Process seam; tools unchanged', asy
   assert.equal(validateReplay(dockerRt.session.entries()).ok, true);
   assert.equal(validateReplay(localRt.session.entries()).ok, true);
 });
+
+const DOCKER_IMAGE = process.env.JJH_DOCKER_IMAGE || 'node:24-alpine';
+const HAS_REAL_DOCKER =
+  process.env.JJH_DOCKER_TEST === '1' ||
+  (spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0 &&
+    spawnSync('docker', ['image', 'inspect', DOCKER_IMAGE], { stdio: 'ignore' }).status === 0);
+
+test(
+  'Week 4: real Docker container executes process_exec confined to /workspace with zero tool changes',
+  { skip: !HAS_REAL_DOCKER },
+  async () => {
+    const ws = tempWorkspace('jjh-docker-real-');
+    try {
+      const script = [
+        {
+          kind: 'stream',
+          toolCalls: [
+            {
+              id: 'c1',
+              name: 'process_exec',
+              argsRaw: JSON.stringify({
+                argv: [
+                  'node',
+                  '-e',
+                  'require("fs").writeFileSync("from-docker.txt", process.cwd() + "\\n"); console.log("container-ok:" + process.cwd())',
+                ],
+              }),
+            },
+          ],
+        },
+        { kind: 'stream', text: 'done' },
+      ];
+      const rt = createRuntime({
+        workspaceRoot: ws,
+        provider: 'mock',
+        script,
+        sessionPath: join(ws, 'session.jsonl'),
+        sandbox: 'docker',
+        dockerImage: DOCKER_IMAGE,
+        approvalPrompt: async () => 'allow_once',
+      });
+      const res = await rt.run({ text: 'run in docker' });
+      assert.equal(res.ok, true);
+      const result = rt.session.find('tool/result')[0];
+      assert.match(result.data.content, /container-ok:\/workspace/);
+      assert.equal(readFileSync(join(ws, 'from-docker.txt'), 'utf8'), '/workspace\n');
+      const execEvt = rt.session.find('process/exec')[0];
+      assert.equal(execEvt.data.sandbox, 'docker');
+      assert.equal(execEvt.data.image, DOCKER_IMAGE);
+      assert.equal(execEvt.data.exitCode, 0);
+      assert.equal(validateReplay(rt.session.entries()).ok, true);
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  },
+);
 
 test('D2 Config/Secrets seam: env read once, redaction of secrets and PII', () => {
   const cfg = Config.load({

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // D4: Headless CLI with --json NDJSON streaming and strict exit codes. Thin surface over the event stream.
-import { readFileSync, writeFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { createRuntime } from '../runtime/wire.mjs';
@@ -384,7 +384,16 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   main().then((code) => {
     process.exitCode = code;
   });

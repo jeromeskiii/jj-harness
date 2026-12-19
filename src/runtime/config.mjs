@@ -47,11 +47,7 @@ export function createRedactor({ secrets = [] } = {}) {
 const DEFAULT_ALLOWLIST = ['jj', 'git', 'node', 'rg', 'ls', 'cat'];
 
 function resolveJjBin(env, explicit) {
-  const candidates = [
-    explicit,
-    env.JJH_JJ_BIN,
-    '/Users/ohmskiii/Builds/ProjectBuilds/jj/target/debug/jj',
-  ].filter(Boolean);
+  const candidates = [explicit, env.JJH_JJ_BIN].filter(Boolean);
   for (const candidate of candidates) {
     if (candidate === 'jj' || existsSync(candidate)) return candidate;
   }

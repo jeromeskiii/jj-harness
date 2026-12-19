@@ -2,14 +2,12 @@
 
 A confined coding-agent harness implementing `TheHarnesGuide.md` for **Jujutsu (jj)** workspaces. Zero dependencies, Node 24 ESM, headless CLI first.
 
-Built from `/Users/ohmskiii/Builds/Harnesses/jj-harness`. The `jj` binary comes from `/Users/ohmskiii/Builds/ProjectBuilds/jj/target/debug/jj`. Live `jj status` needs a colocated jj workspace (`.jj` present), not that git clone.
+Requires Node 24+. For `jj` tools, put `jj` on `PATH` or set `JJH_JJ_BIN` / `--jj-bin`. Live `jj status` needs a colocated jj workspace (`.jj` present).
 
 ## Quickstart
 
 ```sh
-cd /Users/ohmskiii/Builds/Harnesses/jj-harness
-
-npm test                                  # 37 tests, all milestones + invariants in CI
+npm test                                  # full suite: all milestones + invariants + Docker sandbox
 
 # Deterministic offline replay of the recorded Week-1/2 session (writes hello.txt)
 node src/cli/main.mjs replay --fixture fixtures/week1-hello.jsonl --workspace /tmp/demo --yes --json
@@ -20,8 +18,8 @@ node src/cli/main.mjs scrub ~/.jjh/sessions/<session-id>.jsonl --now 2027-12-18T
 
 # Live provider (OpenAI-compatible)
 JJH_API_KEY=... node src/cli/main.mjs run "Summarize README.md" --provider openai --workspace . --yes
-# Live jj status needs a colocated jj workspace, e.g. /Users/ohmskiii/Builds/Harnesses/jj-demo
-JJH_API_KEY=... node src/cli/main.mjs run "Check jj status and summarize what changed" --provider openai --workspace /Users/ohmskiii/Builds/Harnesses/jj-demo --json
+# Live jj status needs a colocated jj workspace (.jj present)
+JJH_API_KEY=... node src/cli/main.mjs run "Check jj status and summarize what changed" --provider openai --workspace /path/to/jj-workspace --json
 npm run smoke                             # mandatory pre-release live smoke (fails closed without a key)
 
 # Record a fixture, replay it
@@ -72,16 +70,16 @@ Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/r
 - **Week 1** — session log + derive versioning + replay validator + loop + LLM/replay seam + `--json` CLI. Recorded session replays deterministically; validator fails on perturbation.
 - **Week 2** — FS + Process seams with containment, first three tools (`fs_read`, `fs_write`, `fs_glob`), `beforeTool` permission policy. Agent edits files; every side effect in log.
 - **Week 3** — compaction with payload snapshots, error taxonomy, crash-safe pairing. Process killed mid-tool; session resumes cleanly.
-- **Week 4** — Docker sandbox behind Process seam (`DockerProcess`, tested with a shim; needs `docker` for real containers), Config/Secrets seam, cache-hit logging. Same harness local and sandboxed with zero tool changes.
+- **Week 4** — Docker sandbox behind Process seam (`DockerProcess`, verified against both a shim and a real `node:24-alpine` container in CI), Config/Secrets seam, cache-hit logging. Same harness local and sandboxed with zero tool changes.
 
 ## Jujutsu (jj) integration
 
 Built for jj repositories specifically:
 
 - `jj_status` (read-only, auto-approved), `jj_diff` (read-only, auto-approved), `jj_checkpoint` (`jj new -m <msg>`, process tier — always gated).
-- `jj` binary resolution: `--jj-bin` → `JJH_JJ_BIN` → `/Users/ohmskiii/Builds/ProjectBuilds/jj/target/debug/jj` → `jj` on `PATH`.
+- `jj` binary resolution: `--jj-bin` → `JJH_JJ_BIN` → `jj` on `PATH`.
 - All jj commands go through the confined Process seam (argv arrays, allowlist, workspace-contained cwd, audit events), so the Docker backend works unchanged.
-- Integration test initializes a temporary jj repo with the built jj binary, runs status/diff/checkpoint through the harness, and asserts the new change is visible in `jj log`.
+- Integration test initializes a temporary jj repo, runs status/diff/checkpoint through the harness, and asserts the new change is visible in `jj log`.
 
 ## Options worth knowing
 
@@ -151,15 +149,15 @@ printf '%s\n' 'pending edit for status demo' > notes.txt
 
 ## Remaining risks
 
-- **jj binary / workspace assumptions.** Integration tests hardcode `/Users/ohmskiii/Builds/ProjectBuilds/jj/target/debug/jj`. Live “check jj status” demos use a colocated jj workspace such as `/Users/ohmskiii/Builds/Harnesses/jj-demo`. The jj git source tree has no `.jj` and is not a workspace. `jj` is not required on `PATH` when `--jj-bin` / `JJH_JJ_BIN` / the debug build path resolves.
+- **jj binary / workspace assumptions.** Live “check jj status” demos need a colocated jj workspace (`.jj` present), not a plain git clone. If `jj` is not on `PATH`, pass `--jj-bin` or set `JJH_JJ_BIN`.
 - **Approval defaults.** Without `--yes` / `--auto-write` / `--auto-exec`, non-TTY runs deny writes and process/network calls (P1 fail-closed). Operators must opt in explicitly for unattended mutating runs.
-- **Sandbox CI.** Full `npm test` under restricted sandboxes can fail `jj git init` with `EPERM` on `/tmp/.../.git`; re-run with full filesystem permissions. Docker backend is shim-tested; real containers need a local daemon.
+- **Sandbox CI.** Full `npm test` under restricted sandboxes can fail `jj git init` with `EPERM` on `/tmp/.../.git`; re-run with full filesystem permissions. Real Docker container tests run in CI (`JJH_DOCKER_TEST=1`) and skip locally when Docker or `node:24-alpine` is unavailable.
 - **Secrets.** `.env.local` / `JJH_API_KEY` must stay out of git. Recording scrubbing covers capture-time secrets in fixtures; do not commit live session logs or scrubbed outputs that may still hold prompt text.
-- **Deferred.** TUI/Web/SDK surfaces (D4/D5), hosted retention policy wiring, and portable jj binary discovery beyond the local debug path.
+- **Deferred.** TUI/Web/SDK surfaces (D4/D5) and hosted retention policy wiring.
 
 ## Notes / open items (from the guide)
 
 - Headless CLI is the only surface today; TUI/Web/SDK later against the same event stream (D4/D5).
-- Docker path is implemented behind the Process seam and verified with a fake docker shim; real container execution requires a local Docker daemon.
+- Docker path is implemented behind the Process seam and verified against both a shim and a real `node:24-alpine` container (`JJH_DOCKER_TEST=1`).
 - Retention numbers are the hosted defaults from D1; wire to policy before any hosted deployment.
 - Week 4 smoke is mandatory before release: `npm run smoke` (requires `JJH_API_KEY` or `OPENAI_API_KEY`, optional `JJH_BASE_URL` / `JJH_MODEL`).

@@ -21,7 +21,24 @@ jobs:
           curl -fsSL --retry 3 "$url" | tar -xz
           sudo mv jj /usr/local/bin/jj
           jj --version
+      - name: Pull Docker sandbox image
+        run: docker pull node:24-alpine
       - name: Test suite
+        env:
+          JJH_DOCKER_TEST: '1'
         run: npm test
       - name: Lint imports
         run: npm run lint:imports
+      - name: Verify npm pack and jjh bin
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          tarball=$(npm pack --pack-destination "$tmp" --silent)
+          mkdir -p "$tmp/install" "$tmp/ws"
+          npm --prefix "$tmp/install" install --no-save "$tmp/$tarball" --silent
+          jjh="$tmp/install/node_modules/.bin/jjh"
+          "$jjh" --version
+          "$jjh" tools
+          "$jjh" replay --fixture "$tmp/install/node_modules/jj-harness/fixtures/week1-hello.jsonl" --workspace "$tmp/ws" --yes --json | tail -n 1
+          grep -q "hello world" "$tmp/ws/hello.txt"
