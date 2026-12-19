@@ -100,7 +100,7 @@ Acceptance commands from the Week-1/4 checklist and results:
 | Unit/e2e suite | `npm test` | **Pass** — 37/37 (36 prior + FIND-1 regression). jj integration needs unrestricted `/tmp` (sandbox blocks `jj git init`). |
 | Import boundaries | `npm run lint:imports` | **Pass** |
 | Deterministic replay | `node src/cli/main.mjs replay --fixture fixtures/week1-hello.jsonl --workspace /tmp/demo --yes --json` | **Pass** — writes `hello.txt`, `validationOk: true` |
-| Live OpenAI turn | `JJH_API_KEY=… node src/cli/main.mjs run "…" --provider openai --workspace /Users/ohmskiii/Builds/Harnesses/jj-demo --json` | **Pass (exit 0)** after FIND-1. Use a colocated jj workspace (`.jj` present). `--yes`/`--auto-exec` still required for process tools |
+| Live OpenAI turn | `JJH_API_KEY=… node src/cli/main.mjs run "…" --provider openai --workspace <jj-repo> --json` | **Pass (exit 0)** after FIND-1; useful jj status needs a real jj workspace (not a plain git clone of jj sources) and `--yes`/`--auto-exec` for process tools |
 | Live smoke | `JJH_API_KEY=… npm run smoke` | **Pass** — `smoke OK` |
 | Tool inventory | `node src/cli/main.mjs tools` | **Pass** — 7 tools listed |
 | Session validate | `node src/cli/main.mjs validate <session.jsonl>` | **Pass** on `~/.jjh/sessions/*.jsonl`. LLM fixtures under `fixtures/*.jsonl` are **not** session logs (expect `missing header`) |
@@ -124,6 +124,30 @@ JJH_API_KEY=… npm run smoke
 # After any run/replay, validate the session path printed in the final/session event:
 node src/cli/main.mjs validate ~/.jjh/sessions/<id>.jsonl
 ```
+
+## Validation (2026-12-19)
+
+Follow-up after the 2026-12-18 table. Those earlier measurements are unchanged.
+
+The 2026-12-19 checklist live run used `--workspace /Users/ohmskiii/Builds/ProjectBuilds/jj`. The harness exited 0, but `jj status` exited 1 (`There is no jj repo in "."`) because that path is a git clone with no `.jj`.
+
+A colocated demo workspace was created at `/Users/ohmskiii/Builds/Harnesses/jj-demo` with an uncommitted `notes.txt`. Recreate it if missing:
+
+```sh
+JJ=/Users/ohmskiii/Builds/ProjectBuilds/jj/target/debug/jj
+DEMO=/Users/ohmskiii/Builds/Harnesses/jj-demo
+mkdir -p "$DEMO" && cd "$DEMO"
+"$JJ" git init
+"$JJ" config set --repo user.name "jjh-demo"
+"$JJ" config set --repo user.email "jjh-demo@local"
+printf '%s\n' 'jj-harness live demo workspace' > README.md
+"$JJ" commit -m "seed demo workspace"
+printf '%s\n' 'pending edit for status demo' > notes.txt
+```
+
+| Criterion | Command | Result |
+|---|---|---|
+| Live jj status | `JJH_API_KEY=… node src/cli/main.mjs run "Check jj status and summarize what changed" --provider openai --workspace /Users/ohmskiii/Builds/Harnesses/jj-demo --json` | **Pass** — exit 0; `jj_status` exit 0; working copy added `notes.txt`; session `09d88d02-06bc-4168-9a25-8c290d60f59c` validated `OK (5 checks)` |
 
 ## Remaining risks
 

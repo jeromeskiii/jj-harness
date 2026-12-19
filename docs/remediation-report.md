@@ -39,3 +39,7 @@ Live session JSONL under `~/.jjh/sessions/` was left in place for local investig
 ## Secret scan
 
 Staged/committed tree: no live credentials. Intentional fake `sk-…` strings remain only in redaction unit tests; docs use `JJH_API_KEY=…` placeholders.
+
+## Follow-up (2026-12-19)
+
+The 2026-12-18 measurements above are unchanged. A later live jj-status demo against `/Users/ohmskiii/Builds/ProjectBuilds/jj` failed because that tree has no `.jj`. README **Validation (2026-12-19)** records the colocated workspace fix at `/Users/ohmskiii/Builds/Harnesses/jj-demo`.
