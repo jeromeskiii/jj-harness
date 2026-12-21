@@ -143,11 +143,11 @@ Follow-up after the 2026-12-18 table. Those earlier measurements are unchanged.
 
 The 2026-12-19 checklist live run used `--workspace /Users/ohmskiii/Builds/ProjectBuilds/jj`. The harness exited 0, but `jj status` exited 1 (`There is no jj repo in "."`) because that path is a git clone with no `.jj`.
 
-A colocated demo workspace was created at `/Users/ohmskiii/Builds/Harnesses/jj-demo` with an uncommitted `notes.txt`. Recreate it if missing:
+A colocated demo workspace was created at `/Users/ohmskiii/Builds/Harnesses/demos/jj-demo` with an uncommitted `notes.txt`. Recreate it if missing:
 
 ```sh
 JJ=/Users/ohmskiii/Builds/ProjectBuilds/jj/target/debug/jj
-DEMO=/Users/ohmskiii/Builds/Harnesses/jj-demo
+DEMO=/Users/ohmskiii/Builds/Harnesses/demos/jj-demo
 mkdir -p "$DEMO" && cd "$DEMO"
 "$JJ" git init
 "$JJ" config set --repo user.name "jjh-demo"
@@ -159,7 +159,7 @@ printf '%s\n' 'pending edit for status demo' > notes.txt
 
 | Criterion | Command | Result |
 |---|---|---|
-| Live jj status | `JJH_API_KEY=… node src/cli/main.mjs run "Check jj status and summarize what changed" --provider openai --workspace /Users/ohmskiii/Builds/Harnesses/jj-demo --json` | **Pass** — exit 0; `jj_status` exit 0; working copy added `notes.txt`; session `09d88d02-06bc-4168-9a25-8c290d60f59c` validated `OK (5 checks)` |
+| Live jj status | `JJH_API_KEY=… node src/cli/main.mjs run "Check jj status and summarize what changed" --provider openai --workspace /Users/ohmskiii/Builds/Harnesses/demos/jj-demo --json` | **Pass** — exit 0; `jj_status` exit 0; working copy added `notes.txt`; session `09d88d02-06bc-4168-9a25-8c290d60f59c` validated `OK (5 checks)` |
 
 ## Remaining risks
 
