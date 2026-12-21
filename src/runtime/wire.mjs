@@ -31,6 +31,14 @@ export function createRuntime(options = {}) {
   const config = Config.load(options);
   const redactor = config.redactor;
 
+  // Fail before a session file exists or a request leaves the machine ("Bearer null").
+  if ((config.provider === 'openai' || config.provider === 'anthropic') && !config.apiKey && !options.fetchImpl) {
+    const names = config.provider === 'anthropic' ? 'JJH_API_KEY or ANTHROPIC_API_KEY' : 'JJH_API_KEY or OPENAI_API_KEY';
+    throw Object.assign(new Error(`${config.provider} provider requires an API key (${names}, or --api-key)`), {
+      code: 'API_KEY_REQUIRED',
+    });
+  }
+
   // The workspace root is the confinement base for every seam; create it if it does not exist
   // (previously happened implicitly via the confined HOME that lived inside the workspace).
   mkdirSync(config.workspaceRoot, { recursive: true });

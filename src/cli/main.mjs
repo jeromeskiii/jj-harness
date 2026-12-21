@@ -45,6 +45,33 @@ const BOOLEAN = new Set([
   'rollback-on-verify-fail',
 ]);
 const MULTI = new Set(['pin', 'grant', 'require-tool']);
+const VALUE = new Set([
+  'workspace', 'session', 'resume', 'provider', 'fixture', 'record', 'model', 'api-key', 'base-url',
+  'max-attempts', 'base-delay-ms', 'context-window', 'compaction-margin', 'recent-turns',
+  'tool-result-max-bytes', 'max-steps', 'max-continuations', 'goal', 'sandbox', 'docker-image',
+  'docker-bin', 'jj-bin', 'rollback-scope', 'session-dir', 'script', 'exec-allowlist', 'verify-argv',
+  'verifyArgv', 'prompt', 'retention', 'now', 'out',
+]);
+const PROVIDERS = new Set(['mock', 'replay', 'openai', 'anthropic']);
+
+// A mistyped flag (--workspce, --max-step) would otherwise be dropped silently and the run would
+// proceed with defaults, so unknown options are a usage error.
+function assertKnownOptions(opts) {
+  for (const name of Object.keys(opts)) {
+    if (name === '_' || BOOLEAN.has(name) || MULTI.has(name) || VALUE.has(name)) continue;
+    throw new CliError(`unknown option --${name} (see jjh --help)`);
+  }
+}
+
+// run/chat never guess a provider: the mock answers "ok" with exit 0 and no model involved.
+function assertProvider(opts) {
+  if (opts.provider === undefined) {
+    throw new CliError(`missing --provider (${[...PROVIDERS].join('|')}); use --provider mock for an offline stub`);
+  }
+  if (!PROVIDERS.has(opts.provider)) {
+    throw new CliError(`unknown --provider ${opts.provider} (expected ${[...PROVIDERS].join('|')})`);
+  }
+}
 
 class CliError extends Error {
   constructor(message, exit = EXIT.USAGE, code = 'CLI_USAGE') {
@@ -551,6 +578,8 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
   const opts = parseArgs(argv);
   const command = opts._[0] ?? (opts.version ? 'version' : opts.help ? 'help' : undefined);
   try {
+    assertKnownOptions(opts);
+    if (command === 'run' || command === 'chat') assertProvider(opts);
     if (opts['require-tool'] && command !== 'run' && command !== 'replay') {
       throw new CliError('--require-tool is supported by run and replay only');
     }
@@ -582,7 +611,7 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
         throw new CliError(`unknown command: ${command}`);
     }
   } catch (err) {
-    const exit = err instanceof CliError ? err.exit : EXIT.RUN_ERROR;
+    const exit = err instanceof CliError || err.code === 'API_KEY_REQUIRED' ? (err.exit ?? EXIT.USAGE) : EXIT.RUN_ERROR;
     if (opts.json) {
       writeLine(io, JSON.stringify({ type: 'error', code: err.code ?? 'ERROR', message: err.message }));
     } else {

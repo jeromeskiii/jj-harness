@@ -636,6 +636,56 @@ test('D4: jjh chat runs multiple mock turns on one session and seals on /exit', 
   assert.match(capSealed.stderrText(), /sealed session/);
 });
 
+test('cli: misconfiguration fails fast with exit 2 before any session or request exists', async () => {
+  const ws = tempWs('jjh-misconfig-');
+  const sessionDir = join(ws, 'sessions');
+  try {
+    const attempt = async (argv, env = {}) => {
+      const cap = captureIo();
+      const saved = {};
+      for (const [k, v] of Object.entries(env)) {
+        saved[k] = process.env[k];
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      try {
+        return { exit: await main([...argv, '--workspace', ws, '--session-dir', sessionDir, '--json'], cap.io), cap };
+      } finally {
+        for (const [k, v] of Object.entries(saved)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+      }
+    };
+    const noKeys = { JJH_API_KEY: undefined, OPENAI_API_KEY: undefined, ANTHROPIC_API_KEY: undefined };
+
+    const noProvider = await attempt(['run', 'summarize']);
+    assert.equal(noProvider.exit, 2);
+    assert.match(noProvider.cap.stdoutText(), /missing --provider/);
+    assert.equal((await attempt(['chat'])).exit, 2);
+
+    const badProvider = await attempt(['run', 'x', '--provider', 'opeani']);
+    assert.equal(badProvider.exit, 2);
+    assert.match(badProvider.cap.stdoutText(), /unknown --provider opeani/);
+
+    const typo = await attempt(['run', 'x', '--provider', 'mock', '--workspce', '/tmp/elsewhere']);
+    assert.equal(typo.exit, 2);
+    assert.match(typo.cap.stdoutText(), /unknown option --workspce/);
+
+    for (const provider of ['openai', 'anthropic']) {
+      const res = await attempt(['run', 'x', '--provider', provider, '--base-url', 'http://127.0.0.1:9'], noKeys);
+      assert.equal(res.exit, 2, provider);
+      assert.match(res.cap.stdoutText(), /requires an API key/);
+    }
+    assert.equal(existsSync(sessionDir), false, 'no session file is created for rejected invocations');
+
+    const ok = await attempt(['run', 'x', '--provider', 'mock']);
+    assert.equal(ok.exit, 0);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
 test('cli: --help lists --jj-bin and verify failure exits non-zero', async () => {
   const capHelp = captureIo();
   assert.equal(await main(['--help'], capHelp.io), 0);
@@ -897,7 +947,7 @@ test('required checks report the latest result and preserve optional tool behavi
     async function run(scripted, extra) {
       writeFileSync(script, JSON.stringify([...scripted, { kind: 'stream', text: 'done' }]));
       const cap = captureIo();
-      const exit = await main(['run', 'check a process', '--script', script, '--json', '--workspace', ws,
+      const exit = await main(['run', 'check a process', '--provider', 'mock', '--script', script, '--json', '--workspace', ws,
         '--session', join(ws, `run-${i++}.jsonl`), '--yes', '--exec-allowlist', 'node', ...extra], cap.io);
       return { exit, final: JSON.parse(cap.out.at(-1)) };
     }

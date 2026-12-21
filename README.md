@@ -116,6 +116,8 @@ Built for jj repositories specifically:
 
 `run` / `chat` / `replay`: `--workspace <dir>`, `--provider mock|replay|openai|anthropic`, `--fixture <file>`, `--script <json>`, `--session <file>`, `--resume <file>`, `--record <file>`, `--yes` / `--auto-write` / `--auto-exec`, `--sandbox local|docker`, `--docker-image <img>`, `--exec-allowlist a,b,c`, `--pin <file>` (repeatable), `--pinned`, `--context-window`, `--compaction-margin`, `--recent-turns`, `--tool-result-max-bytes`, `--max-steps`, `--verify-argv '<json array>'`, `--jj-snapshot`, `--rollback-on-verify-fail`, `--rollback-scope turn|mutation`, `--goal <text>`, `--json`. Anthropic requests send explicit `cache_control` breakpoints on the frozen system prefix and last tool (`CACHE_BREAKPOINTS`, 1h TTL) and round-trip thinking/tool_use blocks via `providerContent`. `chat` keeps one unsealed session across turns and seals on `/exit`, `/quit`, or EOF.
 
+`run` and `chat` require an explicit `--provider` (use `--provider mock` for an offline stub), unknown options are a usage error (exit 2), and `openai`/`anthropic` without an API key exit 2 before any session file is created or request is sent.
+
 ### Required checks for headless callers
 
 Use repeatable `--require-tool <name>` on `run` or `replay` when completion depends on a particular tool. For example, add `--require-tool jj_status --json` to the live status example. The last result for each named tool **in that invocation** must succeed. A missing, denied, errored, timed-out, or nonzero command result makes the run fail with exit 1; incidental tool errors behave as before. A failed attempt followed by a successful retry is accepted. This checks tool execution, not the correctness of the model's summary.
