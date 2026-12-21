@@ -1,14 +1,18 @@
 // P1: Permission and approval policy object. Tiering, session-scoped grants persisted as events,
 // failure default = deny. Used by exactly one beforeTool gate.
+import { posix as posixPath } from 'node:path';
 import { hashValue } from '../session/canonical.mjs';
 import { isCommandAllowed } from './process-local.mjs';
 
 function normPath(p) {
-  return String(p ?? '')
-    .replace(/\\/g, '/')
-    .replace(/^\.\//, '')
-    .replace(/\/+/g, '/')
-    .replace(/\/$/, '');
+  const posix = String(p ?? '').replace(/\\/g, '/');
+  const normalized = posixPath.normalize(posix).replace(/^\.\//, '').replace(/\/$/, '');
+  return normalized === '.' ? '' : normalized;
+}
+
+// A path that still starts with ".." after normalization leaves the workspace; no grant covers it.
+function escapesRoot(p) {
+  return p === '..' || p.startsWith('../');
 }
 
 export const DEFAULT_PROMPT = async () => 'deny';
@@ -31,7 +35,7 @@ export class PermissionPolicy {
         if (d.kind === 'path') pathGrants.push({ tool: d.tool, path: normPath(d.path) });
       }
       if (entry.type === 'permission/approval' && d.decision === 'allow') {
-        approvals.set(`${d.toolCallId}:${d.argsHash}`, d);
+        approvals.set(`${d.tool}:${d.toolCallId}:${d.argsHash}`, d);
       }
     }
     return { toolGrants, pathGrants, approvals };
@@ -39,6 +43,7 @@ export class PermissionPolicy {
 
   _pathAllowed(pathGrants, tool, path) {
     const p = normPath(path);
+    if (escapesRoot(p)) return false;
     return pathGrants.some((g) => {
       if (g.tool && g.tool !== tool) return false;
       if (g.path === p) return true;
@@ -154,7 +159,7 @@ export class PermissionPolicy {
           },
         });
       }
-      const recorded = grants.approvals.get(`${toolCallId}:${hash}`);
+      const recorded = grants.approvals.get(`${name}:${toolCallId}:${hash}`);
       if (recorded) {
         return this._decide(name, tier, toolCallId, hash, 'allow', 'recorded_approval', {
           argv,
