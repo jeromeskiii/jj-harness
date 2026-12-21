@@ -58,7 +58,7 @@ const PROVIDERS = new Set(['mock', 'replay', 'openai', 'anthropic']);
 
 // A mistyped flag (--workspce, --max-step) would otherwise be dropped silently and the run would
 // proceed with defaults, so unknown options are a usage error.
-function assertKnownOptions(opts) {
+export function assertKnownOptions(opts) {
   for (const name of Object.keys(opts)) {
     if (name === '_' || BOOLEAN.has(name) || MULTI.has(name) || VALUE.has(name)) continue;
     throw new CliError(`unknown option --${name} (see jjh --help)`);
@@ -86,7 +86,7 @@ function assertKnownOptions(opts) {
 // optionally `=value`, no spaces), so prompts like "- list files" or "-5 is negative" still work.
 // Arguments after `--` are literal. The message never echoes a value.
 const DASH_LIKE = /^[-\u2010-\u2015\u2212]+[A-Za-z][\w-]*(?:=.*)?$/su;
-function assertNoStrayFlags(opts) {
+export function assertNoStrayFlags(opts) {
   const literalFrom = opts.literalFrom ?? opts._.length;
   for (const arg of opts._.slice(1, literalFrom)) {
     if (DASH_LIKE.test(arg)) {
@@ -105,7 +105,7 @@ function assertProvider(opts) {
   }
 }
 
-class CliError extends Error {
+export class CliError extends Error {
   constructor(message, exit = EXIT.USAGE, code = 'CLI_USAGE') {
     super(message);
     this.exit = exit;
@@ -113,7 +113,7 @@ class CliError extends Error {
   }
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const options = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
