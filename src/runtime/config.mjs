@@ -75,8 +75,10 @@ export class Config {
     // An exported-but-empty variable (JJH_API_KEY=) is unset, so it falls through to the provider key.
     // An explicit empty option stays empty and is rejected by the missing-key guard instead.
     const envKey = (name) => (env[name]?.trim() ? env[name] : undefined);
+    // A whitespace-only explicit key is as good as no key: normalise it to '' (still not falling through to env).
+    const explicitKey = typeof options.apiKey === 'string' && !options.apiKey.trim() ? '' : options.apiKey;
     const apiKey =
-      options.apiKey ??
+      explicitKey ??
       envKey('JJH_API_KEY') ??
       envKey(anthropic ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY') ??
       null;

@@ -130,7 +130,8 @@ Misconfiguration that used to be ignored now exits 2 (usage) instead of running 
 | A value option with no value (`--max-steps --yes`, trailing `--api-key`) became `1`/`true` | exit 2 `--name requires a value` | pass a value |
 | Empty `--verify-argv`, `--exec-allowlist` or `--script` was treated as unset (verification skipped, default allowlist) | exit 2 `requires a non-empty value` | guard empty shell variables before passing them |
 | `--verify-argv` such as `null`, `[]` or `0` was ignored | exit 2 | pass a JSON array of non-empty strings or a plain command |
-| Single-dash or typographic-dash arguments (`-api-key sk-...`) were sent to the model as prompt text | exit 2 `unexpected argument` | use `--name`; put `--` before prompt text that starts with a dash |
+| Flag-shaped single-dash or typographic-dash arguments (`-api-key sk-...`, `-y`, `—yes`) were sent to the model as prompt text | exit 2 `unexpected argument` | use `--name`; put `--` before a one-word prompt shaped like a flag. Prompts such as `"- list files"` or `"-5 is negative"` are still accepted |
+| A bare `--pin` crashed or `--grant` was silently ignored (`--grant` was never read by the CLI) | exit 2 `--pin requires a value` / `unknown option --grant` | pass a path to `--pin`; drop `--grant` (grants are session events, not a CLI flag) |
 
 Error text (stderr and `--json` `error` records) is now passed through the session redactor, so upstream bodies that echo credentials appear as `[REDACTED:...]`. Callers that branch on exit `1` for a missing key or provider should also handle exit `2`.
 
