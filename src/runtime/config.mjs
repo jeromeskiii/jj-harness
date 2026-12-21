@@ -72,10 +72,13 @@ export class Config {
     const workspaceRoot = options.workspaceRoot ?? process.cwd();
     const provider = options.provider ?? 'mock';
     const anthropic = provider === 'anthropic';
+    // An exported-but-empty variable (JJH_API_KEY=) is unset, so it falls through to the provider key.
+    // An explicit empty option stays empty and is rejected by the missing-key guard instead.
+    const envKey = (name) => (env[name]?.trim() ? env[name] : undefined);
     const apiKey =
       options.apiKey ??
-      env.JJH_API_KEY ??
-      (anthropic ? env.ANTHROPIC_API_KEY : env.OPENAI_API_KEY) ??
+      envKey('JJH_API_KEY') ??
+      envKey(anthropic ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY') ??
       null;
     const baseUrl =
       options.baseUrl ??

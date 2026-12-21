@@ -4,6 +4,7 @@ import { makeTempDir } from './tmp-helper.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 
 import { fileURLToPath } from 'node:url';
@@ -13,6 +14,7 @@ import { createRuntime } from '../src/runtime/wire.mjs';
 import { deriveMessages, validateReplay } from '../src/session/derive.mjs';
 import { findDanglingToolCalls } from '../src/session/repair.mjs';
 import { CompactionSubsystem } from '../src/runtime/compaction.mjs';
+import { Config } from '../src/runtime/config.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const FIXTURE = join(ROOT, 'fixtures', 'week1-hello.jsonl');
@@ -677,11 +679,86 @@ test('cli: misconfiguration fails fast with exit 2 before any session or request
       assert.equal(res.exit, 2, provider);
       assert.match(res.cap.stdoutText(), /requires an API key/);
     }
+    // A value option with no value must not degrade to `true` (Number(true) === 1, key "true", path TypeError).
+    const dangling = [
+      [['run', 'x', '--provider', 'mock', '--max-steps'], /--max-steps requires a value/],
+      [['run', 'x', '--provider', 'mock', '--max-steps', '--yes'], /--max-steps requires a value/],
+      [['run', 'x', '--provider', 'mock', '--max-steps='], /expected number/],
+      [['run', 'x', '--provider', 'openai', '--api-key'], /--api-key requires a value/],
+      [['run', 'x', '--provider', 'mock', '--session'], /--session requires a value/],
+    ];
+    for (const [argv, pattern] of dangling) {
+      const res = await attempt(argv, noKeys);
+      assert.equal(res.exit, 2, argv.join(' '));
+      assert.match(res.cap.stdoutText(), pattern, argv.join(' '));
+    }
+    const emptyFlag = await attempt(['run', 'x', '--provider', 'openai', '--api-key=', '--base-url', 'http://127.0.0.1:9'], noKeys);
+    assert.equal(emptyFlag.exit, 2);
+    assert.match(emptyFlag.cap.stdoutText(), /requires an API key/);
+    // Empty env vars are unset: with every key blank the guard still fires, and a blank JJH_API_KEY
+    // does not mask a real OPENAI_API_KEY.
+    const blankEnv = await attempt(['run', 'x', '--provider', 'openai', '--base-url', 'http://127.0.0.1:9'],
+      { JJH_API_KEY: '', OPENAI_API_KEY: '  ', ANTHROPIC_API_KEY: undefined });
+    assert.equal(blankEnv.exit, 2);
+    assert.match(blankEnv.cap.stdoutText(), /requires an API key/);
+    assert.equal(Config.load({ provider: 'openai', env: { JJH_API_KEY: '', OPENAI_API_KEY: 'real' } }).apiKey, 'real');
+    assert.equal(Config.load({ provider: 'anthropic', env: { JJH_API_KEY: ' ', ANTHROPIC_API_KEY: 'real' } }).apiKey, 'real');
     assert.equal(existsSync(sessionDir), false, 'no session file is created for rejected invocations');
+
+    // Empty values must not silently drop verification or widen the allowlist.
+    for (const flag of ['--verify-argv', '--exec-allowlist', '--script']) {
+      for (const argv of [[flag, ''], [`${flag}=`]]) {
+        const res = await attempt(['run', 'x', '--provider', 'mock', ...argv]);
+        assert.equal(res.exit, 2, argv.join(' '));
+        assert.match(res.cap.stdoutText(), /requires a non-empty value/, argv.join(' '));
+      }
+    }
+    for (const bad of ['null', '0', '[]', '{"a":1}', '[1]', '["", "x"]']) {
+      const res = await attempt(['run', 'x', '--provider', 'mock', '--verify-argv', bad]);
+      assert.equal(res.exit, 2, bad);
+      assert.match(res.cap.stdoutText(), /--verify-argv must be/, bad);
+    }
+
+    // Single-dash and typographic-dash arguments are typos, not prompt text; `--` makes them literal.
+    for (const stray of ['-api-key', '-y', '\u2014yes', '-apikey=sk-livesecret0123456789']) {
+      const res = await attempt(['run', 'x', stray, 'v', '--provider', 'mock']);
+      assert.equal(res.exit, 2, stray);
+      assert.match(res.cap.stdoutText(), /unexpected argument/, stray);
+      assert.doesNotMatch(res.cap.stdoutText(), /livesecret/, 'the value is never echoed');
+    }
+    assert.equal((await attempt(['chat', '-x'])).exit, 2);
+    const literal = await attempt(['run', '--provider', 'mock', '--', '-fix', 'the', 'bug']);
+    assert.equal(literal.exit, 0);
 
     const ok = await attempt(['run', 'x', '--provider', 'mock']);
     assert.equal(ok.exit, 0);
   } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('cli: error output is redacted before it reaches stderr or --json', async () => {
+  const ws = tempWs('jjh-redact-');
+  const secret = 'topsecretvalue-4821';
+  // Hostile upstream: a 401 whose body echoes the credential it was sent.
+  const server = createServer((req, res) => {
+    res.writeHead(401, { 'content-type': 'text/plain' });
+    res.end(`bad credential ${req.headers.authorization} / raw ${secret}`);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
+    for (const json of [false, true]) {
+      const cap = captureIo();
+      const exit = await main(['run', 'x', '--provider', 'openai', '--api-key', secret, '--base-url', baseUrl,
+        '--max-attempts', '1', '--workspace', ws, '--session-dir', join(ws, 'sessions'), ...(json ? ['--json'] : [])], cap.io);
+      assert.notEqual(exit, 0);
+      const everything = cap.stderrText() + cap.stdoutText();
+      assert.match(everything, /auth failed|401/, 'the upstream error still surfaces');
+      assert.doesNotMatch(everything, new RegExp(secret), `json=${json}: key must not appear in CLI output`);
+    }
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
     rmSync(ws, { recursive: true, force: true });
   }
 });

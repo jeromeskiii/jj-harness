@@ -11,7 +11,7 @@ import { applyRetention, resolveRetentionPolicy } from '../session/retention.mjs
 import { loadFixture } from '../llm/fixture.mjs';
 import { createToolRegistry } from '../tools/registry.mjs';
 import { createBuiltinTools } from '../tools/builtin.mjs';
-import { Config } from '../runtime/config.mjs';
+import { Config, createRedactor } from '../runtime/config.mjs';
 
 export const EXIT = { OK: 0, RUN_ERROR: 1, USAGE: 2, ABORTED: 130 };
 
@@ -52,6 +52,7 @@ const VALUE = new Set([
   'docker-bin', 'jj-bin', 'rollback-scope', 'session-dir', 'script', 'exec-allowlist', 'verify-argv',
   'verifyArgv', 'prompt', 'retention', 'now', 'out',
 ]);
+const EMPTY_UNSAFE = ['verify-argv', 'verifyArgv', 'exec-allowlist', 'script'];
 const PROVIDERS = new Set(['mock', 'replay', 'openai', 'anthropic']);
 
 // A mistyped flag (--workspce, --max-step) would otherwise be dropped silently and the run would
@@ -60,6 +61,30 @@ function assertKnownOptions(opts) {
   for (const name of Object.keys(opts)) {
     if (name === '_' || BOOLEAN.has(name) || MULTI.has(name) || VALUE.has(name)) continue;
     throw new CliError(`unknown option --${name} (see jjh --help)`);
+  }
+  // parseArgs stores `true` for a value option with no value (`--max-steps --json`, trailing `--api-key`).
+  // Left alone it becomes Number(true) === 1, a truthy "key", or a TypeError deep in path handling.
+  // --retention keeps its own, more specific message.
+  for (const name of VALUE) {
+    if (name !== 'retention' && opts[name] === true) throw new CliError(`--${name} requires a value`);
+  }
+  // An empty value is just as dangerous for options that gate behavior: the consumers test truthiness,
+  // so `--verify-argv ""` would silently skip verification and `--exec-allowlist ""` would silently
+  // widen to the default allowlist.
+  for (const name of EMPTY_UNSAFE) {
+    if (opts[name] === '') throw new CliError(`--${name} requires a non-empty value`);
+  }
+}
+
+// run/chat take no single-dash flags. `-api-key sk-...` or a typographic dash would otherwise be sent to
+// the model as prompt text. Arguments after `--` are literal. The message never echoes a value.
+const DASH_LIKE = /^[-\u2010-\u2015\u2212]./u;
+function assertNoStrayFlags(opts) {
+  const literalFrom = opts.literalFrom ?? opts._.length;
+  for (const arg of opts._.slice(1, literalFrom)) {
+    if (DASH_LIKE.test(arg)) {
+      throw new CliError(`unexpected argument ${arg.split('=')[0]} (flags use --name; put -- before prompt text that starts with a dash)`);
+    }
   }
 }
 
@@ -86,6 +111,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--') {
+      Object.defineProperty(options, 'literalFrom', { value: options._.length, enumerable: false });
       options._.push(...argv.slice(i + 1));
       break;
     }
@@ -122,7 +148,7 @@ function parseArgs(argv) {
 
 function num(value, fallback) {
   if (value === undefined) return fallback;
-  const n = Number(value);
+  const n = typeof value === 'string' && value.trim() === '' ? NaN : Number(value);
   if (!Number.isFinite(n)) throw new CliError(`expected number, got ${value}`);
   return n;
 }
@@ -151,6 +177,20 @@ function makeApprovalPrompt({ yes = false, autoWrite = false, autoExec = false, 
     }
     return 'deny';
   };
+}
+
+// Error text can carry upstream response bodies or file snippets, so it passes through the same
+// redactor as the session log before it reaches stderr, --json output or CI logs.
+function redactText(opts, text) {
+  const message = String(text);
+  try {
+    return Config.load({
+      workspaceRoot: typeof opts.workspace === 'string' ? opts.workspace : undefined,
+      apiKey: typeof opts['api-key'] === 'string' ? opts['api-key'] : undefined,
+    }).redactor.redactString(message);
+  } catch {
+    return createRedactor().redactString(message);
+  }
 }
 
 function writeLine(io, text) {
@@ -213,11 +253,17 @@ function buildRuntimeOptions(opts, extra = {}) {
   }
   const rawVerify = opts['verify-argv'] ?? opts.verifyArgv;
   if (rawVerify) {
+    let parsed;
     try {
-      options.verifyArgv = JSON.parse(rawVerify);
+      parsed = JSON.parse(rawVerify);
     } catch {
-      options.verifyArgv = String(rawVerify).split(/\s+/);
+      parsed = String(rawVerify).trim().split(/\s+/);
     }
+    // `null`, `0` or an object would be falsy/ignored downstream and silently disable verification.
+    if (!Array.isArray(parsed) || parsed.length === 0 || !parsed.every((part) => typeof part === 'string' && part !== '')) {
+      throw new CliError('--verify-argv must be a JSON array of non-empty strings or a plain command');
+    }
+    options.verifyArgv = parsed;
   }
   return { options, prompt };
 }
@@ -263,9 +309,9 @@ async function runCommand(opts, io, extra = {}) {
     result = await runtime.run({ text: prompt, signal: controller.signal });
   } catch (err) {
     if (json) {
-      writeLine(io, JSON.stringify({ type: 'error', code: err.code ?? 'RUNTIME_ERROR', message: err.message }));
+      writeLine(io, JSON.stringify({ type: 'error', code: err.code ?? 'RUNTIME_ERROR', message: redactText(opts, err.message) }));
     } else {
-      io.stderr.write(`error: ${err.message}\n`);
+      io.stderr.write(`error: ${redactText(opts, err.message)}\n`);
     }
     if (opts.record && runtime.fixture) {
       try {
@@ -310,7 +356,7 @@ async function runCommand(opts, io, extra = {}) {
       io.stderr.write(`validation failed: ${validation.errors.map((e) => e.message).join('; ')}\n`);
     }
     for (const check of unsatisfied) io.stderr.write(`required tool ${check.name}: ${check.status}\n`);
-    if (result.error) io.stderr.write(`error: ${result.error.code}: ${result.error.message}\n`);
+    if (result.error) io.stderr.write(`error: ${result.error.code}: ${redactText(opts, result.error.message)}\n`);
   }
   return { exitCode, result, runtime, validation };
 }
@@ -478,12 +524,12 @@ async function chatCommand(opts, io) {
           );
         } else {
           if (result.text) writeLine(io, result.text);
-          if (result.error) io.stderr.write(`error: ${result.error.code}: ${result.error.message}\n`);
+          if (result.error) io.stderr.write(`error: ${result.error.code}: ${redactText(opts, result.error.message)}\n`);
         }
       } catch (err) {
         lastOk = false;
-        if (json) writeLine(io, JSON.stringify({ type: 'error', code: err.code ?? 'RUNTIME_ERROR', message: err.message }));
-        else io.stderr.write(`error: ${err.message}\n`);
+        if (json) writeLine(io, JSON.stringify({ type: 'error', code: err.code ?? 'RUNTIME_ERROR', message: redactText(opts, err.message) }));
+        else io.stderr.write(`error: ${redactText(opts, err.message)}\n`);
       }
       prompt();
     }
@@ -545,7 +591,7 @@ Usage:
 
 Run options:
   --workspace <dir>        Confined workspace root (default cwd)
-  --provider mock|replay|openai|anthropic
+  --provider mock|replay|openai|anthropic   (required for run/chat; openai/anthropic also need an API key)
   --fixture <file>         Fixture for replay
   --script <json>          Scripted mock responses
   --session <file>         Session log path (.jsonl)
@@ -572,6 +618,10 @@ Run options:
   --rollback-scope <s>     turn (default): restore the turn baseline; mutation: undo newest edits one by one until verify passes
   --goal <text>            Goal metadata
   --json                   Stream bounded NDJSON events + final record
+
+Exit codes: 0 ok, 1 run error, 2 usage/misconfiguration (missing --provider or API key, unknown option,
+option without a value, empty --verify-argv/--exec-allowlist/--script), 130 aborted.
+Options take a value as "--name value" or "--name=value". Put "--" before prompt text that begins with "-".
 `;
 
 export async function main(argv = process.argv.slice(2), io = { stdout: process.stdout, stderr: process.stderr, stdin: process.stdin }) {
@@ -579,7 +629,10 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
   const command = opts._[0] ?? (opts.version ? 'version' : opts.help ? 'help' : undefined);
   try {
     assertKnownOptions(opts);
-    if (command === 'run' || command === 'chat') assertProvider(opts);
+    if (command === 'run' || command === 'chat') {
+      assertProvider(opts);
+      assertNoStrayFlags(opts);
+    }
     if (opts['require-tool'] && command !== 'run' && command !== 'replay') {
       throw new CliError('--require-tool is supported by run and replay only');
     }
@@ -611,11 +664,11 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
         throw new CliError(`unknown command: ${command}`);
     }
   } catch (err) {
-    const exit = err instanceof CliError || err.code === 'API_KEY_REQUIRED' ? (err.exit ?? EXIT.USAGE) : EXIT.RUN_ERROR;
+    const exit = err instanceof CliError || err?.code === 'API_KEY_REQUIRED' ? (err.exit ?? EXIT.USAGE) : EXIT.RUN_ERROR;
     if (opts.json) {
-      writeLine(io, JSON.stringify({ type: 'error', code: err.code ?? 'ERROR', message: err.message }));
+      writeLine(io, JSON.stringify({ type: 'error', code: err?.code ?? 'ERROR', message: redactText(opts, err?.message ?? err) }));
     } else {
-      io.stderr.write(`error: ${err.message}\n`);
+      io.stderr.write(`error: ${redactText(opts, err?.message ?? err)}\n`);
     }
     return exit;
   }
