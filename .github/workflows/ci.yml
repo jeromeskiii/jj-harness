@@ -8,23 +8,16 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
       - name: Install dev dependencies
-        run: npm install --no-audit --no-fund
-      - name: Install jj
-        env:
-          JJ_VERSION: '0.48.0'
-        run: |
-          url="https://github.com/jj-vcs/jj/releases/download/v${JJ_VERSION}/jj-v${JJ_VERSION}-x86_64-unknown-linux-musl.tar.gz"
-          echo "Installing $url"
-          curl -fsSL --retry 3 "$url" | tar -xz
-          sudo mv jj /usr/local/bin/jj
-          jj --version
-          test "$(jj --version | awk '{print $2}' | cut -d- -f1)" = "$JJ_VERSION"
+        run: npm ci --no-audit --no-fund
+      - name: Install jj (pinned, checksum-verified)
+        run: scripts/install-jj.sh
       - name: Pull Docker sandbox image & build jj sandbox image
         run: |
           docker pull node:24-alpine
@@ -39,19 +32,7 @@ jobs:
       - name: Build hardened dist
         run: npm run build
       - name: Verify npm pack and jjh bin (hardened dist)
-        run: |
-          set -euo pipefail
-          tmp=$(mktemp -d)
-          trap 'rm -rf "$tmp"' EXIT
-          tarball=$(npm pack --pack-destination "$tmp" --silent)
-          mkdir -p "$tmp/install" "$tmp/ws"
-          npm --prefix "$tmp/install" install --no-save "$tmp/$tarball" --silent
-          jjh="$tmp/install/node_modules/.bin/jjh"
-          test "$("$jjh" --version)" = "jjh $(node -p "require('./package.json').version")"
-          "$jjh" tools
-          "$jjh" replay --fixture "$tmp/install/node_modules/jj-harness/fixtures/week1-hello.jsonl" --workspace "$tmp/ws" --yes --json | tail -n 1
-          grep -q "hello world" "$tmp/ws/hello.txt"
-          node scripts/verify-packaged-cli.mjs "$jjh"
+        run: scripts/verify-pack.sh "$RUNNER_TEMP/pack"
 
   test-macos:
     runs-on: macos-latest
@@ -62,11 +43,9 @@ jobs:
         with:
           node-version: '24'
       - name: Install dev dependencies
-        run: npm install --no-audit --no-fund
-      - name: Install jj
-        run: |
-          brew install jj
-          jj --version
+        run: npm ci --no-audit --no-fund
+      - name: Install jj (pinned, checksum-verified)
+        run: scripts/install-jj.sh
       - name: Test suite
         run: npm test
       - name: Lint imports
@@ -74,16 +53,4 @@ jobs:
       - name: Build hardened dist
         run: npm run build
       - name: Verify npm pack and jjh bin (hardened dist)
-        run: |
-          set -euo pipefail
-          tmp=$(mktemp -d)
-          trap 'rm -rf "$tmp"' EXIT
-          tarball=$(npm pack --pack-destination "$tmp" --silent)
-          mkdir -p "$tmp/install" "$tmp/ws"
-          npm --prefix "$tmp/install" install --no-save "$tmp/$tarball" --silent
-          jjh="$tmp/install/node_modules/.bin/jjh"
-          test "$("$jjh" --version)" = "jjh $(node -p "require('./package.json').version")"
-          "$jjh" tools
-          "$jjh" replay --fixture "$tmp/install/node_modules/jj-harness/fixtures/week1-hello.jsonl" --workspace "$tmp/ws" --yes --json | tail -n 1
-          grep -q "hello world" "$tmp/ws/hello.txt"
-          node scripts/verify-packaged-cli.mjs "$jjh"
+        run: scripts/verify-pack.sh "$RUNNER_TEMP/pack"

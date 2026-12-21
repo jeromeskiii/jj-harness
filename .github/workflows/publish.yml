@@ -10,6 +10,7 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       id-token: write
@@ -24,8 +25,13 @@ jobs:
         run: |
           version=$(node -p "require('./package.json').version")
           test "$RELEASE_TAG" = "v$version"
-      - run: npm install --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
+      - name: Install jj (pinned, checksum-verified)
+        run: scripts/install-jj.sh
       - run: npm test
       - run: npm run lint:imports
       - run: npm run build
-      - run: npm publish --provenance
+      - name: Verify npm pack and jjh bin, keeping the verified tarball
+        run: scripts/verify-pack.sh "$RUNNER_TEMP/pack"
+      - name: Publish the verified tarball
+        run: npm publish "$RUNNER_TEMP"/pack/*.tgz --provenance
