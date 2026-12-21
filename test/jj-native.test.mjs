@@ -2,9 +2,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+
+import { makeTempDir } from './tmp-helper.mjs';
 
 import { createRuntime } from '../src/runtime/wire.mjs';
 import { validateReplay } from '../src/session/derive.mjs';
@@ -15,8 +16,8 @@ const JJ_BIN = process.env.JJH_JJ_BIN || 'jj';
 const HAS_JJ = spawnSync(JJ_BIN, ['--version']).status === 0;
 
 function initRepo() {
-  const repo = mkdtempSync(join(tmpdir(), 'jjh-native-'));
-  const sessionDir = mkdtempSync(join(tmpdir(), 'jjh-native-sess-'));
+  const repo = makeTempDir('jjh-native-');
+  const sessionDir = makeTempDir('jjh-native-sess-');
   const jj = (args) => spawnSync(JJ_BIN, ['--no-pager', '--color=never', ...args], { cwd: repo, encoding: 'utf8' });
   assert.equal(jj(['git', 'init']).status, 0);
   assert.equal(jj(['config', 'set', '--repo', 'user.name', 'Test']).status, 0);
