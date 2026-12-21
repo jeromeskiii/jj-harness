@@ -16,9 +16,13 @@ jobs:
       - name: Install dev dependencies
         run: npm install --no-audit --no-fund
       - name: Install jj
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          url=$(curl -fsSL https://api.github.com/repos/jj-vcs/jj/releases/latest \
-            | grep -o 'https://[^"]*x86_64-unknown-linux-musl.tar.gz' | head -1)
+          set -euo pipefail
+          url=$(gh api repos/jj-vcs/jj/releases/latest \
+            --jq '.assets[] | select(.name | endswith("x86_64-unknown-linux-musl.tar.gz")) | .browser_download_url')
+          test -n "$url"
           echo "Installing $url"
           curl -fsSL --retry 3 "$url" | tar -xz
           sudo mv jj /usr/local/bin/jj
