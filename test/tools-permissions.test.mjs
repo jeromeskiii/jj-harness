@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeTempDir } from './tmp-helper.mjs';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { SessionLog } from '../src/session/log.mjs';
@@ -9,6 +10,7 @@ import { canonicalJson } from '../src/session/canonical.mjs';
 import { validateReplay } from '../src/session/derive.mjs';
 import { createToolRegistry, validateSchema } from '../src/tools/registry.mjs';
 import { createBuiltinTools } from '../src/tools/builtin.mjs';
+import { LocalFs } from '../src/runtime/fs-local.mjs';
 import { PermissionPolicy } from '../src/runtime/permissions.mjs';
 import { Config } from '../src/runtime/config.mjs';
 import { createRuntime } from '../src/runtime/wire.mjs';
@@ -95,6 +97,164 @@ test('P1: read-only tools auto-approve; writes prompt once per session and persi
   assert.equal(session.find('permission/decision').length, 3);
 });
 
+test('P1: path grants cannot be escaped via .. segments or absolute paths', async () => {
+  const decisions = ['allow_path'];
+  let i = 0;
+  const { policy, ws } = makePolicy({ prompt: async () => decisions[i++] ?? 'deny' });
+  const writeDef = { name: 'fs_write', tier: 'write' };
+  const granted = await policy.evaluate({ toolDef: writeDef, args: { path: 'docs' }, toolCallId: 'c1' });
+  assert.equal(granted.reason, 'prompt_allow_path');
+
+  const inside = await policy.evaluate({ toolDef: writeDef, args: { path: 'docs/sub/../a.md' }, toolCallId: 'c2' });
+  assert.equal(inside.allowed, true);
+  assert.equal(inside.reason, 'session_path_grant');
+  const absInside = await policy.evaluate({ toolDef: writeDef, args: { path: join(ws, 'docs', 'b.md') }, toolCallId: 'c3' });
+  assert.equal(absInside.allowed, true);
+
+  for (const [n, path] of [
+    ['c4', 'docs/../pwn.txt'],
+    ['c5', './docs/../../pwn.txt'],
+    ['c6', join(ws, 'src', 'x.mjs')],
+    ['c7', '/etc/passwd'],
+    ['c8', 'docs\\..\\pwn.txt'],
+  ]) {
+    const res = await policy.evaluate({ toolDef: writeDef, args: { path }, toolCallId: n });
+    assert.equal(res.allowed, false, `${path} must not match the docs grant`);
+    assert.equal(res.error.code, 'PERMISSION_DENIED');
+  }
+});
+
+test('P1: path grants follow symlinks to their real target', async () => {
+  const { policy, ws } = makePolicy({ prompt: async () => 'allow_path' });
+  mkdirSync(join(ws, 'docs', 'real'), { recursive: true });
+  mkdirSync(join(ws, 'src'));
+  symlinkSync(join(ws, 'src'), join(ws, 'docs', 'to-src'));
+  symlinkSync('real', join(ws, 'docs', 'to-real'));
+  symlinkSync(join(tmpdir(), 'jjh-nonexistent-target'), join(ws, 'docs', 'dangling'));
+  const writeDef = { name: 'fs_write', tier: 'write' };
+  const granted = await policy.evaluate({ toolDef: writeDef, args: { path: 'docs' }, toolCallId: 'c1' });
+  assert.equal(granted.reason, 'prompt_allow_path');
+
+  // Same-grant targets stay allowed, including not-yet-existing files under a symlinked dir.
+  for (const [n, path] of [['c2', 'docs/to-real/new.md'], ['c3', 'docs/real/x.md']]) {
+    const res = await policy.evaluate({ toolDef: writeDef, args: { path }, toolCallId: n });
+    assert.equal(res.reason, 'session_path_grant', path);
+  }
+
+  // Symlinks leaving the grant are not covered by it (they fall through to a prompt; deny here).
+  const { policy: denyPolicy, ws: ws2 } = makePolicy({ prompt: async () => 'deny' });
+  mkdirSync(join(ws2, 'docs'), { recursive: true });
+  mkdirSync(join(ws2, 'src'));
+  symlinkSync(join(ws2, 'src'), join(ws2, 'docs', 'to-src'));
+  symlinkSync(join(tmpdir(), 'jjh-nonexistent-target'), join(ws2, 'docs', 'dangling'));
+  denyPolicy.session.append('permission/grant', { kind: 'path', tool: 'fs_write', path: 'docs', decision: 'allow' });
+  for (const [n, path] of [
+    ['d1', 'docs/to-src'],
+    ['d2', 'docs/to-src/x.mjs'],
+    ['d3', 'docs/dangling'],
+    ['d4', 'docs/dangling/x.txt'],
+  ]) {
+    const res = await denyPolicy.evaluate({ toolDef: writeDef, args: { path }, toolCallId: n });
+    assert.equal(res.allowed, false, `${path} must not ride the docs grant`);
+  }
+  const ok = await denyPolicy.evaluate({ toolDef: writeDef, args: { path: 'docs/new.md' }, toolCallId: 'd5' });
+  assert.equal(ok.allowed, true);
+});
+
+test('P1: grant scope is re-enforced by the FS seam, closing the check/use race', async () => {
+  const { policy, ws } = makePolicy({ prompt: async () => 'allow_path' });
+  mkdirSync(join(ws, 'docs', 'sub'), { recursive: true });
+  mkdirSync(join(ws, 'src'));
+  const fs = new LocalFs({ root: ws });
+  const writeDef = { name: 'fs_write', tier: 'write' };
+  const grant = await policy.evaluate({ toolDef: writeDef, args: { path: 'docs' }, toolCallId: 'c1' });
+  assert.deepEqual(grant.pathScope, ['docs']);
+
+  // Permission check passes while docs/sub is a real directory...
+  const decision = await policy.evaluate({ toolDef: writeDef, args: { path: 'docs/sub/x.txt' }, toolCallId: 'c2' });
+  assert.equal(decision.allowed, true);
+  assert.deepEqual(decision.pathScope, ['docs']);
+
+  // ...then it is swapped for a symlink to src/ before the write happens.
+  rmSync(join(ws, 'docs', 'sub'), { recursive: true });
+  symlinkSync(join(ws, 'src'), join(ws, 'docs', 'sub'));
+  assert.throws(
+    () => fs.write('docs/sub/x.txt', 'pwn', { scope: decision.pathScope }),
+    (err) => err.code === 'FS_SCOPE_VIOLATION',
+  );
+  assert.equal(existsSync(join(ws, 'src', 'x.txt')), false);
+
+  // Scope also guards edits, and does not block legitimate in-scope writes.
+  writeFileSync(join(ws, 'src', 'e.txt'), 'old');
+  assert.throws(
+    () => fs.edit('docs/sub/e.txt', { oldText: 'old', newText: 'new', scope: decision.pathScope }),
+    (err) => err.code === 'FS_SCOPE_VIOLATION',
+  );
+  assert.equal(readFileSync(join(ws, 'src', 'e.txt'), 'utf8'), 'old');
+  assert.equal(fs.write('docs/ok.txt', 'ok', { scope: decision.pathScope }).path, 'docs/ok.txt');
+
+  // allow_once is scoped to the exact approved path.
+  const { policy: once } = makePolicy({ prompt: async () => 'allow_once' });
+  const onceDecision = await once.evaluate({ toolDef: writeDef, args: { path: 'docs/a.txt' }, toolCallId: 'o1' });
+  assert.deepEqual(onceDecision.pathScope, ['docs/a.txt']);
+  assert.throws(
+    () => fs.write('docs/b.txt', 'x', { scope: onceDecision.pathScope }),
+    (err) => err.code === 'FS_SCOPE_VIOLATION',
+  );
+
+  // A tool-wide grant carries no extra scope.
+  const { policy: tool } = makePolicy({ prompt: async () => 'allow_tool' });
+  const toolDecision = await tool.evaluate({ toolDef: writeDef, args: { path: 'docs/a.txt' }, toolCallId: 't1' });
+  assert.equal(toolDecision.pathScope, undefined);
+});
+
+test('S1: a symlink swapped in after every pre-check cannot redirect the write (fd-verified, no truncate)', () => {
+  const ws = tempWs();
+  mkdirSync(join(ws, 'docs', 'sub'), { recursive: true });
+  mkdirSync(join(ws, 'src'));
+  writeFileSync(join(ws, 'src', 'keep.txt'), 'precious');
+  const fs = new LocalFs({ root: ws });
+  // Swap docs/sub for a symlink to src/ in the gap between the last pre-check and open().
+  const original = fs._assertSafeWriteTarget.bind(fs);
+  let swap = () => {};
+  fs._assertSafeWriteTarget = (...args) => {
+    const out = original(...args);
+    swap();
+    return out;
+  };
+  swap = () => {
+    rmSync(join(ws, 'docs', 'sub'), { recursive: true });
+    symlinkSync(join(ws, 'src'), join(ws, 'docs', 'sub'));
+  };
+  const violation = (err) => err.code === 'FS_SCOPE_VIOLATION' || err.code === 'FS_PATH_ESCAPE';
+
+  // New file: nothing may be left behind outside the scope.
+  assert.throws(() => fs.write('docs/sub/new.txt', 'pwn', { scope: ['docs'] }), violation);
+  assert.equal(existsSync(join(ws, 'src', 'new.txt')), false);
+
+  // Existing file: it must not be truncated or overwritten.
+  rmSync(join(ws, 'docs', 'sub'));
+  mkdirSync(join(ws, 'docs', 'sub'));
+  assert.throws(() => fs.write('docs/sub/keep.txt', 'pwn', { scope: ['docs'] }), violation);
+  assert.equal(readFileSync(join(ws, 'src', 'keep.txt'), 'utf8'), 'precious');
+
+  // Same race on edit.
+  rmSync(join(ws, 'docs', 'sub'));
+  mkdirSync(join(ws, 'docs', 'sub'));
+  writeFileSync(join(ws, 'docs', 'sub', 'e.txt'), 'old');
+  writeFileSync(join(ws, 'src', 'e.txt'), 'old');
+  assert.throws(() => fs.edit('docs/sub/e.txt', { oldText: 'old', newText: 'new', scope: ['docs'] }), violation);
+  assert.equal(readFileSync(join(ws, 'src', 'e.txt'), 'utf8'), 'old');
+
+  // Without a race, scoped writes still work and overwrite fully.
+  swap = () => {};
+  rmSync(join(ws, 'docs', 'sub'));
+  mkdirSync(join(ws, 'docs', 'sub'));
+  fs.write('docs/sub/ok.txt', 'a long first body', { scope: ['docs'] });
+  fs.write('docs/sub/ok.txt', 'short', { scope: ['docs'] });
+  assert.equal(readFileSync(join(ws, 'docs', 'sub', 'ok.txt'), 'utf8'), 'short');
+});
+
 test('P1: path grants are scoped to a path prefix; process/network always gate per call with allowlist', async () => {
   const decisions = ['allow_path', 'deny', 'deny'];
   let i = 0;
@@ -142,6 +302,34 @@ test('P1: path grants are scoped to a path prefix; process/network always gate p
   assert.equal(call2Replay.reason, 'recorded_approval');
   assert.equal(procPrompts, 2);
   assert.ok(s2.find('permission/approval').length >= 2);
+});
+
+test('P1: node -e is only argv[0]-allowlisted, so it is gated per call and logged with argv (local mode is not a sandbox)', async () => {
+  const prompts = [];
+  const { session, policy } = makePolicy({
+    allowlist: ['node', 'git', 'jj'],
+    prompt: async (req) => {
+      prompts.push(req);
+      return 'deny';
+    },
+  });
+  const execDef = { name: 'process_exec', tier: 'process', command: (args) => args.argv };
+  const argv = ['node', '-e', 'require("node:fs").writeFileSync("/tmp/pwn", "x")'];
+  const res = await policy.evaluate({ toolDef: execDef, args: { argv }, toolCallId: 'e1' });
+
+  assert.equal(res.allowed, false);
+  assert.equal(res.reason, 'prompt_denied');
+  assert.equal(prompts.length, 1, 'allowlisted argv[0] with dangerous args must still prompt');
+  assert.deepEqual(prompts[0].argv, argv);
+  assert.deepEqual(session.find('permission/approval')[0].data.argv, argv);
+  const decision = session.find('permission/decision')[0].data;
+  assert.equal(decision.decision, 'deny');
+  assert.deepEqual(decision.argv, argv);
+
+  // An allowed approval never becomes a standing grant: the next identical call prompts again.
+  const { policy: allowPolicy } = makePolicy({ prompt: async () => 'allow_once' });
+  assert.equal((await allowPolicy.evaluate({ toolDef: execDef, args: { argv }, toolCallId: 'e2' })).reason, 'prompt_allow_call');
+  assert.equal((await allowPolicy.evaluate({ toolDef: execDef, args: { argv }, toolCallId: 'e3' })).reason, 'prompt_allow_call');
 });
 
 test('P1: a throwing permission check denies, logs, and returns a typed error (failure default deny)', async () => {

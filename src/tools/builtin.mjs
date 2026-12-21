@@ -50,7 +50,7 @@ export function createBuiltinTools() {
       scope: (args) => args.path,
       mutates: true,
       async execute(args, ctx) {
-        return ctx.fs.write(args.path, args.content, { signal: ctx.signal });
+        return ctx.fs.write(args.path, args.content, { signal: ctx.signal, scope: ctx.pathScope });
       },
       renderUi(result) {
         return { summary: `wrote ${result.path} (${result.bytes} bytes)` };
@@ -78,6 +78,7 @@ export function createBuiltinTools() {
           newText: args.newText,
           replaceAll: args.replaceAll ?? false,
           signal: ctx.signal,
+          scope: ctx.pathScope,
         });
       },
       renderUi(result) {

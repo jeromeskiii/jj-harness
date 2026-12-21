@@ -1,6 +1,8 @@
 // D2/S1: FS seam. Path containment is enforced inside the seam, never by callers.
 import {
   closeSync,
+  fstatSync,
+  ftruncateSync,
   constants as fsConstants,
   lstatSync,
   mkdirSync,
@@ -9,11 +11,13 @@ import {
   readdirSync,
   realpathSync,
   statSync,
+  unlinkSync,
   writeSync,
 } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { sha256Hex } from '../session/canonical.mjs';
+import { canonicalize, inScope, scopedPath } from './path-scope.mjs';
 
 export class FsError extends Error {
   constructor(code, message, details) {
@@ -67,6 +71,15 @@ export class LocalFs {
   _within(realPath) {
     const rel = relative(this.root, realPath);
     return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  }
+
+  // Re-check the grant scope against the live filesystem right before mutating, so a symlink
+  // swapped in after the permission decision cannot redirect the write outside the grant.
+  _assertInScope(abs, scope, inputPath) {
+    if (!scope) return;
+    if (!inScope(scopedPath(this.root, abs), scope)) {
+      throw new FsError('FS_SCOPE_VIOLATION', `path left its permission grant scope: ${inputPath}`);
+    }
   }
 
   _checkAbort(signal) {
@@ -157,15 +170,21 @@ export class LocalFs {
     return st;
   }
 
-  _writeFileNoFollow(absPath, text) {
-    const flags =
-      fsConstants.O_WRONLY |
-      fsConstants.O_CREAT |
-      fsConstants.O_TRUNC |
-      (fsConstants.O_NOFOLLOW ?? 0);
+  // Open first, verify through the fd, only then truncate and write. The fd pins the inode, so a
+  // symlink swapped in after the permission check cannot redirect the bytes: either the opened
+  // file is the in-scope file at its canonical path, or nothing is written.
+  _writeFileNoFollow(absPath, text, { scope, inputPath = absPath } = {}) {
+    const noFollow = fsConstants.O_NOFOLLOW ?? 0;
     let fd;
+    let created = false;
     try {
-      fd = openSync(absPath, flags, 0o666);
+      try {
+        fd = openSync(absPath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollow, 0o666);
+        created = true;
+      } catch (err) {
+        if (err.code !== 'EEXIST') throw err;
+        fd = openSync(absPath, fsConstants.O_WRONLY | noFollow);
+      }
     } catch (err) {
       if (err.code === 'ELOOP') {
         throw new FsError('FS_PATH_ESCAPE', `refusing to follow symlink on write: ${absPath}`);
@@ -173,11 +192,54 @@ export class LocalFs {
       throw new FsError('FS_WRITE_FAILED', err.message);
     }
     try {
+      try {
+        this._verifyOpenedTarget(fd, absPath, scope, inputPath);
+      } catch (err) {
+        if (created) this._discardCreated(fd, absPath);
+        throw err;
+      }
+      ftruncateSync(fd, 0);
       writeSync(fd, text, undefined, 'utf8');
     } catch (err) {
+      if (err instanceof FsError) throw err;
       throw new FsError('FS_WRITE_FAILED', err.message);
     } finally {
       closeSync(fd);
+    }
+  }
+
+  // The opened fd must be the regular, singly-linked file at the path's canonical in-scope location.
+  _verifyOpenedTarget(fd, absPath, scope, inputPath) {
+    const opened = fstatSync(fd);
+    if (!opened.isFile()) throw new FsError('FS_IS_DIRECTORY', `not a regular file: ${inputPath}`);
+    if (opened.nlink > 1) {
+      throw new FsError('FS_HARD_LINK', `refusing to write through hard link (nlink=${opened.nlink}): ${inputPath}`, {
+        nlink: opened.nlink,
+      });
+    }
+    const { path: real, dangling } = canonicalize(absPath);
+    let live;
+    try {
+      live = dangling ? null : statSync(real);
+    } catch {
+      live = null;
+    }
+    if (!live || live.dev !== opened.dev || live.ino !== opened.ino || !this._within(real)) {
+      throw new FsError('FS_PATH_ESCAPE', `write target changed during write: ${inputPath}`);
+    }
+    this._assertInScope(absPath, scope, inputPath);
+  }
+
+  // A file this call created at a location that failed verification is removed, but only if the
+  // path still names the very inode we created.
+  _discardCreated(fd, absPath) {
+    try {
+      const mine = fstatSync(fd);
+      const { path: real } = canonicalize(absPath);
+      const there = lstatSync(real);
+      if (there.dev === mine.dev && there.ino === mine.ino) unlinkSync(real);
+    } catch {
+      /* best effort */
     }
   }
 
@@ -278,7 +340,7 @@ export class LocalFs {
     };
   }
 
-  edit(inputPath, { oldText, newText, replaceAll = false, signal } = {}) {
+  edit(inputPath, { oldText, newText, replaceAll = false, signal, scope } = {}) {
     this._checkAbort(signal);
     if (typeof oldText !== 'string' || oldText.length === 0) {
       throw new FsError('FS_INVALID_EDIT', 'oldText must be a non-empty string');
@@ -332,7 +394,7 @@ export class LocalFs {
       ? current.split(oldText).join(newText)
       : current.slice(0, current.indexOf(oldText)) + newText + current.slice(current.indexOf(oldText) + oldText.length);
     const replacements = replaceAll ? count : 1;
-    this._writeFileNoFollow(info.abs, updated);
+    this._writeFileNoFollow(info.abs, updated, { scope, inputPath });
     const bytes = Buffer.byteLength(updated);
     this.audit({
       type: 'fs/write',
@@ -412,19 +474,20 @@ export class LocalFs {
     return { pattern, count: matches.length, truncated, matches };
   }
 
-  write(inputPath, content, { signal } = {}) {
+  write(inputPath, content, { signal, scope } = {}) {
     this._checkAbort(signal);
     const info = this._resolve(inputPath, { forWrite: true });
     const text = typeof content === 'string' ? content : String(content);
     // create parent directories inside root, then re-verify canonical parent containment
     const parent = resolve(info.abs, '..');
+    this._assertInScope(info.abs, scope, inputPath); // before mkdir creates anything
     mkdirSync(parent, { recursive: true });
     const realParent = realpathSync(parent);
     if (!this._within(realParent)) {
       throw new FsError('FS_PATH_ESCAPE', `parent directory escapes workspace root: ${inputPath}`);
     }
     this._assertSafeWriteTarget(info.abs, inputPath);
-    this._writeFileNoFollow(info.abs, text);
+    this._writeFileNoFollow(info.abs, text, { scope, inputPath });
     const bytes = Buffer.byteLength(text);
     this.audit({
       type: 'fs/write',
