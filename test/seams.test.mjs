@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { makeTempDir } from './tmp-helper.mjs';
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
   linkSync,
-  mkdtempSync,
   mkdirSync,
   readFileSync,
   rmSync,
@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 
 import { LocalFs, FsError } from '../src/runtime/fs-local.mjs';
 import { isCommandAllowed, LocalProcess, ProcessError } from '../src/runtime/process-local.mjs';
@@ -23,7 +23,7 @@ import { createRuntime } from '../src/runtime/wire.mjs';
 import { validateReplay } from '../src/session/derive.mjs';
 
 function tempWorkspace(prefix = 'jjh-seams-') {
-  return mkdtempSync(join(tmpdir(), prefix));
+  return makeTempDir(prefix);
 }
 
 const NODE_PATH = `${dirname(process.execPath)}:/usr/bin:/bin`;

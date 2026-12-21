@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { createRuntime } from '../runtime/wire.mjs';
-import { SessionLog, boundEvent } from '../session/log.mjs';
+import { boundEvent } from '../session/log.mjs';
 import { validateReplay } from '../session/derive.mjs';
 import { applyRetention, resolveRetentionPolicy } from '../session/retention.mjs';
 import { loadFixture } from '../llm/fixture.mjs';
@@ -493,7 +493,7 @@ async function smokeCommand(opts, io) {
     ...io,
     stdout: { write: (line) => before.push(line) },
   };
-  const { exitCode, result, runtime } = await runCommand(merged, captureIo, { provider: 'openai', prompt });
+  const { exitCode } = await runCommand(merged, captureIo, { provider: 'openai', prompt });
   const final = before.map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l)).find((r) => r.type === 'final');
   const expected = final?.text?.trim() === nonce;
   if (opts.json) writeLine(io, JSON.stringify({ type: 'smoke', ok: exitCode === EXIT.OK && expected, nonce, got: final?.text }));

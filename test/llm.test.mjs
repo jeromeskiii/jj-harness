@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { makeTempDir } from './tmp-helper.mjs';
+import { writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { RetryingLlmAdapter } from '../src/llm/retry.mjs';
@@ -16,7 +16,7 @@ import { SessionLog } from '../src/session/log.mjs';
 import { deriveMessages, validateReplay } from '../src/session/derive.mjs';
 
 function tempWs() {
-  return mkdtempSync(join(tmpdir(), 'jjh-llm-'));
+  return makeTempDir('jjh-llm-');
 }
 
 test('E1: retryable 429/5xx back off with jitter, cap attempts, and log failed attempts', async () => {

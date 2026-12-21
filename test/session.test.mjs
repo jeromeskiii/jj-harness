@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { makeTempDir } from './tmp-helper.mjs';
 import { join } from 'node:path';
 
 import { SessionLog } from '../src/session/log.mjs';
@@ -17,7 +16,7 @@ import { repairToolPairing, findDanglingToolCalls } from '../src/session/repair.
 import { applyRetention, RETENTION, DAY_MS } from '../src/session/retention.mjs';
 
 function makeLog({ now, pinned = false } = {}) {
-  const path = join(mkdtempSync(join(tmpdir(), 'jjh-session-')), 'session.jsonl');
+  const path = join(makeTempDir('jjh-session-'), 'session.jsonl');
   return SessionLog.create({
     path,
     workspaceRoot: '/tmp/ws',
