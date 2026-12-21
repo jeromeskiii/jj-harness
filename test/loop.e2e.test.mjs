@@ -421,7 +421,8 @@ test('jj integration: read-only status/diff auto-approve, checkpoint gates per c
   assert.equal(prompts, 1, 'only the mutating process tool gated');
   const logOut = jj(['log', '--no-graph', '-T', 'description.first_line() ++ "\\n"']);
   assert.match(logOut.stdout, /agent checkpoint/);
-  assert.equal(rt.session.find('process/exec').length, 3);
+  // jj_status = status + conflicts() revset (2, clean tree); jj_diff = 1; jj_checkpoint = 1.
+  assert.equal(rt.session.find('process/exec').length, 4);
   assert.equal(validateReplay(rt.session.entries()).ok, true);
   // The confined child HOME must not live inside the observed workspace: jj status would
   // report the harness's own metadata as a change. (.jjh/spill is by-design tool-result spill.)
