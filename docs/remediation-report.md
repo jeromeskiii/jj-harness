@@ -42,4 +42,4 @@ Staged/committed tree: no live credentials. Intentional fake `sk-…` strings re
 
 ## Follow-up (2026-12-19)
 
-The 2026-12-18 measurements above are unchanged. A later live jj-status demo against `/Users/ohmskiii/Builds/ProjectBuilds/jj` failed because that tree has no `.jj`. README **Validation (2026-12-19)** records the colocated workspace fix at `/Users/ohmskiii/Builds/Harnesses/jj-demo`.
+The 2026-12-18 measurements above are unchanged. A later live jj-status demo against `/Users/ohmskiii/Builds/ProjectBuilds/jj` failed because that tree has no `.jj`. README **Validation (2026-12-19)** records the colocated workspace fix at `/Users/ohmskiii/Builds/Harnesses/demos/jj-demo`.
