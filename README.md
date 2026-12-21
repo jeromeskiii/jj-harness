@@ -206,12 +206,12 @@ Merged that day: #21 (fixture refresh + README validation section, `168cc37`), #
 
 ## Remaining risks
 
-- **jj binary / workspace assumptions.** Live “check jj status” demos need a colocated jj workspace (`.jj` present), not a plain git clone. If `jj` is not on `PATH`, pass `--jj-bin` or set `JJH_JJ_BIN`.
-- **Approval defaults.** Without `--yes` / `--auto-write` / `--auto-exec`, non-TTY runs deny writes and process/network calls (P1 fail-closed). Operators must opt in explicitly for unattended mutating runs.
-- **Sandbox CI.** Full `npm test` under restricted sandboxes can fail `jj git init` with `EPERM` on `/tmp/.../.git`; re-run with full filesystem permissions. Real Docker container tests run in CI (`JJH_DOCKER_TEST=1`) and skip locally when Docker or `node:24-alpine` is unavailable.
-- **Secrets.** `.env.local` / `JJH_API_KEY` must stay out of git. Recording scrubbing covers capture-time secrets in fixtures; do not commit live session logs or scrubbed outputs that may still hold prompt text.
-- **Fixture freshness.** Replay fixtures pin the builtin tool schema fingerprint (`toolsHash`). Any change to tool schemas requires re-recording fixtures (`run ... --provider mock --record <fixture>`) or replay fails closed with `FIXTURE_DERIVATION_MISMATCH`.
-- **Deferred.** TUI/Web/SDK surfaces (D4/D5) and hosted retention policy wiring.
+- **Low — jj workspace prerequisites.** Live jj demos need a colocated jj workspace (`.jj` present), not a plain git clone. Automatically initializing a repository would mutate the workspace, so it is not done implicitly. Follow-up: use the demo setup above; if `jj` is not on `PATH`, pass `--jj-bin` or set `JJH_JJ_BIN`.
+- **Low — unattended approvals.** Non-TTY runs deny writes and process/network calls without `--yes`, `--auto-write`, or `--auto-exec`. This fail-closed default is intentional. Follow-up: explicitly select only the approvals needed by each unattended run.
+- **Medium — test environment constraints.** Restricted sandboxes can cause `jj git init` to fail with `EPERM`; the suite cannot grant itself filesystem access. Follow-up: rerun with suitable permissions. Real Docker tests also run locally when Docker and their respective images are available; otherwise they are skipped. `JJH_DOCKER_TEST=1` forces the basic container test, while `JJH_DOCKER_JJ_IMAGE` selects and enables the jj container test.
+- **High — sensitive local data.** `.env.local`, API keys, live session logs and scrubbed outputs may contain secrets or prompt text. Ignore rules and capture-time fixture scrubbing cannot guarantee that data is safe to publish. Follow-up: keep these files out of Git and review any shared output manually.
+- **Low — fixture freshness.** Replay fixtures pin the builtin tool schema fingerprint (`toolsHash`) and fail closed with `FIXTURE_DERIVATION_MISMATCH` after schema changes. This protects replay integrity. Follow-up: re-record affected fixtures when tool schemas change.
+- **Medium — deferred surfaces and retention.** TUI/Web/SDK surfaces (D4/D5) and hosted retention policy wiring are not implemented; they are outside the current headless scope. Follow-up: implement and verify retention policy wiring before any hosted deployment.
 
 ## Notes / open items (from the guide)
 
