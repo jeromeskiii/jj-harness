@@ -26,6 +26,12 @@ export function createLoop({ session, llm, tools, hooks, config, fs, process: pr
         stopReason = (await stopFromHook()).reason ?? 'aborted';
         break;
       }
+      // The cap bounds LLM steps: once maxSteps have run and the model still wants another, stop.
+      // A final answer on step maxSteps never reaches here, so it still completes normally.
+      if (config.maxSteps && step >= config.maxSteps) {
+        stopReason = (await stopFromHook({ stepLimit: true })).reason ?? 'max_steps';
+        break;
+      }
       step++;
       session.append('step/begin', { turn, step });
 

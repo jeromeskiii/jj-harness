@@ -354,7 +354,7 @@ export function createHooks({
         }
         return { stop: true, reason: 'aborted' };
       }
-      if (config.maxSteps && ctx.step >= config.maxSteps) {
+      if (ctx.stepLimit === true) {
         if (config.rollbackOnVerifyFail && baselineOpId && mutatedSinceVerify) {
           const rolledBack = await restoreJjSnapshot({ reason: 'max_steps' });
           return { stop: true, reason: rolledBack ? 'max_steps_rolled_back' : 'max_steps' };
