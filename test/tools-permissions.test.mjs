@@ -222,3 +222,34 @@ test('P1: write denial is returned to the model as typed tool error and logged',
   assert.equal(existsSync(join(ws, 'x.txt')), false);
   assert.equal(validateReplay(rt.session.entries()).ok, true);
 });
+
+test('D2 Tools: process_exec non-zero exit is marked isError / ok=false', async () => {
+  const ws = tempWs();
+  const rt = createRuntime({
+    workspaceRoot: ws,
+    provider: 'mock',
+    script: [
+      {
+        kind: 'stream',
+        toolCalls: [
+          {
+            id: 'p1',
+            name: 'process_exec',
+            argsRaw: JSON.stringify({ argv: ['node', '-e', 'process.exit(7)'] }),
+          },
+        ],
+      },
+      { kind: 'stream', text: 'saw failure' },
+    ],
+    sessionPath: join(ws, 's.jsonl'),
+    approvalPrompt: async () => 'allow_once',
+  });
+  const res = await rt.run({ text: 'failing process' });
+  assert.equal(res.ok, true);
+  const toolResult = rt.session.find('tool/result')[0].data;
+  assert.equal(toolResult.isError, true);
+  assert.match(toolResult.content, /ok="false"/);
+  assert.match(toolResult.content, /"exitCode":7/);
+  assert.match(toolResult.content, /PROCESS_EXIT_NONZERO/);
+  assert.equal(validateReplay(rt.session.entries()).ok, true);
+});

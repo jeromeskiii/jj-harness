@@ -1,12 +1,15 @@
 // Week 4: Docker sandbox behind the Process seam. Same interface as LocalProcess; zero tool changes.
-import { realpathSync } from 'node:fs';
-import { basename, isAbsolute, relative, resolve } from 'node:path';
+import { realpathSync, statSync } from 'node:fs';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import {
   isCommandAllowed,
   ProcessError,
   spawnCapture,
 } from './process-local.mjs';
+
+const DEFAULT_MEMORY = '512m';
+const DEFAULT_PIDS_LIMIT = 256;
 
 export class DockerProcess {
   constructor({
@@ -17,6 +20,8 @@ export class DockerProcess {
     image = 'node:24-alpine',
     dockerBin = 'docker',
     network = 'none',
+    memory = DEFAULT_MEMORY,
+    pidsLimit = DEFAULT_PIDS_LIMIT,
     timeoutMs = 60000,
     maxBufferBytes = 1024 * 1024,
     killGraceMs = 500,
@@ -29,6 +34,8 @@ export class DockerProcess {
     this.image = image;
     this.dockerBin = dockerBin;
     this.network = network;
+    this.memory = memory;
+    this.pidsLimit = pidsLimit;
     this.timeoutMs = timeoutMs;
     this.maxBufferBytes = maxBufferBytes;
     this.killGraceMs = killGraceMs;
@@ -43,14 +50,28 @@ export class DockerProcess {
     if (rel.startsWith('..') || isAbsolute(rel)) {
       throw new ProcessError('PROCESS_CWD_ESCAPE', `cwd escapes workspace root: ${cwd}`);
     }
-    return { rel: rel.split('\\').join('/') || '.' };
+    let real;
+    try {
+      real = realpathSync(candidate);
+      const st = statSync(real);
+      if (!st.isDirectory()) throw new ProcessError('PROCESS_CWD_INVALID', `cwd is not a directory: ${cwd}`);
+    } catch (err) {
+      if (err instanceof ProcessError) throw err;
+      throw new ProcessError('PROCESS_CWD_NOT_FOUND', `cwd not found: ${cwd}`);
+    }
+    const realRel = relative(this.root, real);
+    if (realRel.startsWith('..') || isAbsolute(realRel)) {
+      throw new ProcessError('PROCESS_CWD_ESCAPE', `cwd resolves outside workspace root: ${cwd}`);
+    }
+    return { abs: real, rel: realRel.split('\\').join('/') || '.' };
   }
 
   async exec({ argv, cwd = '.', timeoutMs, signal, stdin } = {}) {
     if (!Array.isArray(argv) || argv.length === 0 || argv.some((a) => typeof a !== 'string')) {
       throw new ProcessError('PROCESS_INVALID_ARGV', 'argv must be a non-empty array of strings');
     }
-    if (!isCommandAllowed(argv[0], this.allowlist)) {
+    const pathEnv = this.env?.PATH ?? '/usr/bin:/bin';
+    if (!isCommandAllowed(argv[0], this.allowlist, { pathEnv })) {
       throw new ProcessError('PROCESS_NOT_ALLOWED', `command not in allowlist: ${argv[0]}`, { allowlist: this.allowlist });
     }
     const cwdInfo = this._resolveCwd(cwd);
@@ -69,6 +90,19 @@ export class DockerProcess {
       name,
       '--network',
       this.network,
+      '--cap-drop',
+      'ALL',
+      '--security-opt',
+      'no-new-privileges',
+      '--memory',
+      String(this.memory),
+      '--pids-limit',
+      String(this.pidsLimit),
+      '--read-only',
+      '--tmpfs',
+      '/tmp:rw,noexec,nosuid,size=64m',
+      '--tmpfs',
+      '/run:rw,noexec,nosuid,size=16m',
       '-v',
       `${this.root}:/workspace:rw`,
       '-w',

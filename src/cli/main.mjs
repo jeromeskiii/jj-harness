@@ -19,7 +19,9 @@ const ABORT_STOP_REASONS = new Set(['aborted', 'aborted_rolled_back']);
 const FAILED_STOP_REASONS = new Set([
   'verify_failed_budget',
   'verify_failed_rolled_back',
+  'max_steps',
   'max_steps_rolled_back',
+  'length',
 ]);
 
 function classifyRunExit(result) {
@@ -223,6 +225,8 @@ async function runCommand(opts, io, extra = {}) {
     writeLine(io, JSON.stringify({ type: 'session', sessionId: runtime.session.header.sessionId, path: runtime.session.path }));
   }
   const controller = new AbortController();
+  const onSigInt = () => controller.abort();
+  process.once('SIGINT', onSigInt);
   let result;
   try {
     result = await runtime.run({ text: prompt, signal: controller.signal });
@@ -240,6 +244,8 @@ async function runCommand(opts, io, extra = {}) {
       }
     }
     return { exitCode: err?.exit ?? EXIT.RUN_ERROR, result: null, runtime };
+  } finally {
+    process.removeListener('SIGINT', onSigInt);
   }
   let validation = null;
   if (opts.validate || extra.validate || options.provider === 'replay') {

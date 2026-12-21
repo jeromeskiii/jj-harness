@@ -139,7 +139,12 @@ export class PermissionPolicy {
       let argv = null;
       if (typeof toolDef?.command === 'function') argv = toolDef.command(args, this.config);
       else if (Array.isArray(args?.argv)) argv = args.argv;
-      if (argv && !isCommandAllowed(argv[0], this.config.allowlist)) {
+      if (
+        argv &&
+        !isCommandAllowed(argv[0], this.config.allowlist, {
+          pathEnv: this.config.childEnv?.PATH ?? '/usr/bin:/bin',
+        })
+      ) {
         return this._decide(name, tier, toolCallId, hash, 'deny', 'not_in_allowlist', {
           argv,
           sandbox,

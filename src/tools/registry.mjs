@@ -121,6 +121,38 @@ export function createToolRegistry(tools) {
       }
       try {
         const result = await tool.execute(args, ctx);
+        // Process / jj tools surface exitCode: treat non-zero, timeout, and abort as failures
+        // so callers do not see a misleading ok:true around a failed command.
+        const timedOut = result?.timedOut === true;
+        const aborted = result?.aborted === true;
+        const nonzero =
+          typeof result?.exitCode === 'number' && result.exitCode !== 0;
+        const markedFailed = result?.ok === false;
+        if (timedOut || aborted || nonzero || markedFailed) {
+          const code = timedOut
+            ? 'PROCESS_TIMEOUT'
+            : aborted
+              ? TOOL_CODES.ABORTED
+              : nonzero
+                ? 'PROCESS_EXIT_NONZERO'
+                : result?.error?.code ?? TOOL_CODES.EXECUTION_FAILED;
+          const message = timedOut
+            ? 'process timed out'
+            : aborted
+              ? 'process aborted'
+              : nonzero
+                ? `process exited with code ${result.exitCode}`
+                : result?.error?.message ?? 'tool reported failure';
+          return {
+            ok: false,
+            isError: true,
+            result: {
+              ...result,
+              ok: false,
+              error: result?.error ?? { code, message },
+            },
+          };
+        }
         return { ok: true, isError: false, result };
       } catch (err) {
         if (err instanceof ToolError || typeof err?.code === 'string') {

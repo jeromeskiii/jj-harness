@@ -679,6 +679,204 @@ test('cli: --help lists --jj-bin and verify failure exits non-zero', async () =>
   assert.equal(final.stopReason, 'verify_failed_budget');
 });
 
+test('cli: plain max_steps exits non-zero; finishReason length is not completed', async () => {
+  const ws = tempWs('jjh-max-steps-');
+  const lengthWs = tempWs('jjh-length-');
+  try {
+    const script = join(ws, 'script.json');
+    writeFileSync(script, JSON.stringify([{ kind: 'stream', text: 'hit cap' }]));
+    const cap = captureIo();
+    const exit = await main(
+      [
+        'run',
+        'hit step cap',
+        '--provider',
+        'mock',
+        '--script',
+        script,
+        '--workspace',
+        ws,
+        '--session',
+        join(ws, 's.jsonl'),
+        '--max-steps',
+        '1',
+        '--json',
+      ],
+      cap.io,
+    );
+    assert.equal(exit, 1);
+    const final = JSON.parse(cap.stdoutText().trim().split('\n').at(-1));
+    assert.equal(final.stopReason, 'max_steps');
+    assert.equal(final.ok, false);
+
+    const lengthScript = join(lengthWs, 'script.json');
+    writeFileSync(lengthScript, JSON.stringify([{ kind: 'stream', text: 'truncated…', finishReason: 'length' }]));
+    const capLen = captureIo();
+    const exitLen = await main(
+      [
+        'run',
+        'truncated reply',
+        '--provider',
+        'mock',
+        '--script',
+        lengthScript,
+        '--workspace',
+        lengthWs,
+        '--session',
+        join(lengthWs, 's.jsonl'),
+        '--json',
+      ],
+      capLen.io,
+    );
+    assert.equal(exitLen, 1);
+    const finalLen = JSON.parse(capLen.stdoutText().trim().split('\n').at(-1));
+    assert.equal(finalLen.stopReason, 'length');
+    assert.equal(finalLen.ok, false);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+    rmSync(lengthWs, { recursive: true, force: true });
+  }
+});
+
+test('jj snapshot: retried after failure and re-scoped on each chat turn', { skip: !HAS_JJ }, async () => {
+  const repo = tempWs('jjh-jj-snap-scope-');
+  const sessionDir = tempWs('jjh-jj-snap-scope-sess-');
+  try {
+    const jj = (args) => spawnSync(JJ_BIN, ['--no-pager', '--color=never', ...args], { cwd: repo, encoding: 'utf8' });
+    assert.equal(jj(['git', 'init']).status, 0);
+    assert.equal(jj(['config', 'set', '--repo', 'user.name', 'Test']).status, 0);
+    assert.equal(jj(['config', 'set', '--repo', 'user.email', 't@e.com']).status, 0);
+    writeFileSync(join(repo, 'app.txt'), 't1\n');
+    assert.equal(jj(['commit', '-m', 'seed']).status, 0);
+
+    let snapCalls = 0;
+    const spawnFn = (cmd, args, opts) => {
+      if (cmd === JJ_BIN && args.includes('op') && args.includes('log')) {
+        snapCalls++;
+        if (snapCalls === 1) {
+          // First snapshot attempt fails; next mutating tool should retry.
+          return spawn(process.execPath, ['-e', 'process.exit(1)'], opts);
+        }
+      }
+      return spawn(cmd, args, opts);
+    };
+
+    const rt = createRuntime({
+      workspaceRoot: repo,
+      jjBin: JJ_BIN,
+      execAllowlist: ['jj', 'node', process.execPath],
+      provider: 'mock',
+      script: [
+        {
+          kind: 'stream',
+          toolCalls: [
+            { id: 'w1', name: 'fs_write', argsRaw: JSON.stringify({ path: 'app.txt', content: 'retry-1\n' }) },
+            { id: 'w2', name: 'fs_write', argsRaw: JSON.stringify({ path: 'extra.txt', content: 'x\n' }) },
+          ],
+        },
+        { kind: 'stream', text: 'turn1 done' },
+        {
+          kind: 'stream',
+          toolCalls: [{ id: 'w3', name: 'fs_write', argsRaw: JSON.stringify({ path: 'app.txt', content: 'turn2\n' }) }],
+        },
+        { kind: 'stream', text: 'turn2 done' },
+      ],
+      sessionPath: join(sessionDir, 'session.jsonl'),
+      jjSnapshot: true,
+      seal: false,
+      approvalPrompt: async () => 'allow_tool',
+      spawnFn,
+    });
+
+    const turn1 = await rt.run({ text: 'turn one', seal: false });
+    assert.equal(turn1.ok, true);
+    assert.equal(rt.session.find('jj/snapshot_skipped').length, 1);
+    assert.equal(rt.session.find('jj/snapshot').length, 1, 'second mutating tool retries snapshot');
+    const snapAfterTurn1 = rt.session.find('jj/snapshot')[0].data.opId;
+
+    const turn2 = await rt.run({ text: 'turn two', seal: false });
+    assert.equal(turn2.ok, true);
+    const snaps = rt.session.find('jj/snapshot');
+    assert.equal(snaps.length, 2, 'each turn captures its own baseline');
+    assert.notEqual(snaps[1].data.opId, snapAfterTurn1);
+    assert.equal(validateReplay(rt.session.entries()).ok, true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(sessionDir, { recursive: true, force: true });
+  }
+});
+
+test('abort path runs beforeStop rollback when rollbackOnVerifyFail is set', { skip: !HAS_JJ }, async () => {
+  const repo = tempWs('jjh-jj-abort-rb-');
+  const sessionDir = tempWs('jjh-jj-abort-rb-sess-');
+  try {
+    const jj = (args) => spawnSync(JJ_BIN, ['--no-pager', '--color=never', ...args], { cwd: repo, encoding: 'utf8' });
+    assert.equal(jj(['git', 'init']).status, 0);
+    assert.equal(jj(['config', 'set', '--repo', 'user.name', 'Test']).status, 0);
+    assert.equal(jj(['config', 'set', '--repo', 'user.email', 't@e.com']).status, 0);
+    writeFileSync(join(repo, 'app.txt'), 'good\n');
+    assert.equal(jj(['commit', '-m', 'seed']).status, 0);
+
+    const controller = new AbortController();
+    const rt = createRuntime({
+      workspaceRoot: repo,
+      jjBin: JJ_BIN,
+      execAllowlist: ['jj', 'node'],
+      provider: 'mock',
+      script: [
+        {
+          kind: 'stream',
+          toolCalls: [{ id: 'w1', name: 'fs_write', argsRaw: JSON.stringify({ path: 'app.txt', content: 'broken\n' }) }],
+        },
+        {
+          kind: 'stream',
+          toolCalls: [
+            {
+              id: 'p1',
+              name: 'process_exec',
+              argsRaw: JSON.stringify({ argv: ['node', '-e', 'setTimeout(()=>{}, 5000)'], timeoutMs: 10000 }),
+            },
+          ],
+        },
+        { kind: 'stream', text: 'never' },
+      ],
+      sessionPath: join(sessionDir, 'session.jsonl'),
+      rollbackOnVerifyFail: true,
+      approvalPrompt: async () => 'allow_once',
+    });
+
+    const runPromise = rt.run({ text: 'mutate then abort', signal: controller.signal });
+    const waitFor = async (predicate, timeoutMs = 4000) => {
+      const start = Date.now();
+      while (Date.now() - start < timeoutMs) {
+        if (predicate()) return true;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return false;
+    };
+    const sawMutation = await waitFor(() => {
+      try {
+        return rt.session.find('worktree/mutation').length > 0;
+      } catch {
+        return false;
+      }
+    });
+    assert.equal(sawMutation, true);
+    // Abort during the long process_exec so the loop hits the post-tools abort branch.
+    await waitFor(() => rt.session.find('tool/call').some((e) => e.data.toolCallId === 'p1'));
+    controller.abort();
+    const res = await runPromise;
+    assert.ok(['aborted', 'aborted_rolled_back'].includes(res.stopReason), res.stopReason);
+    const rollbacks = rt.session.find('jj/rollback');
+    assert.equal(rollbacks.length, 1);
+    assert.equal(rollbacks[0].data.reason, 'aborted');
+    assert.equal(readFileSync(join(repo, 'app.txt'), 'utf8'), 'good\n');
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(sessionDir, { recursive: true, force: true });
+  }
+});
+
 test('required checks report the latest result and preserve optional tool behavior', async () => {
   const ws = tempWs();
   try {

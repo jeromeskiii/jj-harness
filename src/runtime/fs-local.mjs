@@ -1,6 +1,7 @@
 // D2/S1: FS seam. Path containment is enforced inside the seam, never by callers.
 import {
   closeSync,
+  constants as fsConstants,
   lstatSync,
   mkdirSync,
   openSync,
@@ -8,7 +9,7 @@ import {
   readdirSync,
   realpathSync,
   statSync,
-  writeFileSync,
+  writeSync,
 } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -84,25 +85,37 @@ export class LocalFs {
     if (lexicalRel === undefined) {
       throw new FsError('FS_PATH_ESCAPE', `path escapes workspace root: ${inputPath}`);
     }
-    // canonicalize existing target or nearest existing ancestor, reject escaping symlinks
+    // canonicalize existing target or nearest existing ancestor, reject escaping / dangling symlinks
     let probe = candidate;
     for (;;) {
       try {
         const st = lstatSync(probe);
-        const real = realpathSync(probe);
+        let real;
+        try {
+          real = realpathSync(probe);
+        } catch (err) {
+          // Dangling symlink: lstat succeeds but realpath fails with ENOENT. Never walk to the
+          // parent and allow writeFile to follow the link outside the workspace.
+          if (err.code === 'ENOENT' && st.isSymbolicLink()) {
+            throw new FsError('FS_PATH_ESCAPE', `broken symlink path: ${inputPath}`, { path: probe });
+          }
+          throw err;
+        }
         if (!this._within(real)) {
           throw new FsError('FS_PATH_ESCAPE', `resolved path escapes workspace root: ${inputPath}`, {
             resolved: real,
           });
         }
-        if (!forWrite || st.isFile() || st.isSymbolicLink() || st.isDirectory()) {
-          return {
-            abs: candidate,
-            real: forWrite ? candidate : real,
-            rel: lexicalRel.split(sep).join('/') || '.',
-          };
+        if (forWrite && st.isSymbolicLink() && probe === candidate) {
+          throw new FsError('FS_PATH_ESCAPE', `refusing to write through symlink: ${inputPath}`, {
+            resolved: real,
+          });
         }
-        return { abs: candidate, real: forWrite ? candidate : real, rel: lexicalRel.split(sep).join('/') || '.' };
+        return {
+          abs: candidate,
+          real: forWrite ? candidate : real,
+          rel: lexicalRel.split(sep).join('/') || '.',
+        };
       } catch (err) {
         if (err instanceof FsError) throw err;
         if (err.code !== 'ENOENT') throw new FsError('FS_STAT_FAILED', err.message);
@@ -118,6 +131,53 @@ export class LocalFs {
           };
         }
       }
+    }
+  }
+
+  /** Reject hard links and symlinks before mutating; prefer O_NOFOLLOW on the open. */
+  _assertSafeWriteTarget(absPath, inputPath) {
+    let st;
+    try {
+      st = lstatSync(absPath);
+    } catch (err) {
+      if (err.code === 'ENOENT') return null;
+      throw new FsError('FS_STAT_FAILED', err.message);
+    }
+    if (st.isDirectory()) throw new FsError('FS_IS_DIRECTORY', `cannot write to directory: ${inputPath}`);
+    if (st.isSymbolicLink()) {
+      throw new FsError('FS_PATH_ESCAPE', `refusing to write through symlink: ${inputPath}`);
+    }
+    if (st.nlink > 1) {
+      throw new FsError(
+        'FS_HARD_LINK',
+        `refusing to write through hard link (nlink=${st.nlink}): ${inputPath}`,
+        { nlink: st.nlink },
+      );
+    }
+    return st;
+  }
+
+  _writeFileNoFollow(absPath, text) {
+    const flags =
+      fsConstants.O_WRONLY |
+      fsConstants.O_CREAT |
+      fsConstants.O_TRUNC |
+      (fsConstants.O_NOFOLLOW ?? 0);
+    let fd;
+    try {
+      fd = openSync(absPath, flags, 0o666);
+    } catch (err) {
+      if (err.code === 'ELOOP') {
+        throw new FsError('FS_PATH_ESCAPE', `refusing to follow symlink on write: ${absPath}`);
+      }
+      throw new FsError('FS_WRITE_FAILED', err.message);
+    }
+    try {
+      writeSync(fd, text, undefined, 'utf8');
+    } catch (err) {
+      throw new FsError('FS_WRITE_FAILED', err.message);
+    } finally {
+      closeSync(fd);
     }
   }
 
@@ -230,9 +290,11 @@ export class LocalFs {
       throw new FsError('FS_EDIT_NOOP', 'newText is identical to oldText');
     }
     const info = this._resolve(inputPath);
+    // Edit the lexical path (never through a symlink/hard-link that could alias outside).
+    this._assertSafeWriteTarget(info.abs, inputPath);
     let st;
     try {
-      st = statSync(info.real);
+      st = statSync(info.abs);
     } catch (err) {
       if (err.code === 'ENOENT') throw new FsError('FS_NOT_FOUND', `file not found: ${inputPath}`);
       throw new FsError('FS_STAT_FAILED', err.message);
@@ -241,7 +303,7 @@ export class LocalFs {
     if (st.size > this.maxReadBytes) {
       throw new FsError('FS_TOO_LARGE', `file exceeds maxReadBytes (${this.maxReadBytes}): ${info.rel}`);
     }
-    const fd = openSync(info.real, 'r');
+    const fd = openSync(info.abs, 'r');
     let current;
     try {
       const buf = Buffer.alloc(st.size);
@@ -270,11 +332,7 @@ export class LocalFs {
       ? current.split(oldText).join(newText)
       : current.slice(0, current.indexOf(oldText)) + newText + current.slice(current.indexOf(oldText) + oldText.length);
     const replacements = replaceAll ? count : 1;
-    try {
-      writeFileSync(info.real, updated, 'utf8');
-    } catch (err) {
-      throw new FsError('FS_WRITE_FAILED', err.message);
-    }
+    this._writeFileNoFollow(info.abs, updated);
     const bytes = Buffer.byteLength(updated);
     this.audit({
       type: 'fs/write',
@@ -365,17 +423,8 @@ export class LocalFs {
     if (!this._within(realParent)) {
       throw new FsError('FS_PATH_ESCAPE', `parent directory escapes workspace root: ${inputPath}`);
     }
-    try {
-      if (statSync(info.abs).isDirectory()) throw new FsError('FS_IS_DIRECTORY', `cannot write to directory: ${inputPath}`);
-    } catch (err) {
-      if (err instanceof FsError) throw err;
-      if (err.code !== 'ENOENT') throw err;
-    }
-    try {
-      writeFileSync(info.abs, text, 'utf8');
-    } catch (err) {
-      throw new FsError('FS_WRITE_FAILED', err.message);
-    }
+    this._assertSafeWriteTarget(info.abs, inputPath);
+    this._writeFileNoFollow(info.abs, text);
     const bytes = Buffer.byteLength(text);
     this.audit({
       type: 'fs/write',
