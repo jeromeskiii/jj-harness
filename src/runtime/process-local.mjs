@@ -1,6 +1,6 @@
 // D2/S1: Process/Sandbox seam. argv arrays only (never a shell string), process groups, allowlist, containment.
 import { spawn } from 'node:child_process';
-import { accessSync, constants as fsConstants, realpathSync, statSync } from 'node:fs';
+import { accessSync, constants as fsConstants, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 
 export class ProcessError extends Error {
@@ -275,6 +275,15 @@ export class LocalProcess {
       throw new ProcessError('PROCESS_NOT_ALLOWED', `command not in allowlist: ${argv[0]}`, { allowlist: this.allowlist });
     }
     const cwdInfo = this._resolveCwd(cwd);
+    // Children write to $HOME (jj repo metadata, caches): make sure the confined HOME exists.
+    // Created lazily here so read-only runtimes leave no directories behind.
+    if (typeof this.env?.HOME === 'string' && this.env.HOME.length > 0) {
+      try {
+        mkdirSync(this.env.HOME, { recursive: true });
+      } catch {
+        /* best-effort confined HOME */
+      }
+    }
     const result = await spawnCapture({
       argv,
       cwd: cwdInfo.abs,

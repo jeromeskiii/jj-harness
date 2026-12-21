@@ -1,7 +1,8 @@
 // D2 Config/Secrets seam. Nothing else in src/ reads process.env.
 import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 
 export const SECRET_PATTERNS = [
   [/sk-(?:proj-)?[A-Za-z0-9_-]{8,}/g, '[REDACTED:sk-key]'],
@@ -86,9 +87,12 @@ export class Config {
     }
     const redactor = createRedactor({ secrets: (options.secrets ?? secretValues).filter(Boolean) });
     // Minimal child env: never inherit the host HOME (and ~/.ssh etc.) unless explicitly overridden.
+    // The confined HOME lives in harness state, outside the workspace: tools that write to $HOME
+    // (e.g. jj repo metadata) would otherwise dirty the worktree the agent is inspecting.
+    const workspaceKey = createHash('sha256').update(resolve(workspaceRoot)).digest('hex').slice(0, 12);
     const childEnv = {
       PATH: env.PATH ?? '/usr/bin:/bin',
-      HOME: join(workspaceRoot, '.jjh', 'home'),
+      HOME: join(homedir(), '.jjh', 'home', workspaceKey),
       LANG: env.LANG ?? 'C.UTF-8',
       TMPDIR: env.TMPDIR ?? '/tmp',
       ...(options.childEnv ?? {}),

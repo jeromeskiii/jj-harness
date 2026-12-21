@@ -247,10 +247,9 @@ async function runCommand(opts, io, extra = {}) {
   } finally {
     process.removeListener('SIGINT', onSigInt);
   }
-  let validation = null;
-  if (opts.validate || extra.validate || options.provider === 'replay') {
-    validation = validateReplay(runtime.session.entries());
-  }
+  // Validate every run, not just replay: live sessions get the same final-record guarantee
+  // (chat already validates unconditionally).
+  const validation = validateReplay(runtime.session.entries());
   const runExit = classifyRunExit(result);
   const requiredChecks = [...checks.values()];
   const unsatisfied = requiredChecks.filter((check) => check.status !== 'passed');
@@ -268,7 +267,7 @@ async function runCommand(opts, io, extra = {}) {
         text: result.text,
         stopReason: result.stopReason,
         steps: result.steps,
-        validationOk: validation ? validation.ok : null,
+        validationOk: validation.ok,
         requiredChecks,
         verification: verification ?? (options.verifyArgv ? { status: 'not_run', exitCode: null } : null),
         rollback,
@@ -294,7 +293,6 @@ async function replayCommand(opts, io) {
     provider: 'replay',
     prompt,
     yes: opts.yes ?? true,
-    validate: true,
     assertExhausted: true,
   });
 }
