@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline/promises';
 import { createRuntime } from '../runtime/wire.mjs';
 import { SessionLog, boundEvent } from '../session/log.mjs';
 import { validateReplay } from '../session/derive.mjs';
-import { applyRetention } from '../session/retention.mjs';
+import { applyRetention, resolveRetentionPolicy } from '../session/retention.mjs';
 import { loadFixture } from '../llm/fixture.mjs';
 import { createToolRegistry } from '../tools/registry.mjs';
 import { createBuiltinTools } from '../tools/builtin.mjs';
@@ -313,18 +313,32 @@ function validateCommand(opts, io) {
   return report.ok ? EXIT.OK : EXIT.RUN_ERROR;
 }
 
+// --retention wins over JJH_RETENTION_POLICY so a one-off scrub can use other windows without touching env.
+function resolveScrubPolicy(opts) {
+  if (opts.retention === undefined) return Config.load({ workspaceRoot: opts.workspace }).retention;
+  if (opts.retention === true) throw new CliError('--retention requires a JSON file path');
+  let overrides;
+  try {
+    overrides = JSON.parse(readFileSync(opts.retention, 'utf8'));
+  } catch (err) {
+    throw new CliError(`--retention ${opts.retention}: ${err.code === 'ENOENT' ? 'file not found' : 'not valid JSON'}`);
+  }
+  return resolveRetentionPolicy(overrides);
+}
+
 function scrubCommand(opts, io) {
   const entries = readSession(opts._[1] ?? opts.session);
   const now = opts.now ? Date.parse(opts.now) : Date.now();
   if (Number.isNaN(now)) throw new CliError(`invalid --now: ${opts.now}`);
-  const result = applyRetention(entries, { now, pinnedOverride: opts.pinned ? true : undefined });
+  const policy = resolveScrubPolicy(opts);
+  const result = applyRetention(entries, { now, pinnedOverride: opts.pinned ? true : undefined, policy });
   if (opts.out) writeFileSync(opts.out, result.entries.map((e) => JSON.stringify(e)).join('\n') + '\n', 'utf8');
   const report = { ok: true, summary: result.summary, out: opts.out ?? null };
   if (opts.json) writeLine(io, JSON.stringify(report));
   else {
     writeLine(
       io,
-      `scrubbed ${result.summary.scrubbedStreams} raw streams, ${result.summary.scrubbedToolResults} tool results; pinExpired=${result.summary.pinExpired}`,
+      `scrubbed ${result.summary.scrubbedStreams} raw streams, ${result.summary.scrubbedToolResults} tool results; pinExpired=${result.summary.pinExpired}; policy=${JSON.stringify(result.summary.policy)}`,
     );
   }
   return EXIT.OK;
@@ -494,7 +508,7 @@ Usage:
   jjh chat [options]                      Interactive multi-turn REPL (same options as run)
   jjh replay --fixture <file> [options]   Deterministic offline replay + validator
   jjh validate <session.jsonl> [--json]   Replay-validate a session log
-  jjh scrub <session.jsonl> [--out f] [--now ISO] [--json]
+  jjh scrub <session.jsonl> [--out f] [--now ISO] [--retention policy.json] [--json]
   jjh tools [--json]                      List tools and permission tiers
   jjh smoke [--json]                      Live provider smoke test (requires API key)
 
@@ -512,7 +526,8 @@ Run options:
   --sandbox local|docker   Process seam backend (default local)
   --exec-allowlist a,b,c   Per-call process allowlist
   --pin <path>             Pin a file into context (repeatable)
-  --pinned                 Exempt this session's bodies from retention (90d cap)
+  --pinned                 Exempt this session's bodies from retention (pin cap, 90d hosted)
+  --retention <file>       Retention windows JSON for scrub (overrides JJH_RETENTION_POLICY)
   --context-window <n>     Model effective context window (tokens)
   --compaction-margin <n>  Compaction margin (tokens)
   --recent-turns <n>       Recent turns kept verbatim by compaction

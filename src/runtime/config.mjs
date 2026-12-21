@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
+import { RetentionPolicyError, resolveRetentionPolicy } from '../session/retention.mjs';
 
 export const SECRET_PATTERNS = [
   [/sk-(?:proj-)?[A-Za-z0-9_-]{8,}/g, '[REDACTED:sk-key]'],
@@ -46,6 +47,16 @@ export function createRedactor({ secrets = [] } = {}) {
 }
 
 const DEFAULT_ALLOWLIST = ['jj', 'git', 'node', 'rg', 'ls', 'cat'];
+
+// Policy overrides arrive as JSON in the env so hosted deployments can set windows without code changes.
+function parseRetentionEnv(raw) {
+  if (raw === undefined || raw === '') return undefined;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new RetentionPolicyError('JJH_RETENTION_POLICY must be a JSON object');
+  }
+}
 
 function resolveJjBin(env, explicit) {
   const candidates = [explicit, env.JJH_JJ_BIN].filter(Boolean);
@@ -125,6 +136,7 @@ export class Config {
       dockerImage: options.dockerImage ?? env.JJH_DOCKER_IMAGE ?? 'node:24-alpine',
       dockerBin: options.dockerBin ?? env.JJH_DOCKER_BIN ?? 'docker',
       maxReadBytes: options.maxReadBytes ?? 2 * 1024 * 1024,
+      retention: resolveRetentionPolicy(options.retention ?? parseRetentionEnv(env.JJH_RETENTION_POLICY)),
     };
   }
 }
