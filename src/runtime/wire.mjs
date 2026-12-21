@@ -49,6 +49,9 @@ export function createRuntime(options = {}) {
   let session;
   if (options.resumePath) {
     session = SessionLog.open({ path: options.resumePath, redact: redactor.redact, now: options.now });
+    if (session.sealed) {
+      throw Object.assign(new Error(`cannot resume a sealed session: ${options.resumePath}`), { code: 'SESSION_SEALED' });
+    }
   } else {
     session = SessionLog.create({
       path: sessionPath,
