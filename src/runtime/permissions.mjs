@@ -32,7 +32,7 @@ export class PermissionPolicy {
         if (d.kind === 'path') pathGrants.push({ tool: d.tool, path: this._norm(d.path) });
       }
       if (entry.type === 'permission/approval' && d.decision === 'allow') {
-        approvals.set(`${d.toolCallId}:${d.argsHash}`, d);
+        approvals.set(`${d.tool}:${d.toolCallId}:${d.argsHash}`, d);
       }
     }
     return { toolGrants, pathGrants, approvals };
@@ -159,7 +159,7 @@ export class PermissionPolicy {
           },
         });
       }
-      const recorded = grants.approvals.get(`${toolCallId}:${hash}`);
+      const recorded = grants.approvals.get(`${name}:${toolCallId}:${hash}`);
       if (recorded) {
         return this._decide(name, tier, toolCallId, hash, 'allow', 'recorded_approval', {
           argv,
