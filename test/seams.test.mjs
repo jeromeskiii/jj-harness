@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 
 import { LocalFs, FsError } from '../src/runtime/fs-local.mjs';
 import { isCommandAllowed, LocalProcess, ProcessError } from '../src/runtime/process-local.mjs';
@@ -506,9 +506,13 @@ test('D2 Config/Secrets seam: env read once, redaction of secrets and PII', () =
     assert.deepEqual(redacted, { nested: ['[REDACTED:secret]', { k: '[REDACTED:secret]' }] });
     assert.equal(cfg.childEnv.JJH_API_KEY, undefined);
     assert.equal(cfg.childEnv.EXTRA_TOKEN, undefined);
-    // Host HOME must not leak into the child environment by default.
-    assert.equal(cfg.childEnv.HOME, join(ws, '.jjh', 'home'));
+    // Host HOME must not leak into the child environment, and the confined HOME must stay
+    // outside the workspace so tools writing to $HOME do not dirty the observed worktree.
+    assert.ok(cfg.childEnv.HOME.startsWith(join(homedir(), '.jjh', 'home')), cfg.childEnv.HOME);
     assert.notEqual(cfg.childEnv.HOME, '/tmp');
+    assert.equal(cfg.childEnv.HOME.startsWith(ws), false, `confined HOME must be outside the workspace: ${cfg.childEnv.HOME}`);
+    const other = Config.load({ workspaceRoot: join(ws, 'other'), env: { PATH: '/usr/bin:/bin', HOME: '/tmp' } });
+    assert.notEqual(other.childEnv.HOME, cfg.childEnv.HOME, 'confined HOME is keyed per workspace');
 
     const openai = Config.load({ env: { PATH: '/usr/bin:/bin', HOME: '/tmp' }, provider: 'openai' });
     assert.equal(openai.baseUrl, 'https://api.openai.com/v1');

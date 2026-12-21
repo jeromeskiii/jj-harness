@@ -423,6 +423,10 @@ test('jj integration: read-only status/diff auto-approve, checkpoint gates per c
   assert.match(logOut.stdout, /agent checkpoint/);
   assert.equal(rt.session.find('process/exec').length, 3);
   assert.equal(validateReplay(rt.session.entries()).ok, true);
+  // The confined child HOME must not live inside the observed workspace: jj status would
+  // report the harness's own metadata as a change. (.jjh/spill is by-design tool-result spill.)
+  assert.equal(existsSync(join(repo, '.jjh', 'home')), false, 'confined HOME created inside the workspace');
+  assert.equal(results[0].content.includes('.jjh'), false, results[0].content);
 });
 
 test('D4 CLI: runs when invoked through a symlink (npm bin / npx)', () => {
@@ -910,6 +914,23 @@ test('required checks report the latest result and preserve optional tool behavi
     const unknown = await run([], ['--require-tool', 'not_a_tool']);
     assert.equal(unknown.exit, 2);
     assert.equal(unknown.final.type, 'error');
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('run validates its own session: final.validationOk is true for non-replay providers', async () => {
+  const ws = tempWs();
+  try {
+    const cap = captureIo();
+    const exit = await main(
+      ['run', 'say hi', '--provider', 'mock', '--workspace', ws, '--session', join(ws, 's.jsonl'), '--json'],
+      cap.io,
+    );
+    assert.equal(exit, 0, cap.stderrText());
+    const final = JSON.parse(cap.out.join('').trim().split('\n').at(-1));
+    assert.equal(final.type, 'final');
+    assert.equal(final.validationOk, true);
   } finally {
     rmSync(ws, { recursive: true, force: true });
   }

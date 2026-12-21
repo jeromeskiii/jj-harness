@@ -31,6 +31,10 @@ export function createRuntime(options = {}) {
   const config = Config.load(options);
   const redactor = config.redactor;
 
+  // The workspace root is the confinement base for every seam; create it if it does not exist
+  // (previously happened implicitly via the confined HOME that lived inside the workspace).
+  mkdirSync(config.workspaceRoot, { recursive: true });
+
   const tools = createToolRegistry(createBuiltinTools());
   const toolsHash = toolsFingerprint(tools.definitions());
 
@@ -127,14 +131,9 @@ export function createRuntime(options = {}) {
   }
 
   // Seams (D2) — all side effects go through these, and all are audited into the session log.
+  // The confined child HOME is created lazily by the process seam on first spawn, so read-only
+  // runs never create directories.
   const audit = (event) => session.append(event.type, event.data);
-  if (typeof config.childEnv?.HOME === 'string' && config.childEnv.HOME.length > 0) {
-    try {
-      mkdirSync(config.childEnv.HOME, { recursive: true });
-    } catch {
-      /* best-effort confined HOME */
-    }
-  }
   const fs = new LocalFs({
     root: config.workspaceRoot,
     audit,
