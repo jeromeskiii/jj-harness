@@ -40,7 +40,7 @@ src/llm/       D2 LLM seam: normalized streaming deltas + raw JSON arg strings +
                mock / OpenAI-compatible / Anthropic Messages / K3 replay-record adapters
 src/tools/     D2 Tools seam: schema validation, canonical JSON results, typed errors, frozen schemas,
                builtin tools (fs_read, fs_write, fs_edit, fs_glob, fs_grep, process_exec, jj_status, jj_diff, jj_log, jj_checkpoint, jj_undo)
-src/loop/      D3 minimal Turn/Step loop (~301 lines), four hooks only, no feature flags
+src/loop/      D3 minimal Turn/Step loop (~299 lines), four hooks only, no feature flags
 src/runtime/   composition root + hooks: beforeStep (assembly/injection/compaction/cache checks),
                beforeTool (permission policy), afterTool (truncate/spill/redact/delimit/track mutations),
                beforeStop (continuation/verification/max steps); FS, Process, Docker sandbox, Config/Secrets
@@ -67,7 +67,7 @@ The seed lives in `.blarc` so release builds are reproducible.
 | **D1** event-sourced log | `session/log.mjs` append-only JSONL, header `deriveVersion`, no authoritative `messages[]`; `session/derive.mjs` versioned derive; compaction events carry `postMessages` snapshot + pre/post hashes; replay validator checks every `llm/request` fingerprint, compaction snapshots and seal | `session.test.mjs`; perturbed log and perturbed derive both fail |
 | **D1** retention | `session/retention.mjs`: raw streams 7d, tool results 30d, skeleton/snapshots 1y, pinned exempt from body windows capped at 90d | `session.test.mjs` |
 | **D2** seams | LLM (`llm/`), FS (`runtime/fs-local.mjs`), Process/Sandbox (`runtime/process-local.mjs`, `runtime/sandbox-docker.mjs`), Tools (`tools/`), Config/Secrets (`runtime/config.mjs`); `AbortSignal` threaded; audit events for every seam side effect | `seams.test.mjs` |
-| **D3** loop + 4 hooks | `loop/loop.mjs` (~301 lines) calls only `beforeStep`, `beforeTool`, `afterTool`, `beforeStop` in `runtime/hooks.mjs` | import-boundaries + e2e |
+| **D3** loop + 4 hooks | `loop/loop.mjs` (~299 lines) calls only `beforeStep`, `beforeTool`, `afterTool`, `beforeStop` in `runtime/hooks.mjs` | import-boundaries + e2e |
 | **D4** headless CLI | `cli/main.mjs`: `--json` bounded NDJSON event stream, strict exit codes (0 ok, 1 run/validation, 2 usage, 130 aborted), commands `run/chat/replay/validate/scrub/tools/smoke` | e2e |
 | **D5** modules not packages | single repo, six modules, explicit wiring in `runtime/wire.mjs`, import lint static test | `import-boundaries.test.mjs` |
 | **P1** permissions | `runtime/permissions.mjs` policy object: read-only auto-approve; write gates with persistable `allow_tool` / `allow_path` grants; process/network always gate per call with allowlist; grants/approvals logged as events; throwing check = deny + log + typed error | `tools-permissions.test.mjs` |
@@ -125,6 +125,8 @@ Acceptance commands from the Week-1/4 checklist and results:
 | Retention scrub | `node src/cli/main.mjs scrub <session.jsonl> --now 2027-12-18T00:00:00Z --out scrubbed.jsonl` | **Pass** on a real session (streams/results scrubbed) |
 | Record + replay | mock `--record fixtures/x.jsonl` then `replay --fixture fixtures/x.jsonl` | **Pass** |
 
+> The counts above (37 tests, 7 tools) are that day's measurements and are left unchanged. The current figures are in the 2026-12-20 section below.
+
 ### Findings addressed
 
 | ID | Severity | Description | Resolution |
@@ -167,6 +169,8 @@ printf '%s\n' 'pending edit for status demo' > notes.txt
 |---|---|---|
 | Live jj status | `JJH_API_KEY=… node src/cli/main.mjs run "Check jj status and summarize what changed" --provider openai --workspace "$DEMO" --json` | **Pass** — exit 0; `jj_status` exit 0; working copy added `notes.txt`; session `09d88d02-06bc-4168-9a25-8c290d60f59c` validated `OK (5 checks)` |
 
+> The row above is that day's live measurement and is left unchanged. The current figures are in the 2026-12-20 section below.
+
 ## Validation (2026-12-20)
 
 Follow-up after the 2026-12-19 table. Earlier measurements are unchanged.
@@ -186,6 +190,19 @@ Follow-up after the 2026-12-19 table. Earlier measurements are unchanged.
 | Live smoke | `JJH_API_KEY=… npm run smoke` | **Pass** — `smoke OK` |
 
 The two live rows (jj status, smoke) require `JJH_API_KEY`. Live session logs stay under `~/.jjh/sessions/` and are not committed.
+
+### End-of-day state
+
+After the pull requests merged that day, `main` was at `1b996a7`:
+
+| Criterion | Command | Result |
+|---|---|---|
+| Unit/e2e suite | `npm test` | **Pass** — 57/57 |
+| Import boundaries | `npm run lint:imports` | **Pass** — 2/2 |
+| Tool inventory | `node src/cli/main.mjs tools` | **Pass** — 11 tools listed |
+| CI on `main` | `gh run list --branch main --limit 1` | **Pass** — `test` and `test-macos` green — https://github.com/jeromeskiii/jj-harness/actions/runs/50730343772 |
+
+Merged that day: #21 (fixture refresh + README validation section, `168cc37`), #13 (`--require-tool`, packaged-CLI verification, `test`/`test-macos` CI jobs, `fc8c9f0`), #22 (README test count, `7b1a753`), #14 (confinement, allowlist and rollback hardening, `1b996a7`). PR #14 also restored the executable bit on `src/cli/main.mjs`, which PR #13 had dropped to `100644`.
 
 ## Remaining risks
 
