@@ -475,7 +475,7 @@ test(
       assert.match(results[0].content, /b\.txt/);
       assert.match(results[1].content, /in-container/);
       const execs = rt.session.find('process/exec');
-      assert.equal(execs.length, 2);
+      assert.equal(execs.length, 3, 'jj_status = status + conflicts() revset (clean tree); jj_log = 1');
       assert.ok(execs.every((e) => e.data.sandbox === 'docker' && e.data.exitCode === 0));
       assert.equal(validateReplay(rt.session.entries()).ok, true);
     } finally {
