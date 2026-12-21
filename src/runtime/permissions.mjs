@@ -2,14 +2,7 @@
 // failure default = deny. Used by exactly one beforeTool gate.
 import { hashValue } from '../session/canonical.mjs';
 import { isCommandAllowed } from './process-local.mjs';
-
-function normPath(p) {
-  return String(p ?? '')
-    .replace(/\\/g, '/')
-    .replace(/^\.\//, '')
-    .replace(/\/+/g, '/')
-    .replace(/\/$/, '');
-}
+import { inScope, scopedPath } from './path-scope.mjs';
 
 export const DEFAULT_PROMPT = async () => 'deny';
 
@@ -20,6 +13,14 @@ export class PermissionPolicy {
     this.prompt = prompt;
   }
 
+  _root() {
+    return this.config?.workspaceRoot ?? this.session?.header?.workspaceRoot ?? process.cwd();
+  }
+
+  _norm(p) {
+    return scopedPath(this._root(), p);
+  }
+
   _grants() {
     const toolGrants = new Set();
     const pathGrants = [];
@@ -28,23 +29,25 @@ export class PermissionPolicy {
       const d = entry.data ?? {};
       if (entry.type === 'permission/grant' && d.decision === 'allow') {
         if (d.kind === 'tool') toolGrants.add(d.tool);
-        if (d.kind === 'path') pathGrants.push({ tool: d.tool, path: normPath(d.path) });
+        if (d.kind === 'path') pathGrants.push({ tool: d.tool, path: this._norm(d.path) });
       }
       if (entry.type === 'permission/approval' && d.decision === 'allow') {
-        approvals.set(`${d.toolCallId}:${d.argsHash}`, d);
+        approvals.set(`${d.tool}:${d.toolCallId}:${d.argsHash}`, d);
       }
     }
     return { toolGrants, pathGrants, approvals };
   }
 
-  _pathAllowed(pathGrants, tool, path) {
-    const p = normPath(path);
-    return pathGrants.some((g) => {
-      if (g.tool && g.tool !== tool) return false;
-      if (g.path === p) return true;
-      if (g.path === '' || g.path === '.') return true;
-      return p.startsWith(`${g.path}/`);
-    });
+  // Grants covering `path` for `tool`; empty when none match.
+  _matchingGrants(pathGrants, tool, path) {
+    const p = this._norm(path);
+    return pathGrants.filter((g) => (!g.tool || g.tool === tool) && inScope(p, [g.path]));
+  }
+
+  // Scope the FS seam must re-enforce at write time (closes the check/use race). A whole-workspace
+  // grant adds nothing beyond the seam's own containment, so it yields no extra scope.
+  _scopeFrom(paths) {
+    return paths.includes('') ? undefined : [...new Set(paths)];
   }
 
   _decide(tool, tier, toolCallId, argsHash, decision, reason, extra = {}) {
@@ -57,7 +60,7 @@ export class PermissionPolicy {
       reason,
       ...extra,
     });
-    if (decision === 'allow') return { allowed: true, decision, reason };
+    if (decision === 'allow') return { allowed: true, decision, reason, pathScope: extra.pathScope };
     return {
       allowed: false,
       decision,
@@ -81,12 +84,14 @@ export class PermissionPolicy {
       const grants = this._grants();
 
       if (tier === 'write') {
-        const path = normPath(args?.path ?? '.');
+        const path = this._norm(args?.path ?? '.');
         if (grants.toolGrants.has(name)) {
           return this._decide(name, tier, toolCallId, hash, 'allow', 'session_tool_grant', { path, sandbox });
         }
-        if (this._pathAllowed(grants.pathGrants, name, path)) {
-          return this._decide(name, tier, toolCallId, hash, 'allow', 'session_path_grant', { path, sandbox });
+        const matched = this._matchingGrants(grants.pathGrants, name, path);
+        if (matched.length > 0) {
+          const pathScope = this._scopeFrom(matched.map((g) => g.path));
+          return this._decide(name, tier, toolCallId, hash, 'allow', 'session_path_grant', { path, sandbox, pathScope });
         }
         const choice = await this.prompt({
           tier,
@@ -109,7 +114,7 @@ export class PermissionPolicy {
             tool: name,
             decision: 'allow',
           });
-          return this._decide(name, tier, toolCallId, hash, 'allow', 'prompt_allow_path', { path, sandbox });
+          return this._decide(name, tier, toolCallId, hash, 'allow', 'prompt_allow_path', { path, sandbox, pathScope: this._scopeFrom([path]) });
         }
         if (action === 'allow_once' || action === 'allow') {
           this.session.append('permission/approval', {
@@ -119,7 +124,7 @@ export class PermissionPolicy {
             decision: 'allow',
             scope: 'call',
           });
-          return this._decide(name, tier, toolCallId, hash, 'allow', 'prompt_allow_once', { path, sandbox });
+          return this._decide(name, tier, toolCallId, hash, 'allow', 'prompt_allow_once', { path, sandbox, pathScope: this._scopeFrom([path]) });
         }
         this.session.append('permission/approval', {
           toolCallId,
@@ -154,7 +159,7 @@ export class PermissionPolicy {
           },
         });
       }
-      const recorded = grants.approvals.get(`${toolCallId}:${hash}`);
+      const recorded = grants.approvals.get(`${name}:${toolCallId}:${hash}`);
       if (recorded) {
         return this._decide(name, tier, toolCallId, hash, 'allow', 'recorded_approval', {
           argv,

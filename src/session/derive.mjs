@@ -201,6 +201,11 @@ export function validateReplay(entries, options = {}) {
       }
     }
   }
+  // a seal must be the final event: nothing may follow it (also rejects a second seal)
+  const sealIndex = entries.findIndex((e) => e?.type === 'session/seal');
+  if (sealIndex !== -1 && sealIndex !== entries.length - 1) {
+    fail(`events after session/seal at index ${sealIndex}`, { seq: entries[sealIndex].seq });
+  }
   // final hash if a seal event recorded one
   const seal = entries.find((e) => e && e.type === 'session/seal');
   if (seal?.data?.finalDerivedHash) {

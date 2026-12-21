@@ -289,7 +289,7 @@ export function createHooks({
         const spillRel = `.jjh/spill/${sanitizeId(ctx.toolCallId)}.txt`;
         let spillInfo = null;
         try {
-          const written = fs.write(spillRel, content, { signal: ctx.signal });
+          const written = fs.write(spillRel, content, { signal: ctx.signal, scope: ['.jjh/spill'] });
           spillInfo = { path: written.path, bytes: written.bytes, sha256: sha256Hex(content) };
           session.append('tool/spill', {
             toolCallId: ctx.toolCallId,
