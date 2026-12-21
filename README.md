@@ -107,6 +107,12 @@ The final NDJSON record includes `requiredChecks` (each with `name`, `status`, a
 
 Default approval in non-interactive mode is **deny** (P1 failure default). `replay` defaults to `--yes` so recorded sessions can be replayed unattended; approvals are still logged per call as events.
 
+## Git and PR workflow
+
+Owner Git/PR checklist (preflight, branch-first commits, PR body standards, CI/protection verification, cleanup, merge, restore, status report): [`docs/git-pr-workflow.md`](docs/git-pr-workflow.md). Short standing rules for agents: [`AGENTS.md`](AGENTS.md).
+
+The frozen runtime system prompt (`src/runtime/prompts.mjs`) is intentionally unchanged — K1/K3 fixtures are versioned against that template. Workflow guidance lives in docs and `AGENTS.md` only.
+
 ## Validation (2026-12-18)
 
 Remediation write-up (cleanup inventory + kept evidence): [`docs/remediation-report.md`](docs/remediation-report.md).
