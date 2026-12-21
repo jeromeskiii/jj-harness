@@ -206,7 +206,12 @@ export function createHooks({
       let content = redactor.redactString(canonicalJson(ctx.result));
       const originalBytes = Buffer.byteLength(content);
       const limit = config.toolResultMaxBytes ?? 4096;
-      let meta = {};
+      // Keep command status machine-readable even when the result body spills.
+      const metaStatus = ctx.ok && ctx.result && Object.hasOwn(ctx.result, 'exitCode')
+        ? { exitCode: Number.isInteger(ctx.result.exitCode) ? ctx.result.exitCode : null,
+            timedOut: ctx.result.timedOut === true, aborted: ctx.result.aborted === true }
+        : null;
+      let meta = metaStatus ? { command: metaStatus } : {};
       if (originalBytes > limit) {
         const prefix = Buffer.from(content).subarray(0, limit).toString('utf8');
         const spillRel = `.jjh/spill/${sanitizeId(ctx.toolCallId)}.txt`;

@@ -99,6 +99,12 @@ Built for jj repositories specifically:
 
 `run` / `chat` / `replay`: `--workspace <dir>`, `--provider mock|replay|openai|anthropic`, `--fixture <file>`, `--script <json>`, `--session <file>`, `--resume <file>`, `--record <file>`, `--yes` / `--auto-write` / `--auto-exec`, `--sandbox local|docker`, `--docker-image <img>`, `--exec-allowlist a,b,c`, `--pin <file>` (repeatable), `--pinned`, `--context-window`, `--compaction-margin`, `--recent-turns`, `--tool-result-max-bytes`, `--max-steps`, `--verify-argv '<json array>'`, `--jj-snapshot`, `--rollback-on-verify-fail`, `--goal <text>`, `--json`. Anthropic requests send explicit `cache_control` breakpoints on the frozen system prefix and last tool (`CACHE_BREAKPOINTS`, 1h TTL) and round-trip thinking/tool_use blocks via `providerContent`. `chat` keeps one unsealed session across turns and seals on `/exit`, `/quit`, or EOF.
 
+### Required checks for headless callers
+
+Use repeatable `--require-tool <name>` on `run` or `replay` when completion depends on a particular tool. For example, add `--require-tool jj_status --json` to the live status example. The last result for each named tool **in that invocation** must succeed. A missing, denied, errored, timed-out, or nonzero command result makes the run fail with exit 1; incidental tool errors behave as before. A failed attempt followed by a successful retry is accepted. This checks tool execution, not the correctness of the model's summary.
+
+The final NDJSON record includes `requiredChecks` (each with `name`, `status`, and `exitCode`), plus `verification` and `rollback`. A successful rollback does not turn failed verification into a successful run. CI installs the npm tarball on Linux and macOS and proves that the verifier sees a broken edit, the CLI exits 1, the original file is restored byte-for-byte, and the session validates. The live provider smoke remains a separate, credentialed manual release check.
+
 Default approval in non-interactive mode is **deny** (P1 failure default). `replay` defaults to `--yes` so recorded sessions can be replayed unattended; approvals are still logged per call as events.
 
 ## Validation (2026-12-18)
