@@ -2,7 +2,7 @@
 
 A confined coding-agent harness implementing `TheHarnesGuide.md` for **Jujutsu (jj)** workspaces. Zero dependencies, Node 24 ESM, headless CLI first.
 
-Requires Node 24+. For `jj` tools, put `jj` on `PATH` or set `JJH_JJ_BIN` / `--jj-bin`. Live `jj status` needs a colocated jj workspace (`.jj` present).
+Requires Node 24+ and the `jj` binary. Install `jj` on macOS with `brew install jj` (other platforms: https://github.com/jj-vcs/jj#installation). Then put `jj` on `PATH` or set `JJH_JJ_BIN` / `--jj-bin`. Live `jj status` needs a colocated jj workspace (`.jj` present).
 
 ## Quickstart
 
@@ -47,7 +47,7 @@ src/runtime/   composition root + hooks: beforeStep (assembly/injection/compacti
 src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes; `chat` is a thin readline REPL over the same runtime
 fixtures/      K3 golden fixture (versioned against prompt template; secrets scrubbed at capture)
 scripts/       record-fixtures.mjs, smoke.mjs, build-dist.mjs
-test/          37 node:test cases covering Week 1–4 acceptance + FIND-1 + static import/env gates
+test/          49 node:test cases covering Week 1–4 acceptance + FIND-1 + static import/env gates
 ```
 
 Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/runtime/config.mjs` reads `process.env`.
@@ -147,13 +147,13 @@ node src/cli/main.mjs validate ~/.jjh/sessions/<id>.jsonl
 
 Follow-up after the 2026-12-18 table. Those earlier measurements are unchanged.
 
-The 2026-12-19 checklist live run used `--workspace /Users/ohmskiii/Builds/ProjectBuilds/jj`. The harness exited 0, but `jj status` exited 1 (`There is no jj repo in "."`) because that path is a git clone with no `.jj`.
+The 2026-12-19 checklist live run used a plain git clone of `jj` (no `.jj`). The harness exited 0, but `jj status` exited 1 (`There is no jj repo in "."`).
 
-A colocated demo workspace was created at `/Users/ohmskiii/Builds/Harnesses/jj-demo` with an uncommitted `notes.txt`. Recreate it if missing:
+A colocated demo workspace was created with an uncommitted `notes.txt`. Recreate one anywhere (defaults to `/tmp/jj-demo`):
 
 ```sh
-JJ=/Users/ohmskiii/Builds/ProjectBuilds/jj/target/debug/jj
-DEMO=/Users/ohmskiii/Builds/Harnesses/jj-demo
+JJ="${JJ:-jj}"
+DEMO="${DEMO:-/tmp/jj-demo}"
 mkdir -p "$DEMO" && cd "$DEMO"
 "$JJ" git init
 "$JJ" config set --repo user.name "jjh-demo"
@@ -165,7 +165,27 @@ printf '%s\n' 'pending edit for status demo' > notes.txt
 
 | Criterion | Command | Result |
 |---|---|---|
-| Live jj status | `JJH_API_KEY=… node src/cli/main.mjs run "Check jj status and summarize what changed" --provider openai --workspace /Users/ohmskiii/Builds/Harnesses/jj-demo --json` | **Pass** — exit 0; `jj_status` exit 0; working copy added `notes.txt`; session `09d88d02-06bc-4168-9a25-8c290d60f59c` validated `OK (5 checks)` |
+| Live jj status | `JJH_API_KEY=… node src/cli/main.mjs run "Check jj status and summarize what changed" --provider openai --workspace "$DEMO" --json` | **Pass** — exit 0; `jj_status` exit 0; working copy added `notes.txt`; session `09d88d02-06bc-4168-9a25-8c290d60f59c` validated `OK (5 checks)` |
+
+## Validation (2026-12-20)
+
+Follow-up after the 2026-12-19 table. Earlier measurements are unchanged.
+
+`fixtures/x.jsonl` (recorded 2026-12-18, before `fs_edit`, `fs_grep`, `jj_log`, and `jj_undo` were added) was rejected by `replay` with `FIXTURE_DERIVATION_MISMATCH`: its `toolsHash` (`a5e53de4…`) no longer matched the current tool schemas (`7b8c26c6…`). It was re-recorded with the README mock command and now replays cleanly. The mock script was `[{"kind":"stream","text":"Recorded mock response."}]`.
+
+| Criterion | Command | Result |
+|---|---|---|
+| Unit/e2e suite | `npm test` | **Pass** — 49/49 |
+| Import boundaries | `npm run lint:imports` | **Pass** — 2/2 |
+| Deterministic replay | `node src/cli/main.mjs replay --fixture fixtures/week1-hello.jsonl --workspace /tmp/demo --yes --json` | **Pass** — `validationOk: true`, writes `hello.txt` |
+| Tool inventory | `node src/cli/main.mjs tools` | **Pass** — 11 tools listed |
+| Fixture record + replay | `node src/cli/main.mjs run "record me" --provider mock --script script.json --record fixtures/x.jsonl` then `node src/cli/main.mjs replay --fixture fixtures/x.jsonl --workspace /tmp/ws --yes --json` | **Pass** — 1 step, `validationOk: true` |
+| Live jj status | `JJH_API_KEY=… node src/cli/main.mjs run "Check jj status and summarize what changed" --provider openai --workspace "$DEMO" --json` | **Pass** — exit 0, 2 steps; `jj_status` reported the uncommitted `notes.txt` |
+| Session validate | `node src/cli/main.mjs validate <session.jsonl>` | **Pass** — `OK (5 checks)` on the live session above |
+| Session scrub | `node src/cli/main.mjs scrub <session.jsonl> --now 2027-12-18T00:00:00Z --out scrubbed.jsonl` | **Pass** — scrubbed 2 raw streams, 1 tool result; output is gitignored |
+| Live smoke | `JJH_API_KEY=… npm run smoke` | **Pass** — `smoke OK` |
+
+The two live rows (jj status, smoke) require `JJH_API_KEY`. Live session logs stay under `~/.jjh/sessions/` and are not committed.
 
 ## Remaining risks
 
@@ -173,6 +193,7 @@ printf '%s\n' 'pending edit for status demo' > notes.txt
 - **Approval defaults.** Without `--yes` / `--auto-write` / `--auto-exec`, non-TTY runs deny writes and process/network calls (P1 fail-closed). Operators must opt in explicitly for unattended mutating runs.
 - **Sandbox CI.** Full `npm test` under restricted sandboxes can fail `jj git init` with `EPERM` on `/tmp/.../.git`; re-run with full filesystem permissions. Real Docker container tests run in CI (`JJH_DOCKER_TEST=1`) and skip locally when Docker or `node:24-alpine` is unavailable.
 - **Secrets.** `.env.local` / `JJH_API_KEY` must stay out of git. Recording scrubbing covers capture-time secrets in fixtures; do not commit live session logs or scrubbed outputs that may still hold prompt text.
+- **Fixture freshness.** Replay fixtures pin the builtin tool schema fingerprint (`toolsHash`). Any change to tool schemas requires re-recording fixtures (`run ... --provider mock --record <fixture>`) or replay fails closed with `FIXTURE_DERIVATION_MISMATCH`.
 - **Deferred.** TUI/Web/SDK surfaces (D4/D5) and hosted retention policy wiring.
 
 ## Notes / open items (from the guide)
