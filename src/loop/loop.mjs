@@ -226,6 +226,7 @@ export function createLoop({ session, llm, tools, hooks, config, fs, process: pr
                 signal,
                 toolCallId,
                 call,
+                pathScope: gate.pathScope,
               });
               resultObj = exec.result;
               ok = exec.ok;

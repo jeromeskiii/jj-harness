@@ -52,6 +52,8 @@ export function resolveCommandPath(cmd, pathEnv = '/usr/bin:/bin') {
 /**
  * Allowlist match against exact resolved binary paths (or bare names resolved via PATH).
  * Basename-only matching of arbitrary paths (e.g. /tmp/evil/ls vs allowlist "ls") is rejected.
+ * NOTE: only argv[0] is checked. This is not a sandbox: an allowed binary (node -e, git -c, jj util exec)
+ * can reach the network and write anywhere the user can. Use the Docker sandbox for containment.
  */
 export function isCommandAllowed(argv0, allowlist, { pathEnv = '/usr/bin:/bin' } = {}) {
   if (!Array.isArray(allowlist) || allowlist.length === 0) return false;

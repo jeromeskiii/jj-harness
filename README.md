@@ -74,7 +74,7 @@ The seed lives in `.blarc` so release builds are reproducible.
 | **D5** modules not packages | single repo, six modules, explicit wiring in `runtime/wire.mjs`, import lint static test | `import-boundaries.test.mjs` |
 | **P1** permissions | `runtime/permissions.mjs` policy object: read-only auto-approve; write gates with persistable `allow_tool` / `allow_path` grants; process/network always gate per call with allowlist; grants/approvals logged as events; throwing check = deny + log + typed error | `tools-permissions.test.mjs` |
 | **P2** compaction | `runtime/compaction.mjs` subsystem: threshold vs effective context window minus margin, turn-boundary only (overflow forced once), recent turns verbatim, pinned files retained, open tool_use/tool_result pairs never compacted across, running model-written summary, payload snapshot event | e2e compaction + `llm.test.mjs` overflow |
-| **S1** containment | FS canonical/realpath containment inside seam, escaping symlinks rejected, glob results re-checked; Process argv arrays only (never shell string), process group kill on timeout, allowlist, cwd confinement; tool results delimited/escaped and never interpolated into system; secret/PII redaction at capture and tool result | `seams.test.mjs`, `tools-permissions.test.mjs` |
+| **S1** containment | FS canonical/realpath containment inside seam, escaping symlinks rejected, glob results re-checked; Process argv arrays only (never shell string), process group kill on timeout, argv[0] allowlist and start-cwd confinement (**not** a sandbox in `--sandbox local`; see [Local process mode is not a sandbox](#local-process-mode-is-not-a-sandbox)); tool results delimited/escaped and never interpolated into system; secret/PII redaction at capture and tool result | `seams.test.mjs`, `tools-permissions.test.mjs` |
 | **E1** errors/retry | `llm/retry.mjs`: jittered backoff on 429/5xx/stream-drop-before-tool_use capped attempts; stream drop after tool_use = repair (no naive retry); schema failures get exactly one repair round-trip then typed tool error; auth/context-overflow/abort fatal; retries logged as `llm/retry` | `llm.test.mjs` |
 | **K1** KV cache | System prompt frozen in one `system` event; deterministic sorted tool schemas frozen in registry; state appended as `context/delta`; `cache/series` records prefix hash + explicit breakpoints; Anthropic adapter wires those breakpoints as `cache_control`; per-request `cache/usage` logs cache hit rate | `llm.test.mjs` |
 | **K2** crash-safe pairing | `session/repair.mjs` synthesizes + logs aborted `tool_result` on resume; real `SIGKILL` mid-tool test resumes cleanly | `session.test.mjs`, `loop.e2e.test.mjs` |
@@ -96,6 +96,17 @@ Built for jj repositories specifically:
 - Pre-mutation op-log snapshots & rollback: pass `--jj-snapshot` to record the pre-mutation `jj` operation ID (`jj/snapshot`), or `--rollback-on-verify-fail` with `--verify-argv` to automatically `jj op restore` (`jj/rollback`) if verification exhausts its budget or the run aborts.
 - All jj commands go through the confined Process seam (argv arrays, allowlist, workspace-contained cwd, audit events). Build the included `Dockerfile` (`docker build -t jj-harness-sandbox .`) to run `jj_*` tools inside `--sandbox docker --docker-image jj-harness-sandbox`.
 - Integration tests initialize temporary jj repos (locally and inside Docker), exercise status/diff/log/checkpoint/undo and automatic rollback, and assert replay validation passes.
+
+## Local process mode is not a sandbox
+
+`--sandbox local` (the default) is an **argv[0] allowlist plus per-call approval**, nothing more.
+
+- `isCommandAllowed` checks only `argv[0]`. The default allowlist includes `node`, `git` and `jj`. Arguments are not inspected.
+- An allowlisted binary can do anything the user can do: `node -e "..."`, `git -c core.sshCommand=... `, `jj util exec` and similar can use the network, write to absolute paths and read secrets.
+- cwd confinement controls only where the process **starts**. It does not restrict what the process touches afterwards. Filesystem containment applies to the FS seam (`fs_*` tools), not to child processes.
+- Every `process`/`network` call is gated and logged (`permission/approval`, `permission/decision`, including `argv`), unless you pass `--yes` or `--auto-exec`, which auto-approve allowlisted calls. Treat those flags as running the agent with your full user privileges.
+- `fs_write`/`fs_edit` grants (`allow_path`, `allow_once`) are enforced twice: lexically and through symlinks at decision time, then again by the FS seam on the opened file descriptor (`FS_SCOPE_VIOLATION`). That covers the `fs_*` tools only, not child processes.
+- Only `--sandbox docker` provides filesystem and network containment for child processes. Use it for untrusted prompts, models or repositories.
 
 ## Options worth knowing
 
