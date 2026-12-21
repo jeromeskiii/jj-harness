@@ -1,8 +1,8 @@
 // Retention policy wiring: validated windows, env/CLI overrides, and scrub reporting the applied policy.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { makeTempDir } from './tmp-helper.mjs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
@@ -87,7 +87,7 @@ test('retention policy: Config reads JJH_RETENTION_POLICY and rejects malformed 
 });
 
 test('retention policy: scrub --retention applies the file windows and reports the policy', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'jjh-retention-'));
+  const dir = makeTempDir('jjh-retention-');
   try {
     const sessionPath = join(dir, 'session.jsonl');
     writeFileSync(sessionPath, [header, streamEvent].map((e) => JSON.stringify(e)).join('\n') + '\n');

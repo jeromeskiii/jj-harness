@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { makeTempDir } from './tmp-helper.mjs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { SessionLog } from '../src/session/log.mjs';
@@ -14,7 +14,7 @@ import { Config } from '../src/runtime/config.mjs';
 import { createRuntime } from '../src/runtime/wire.mjs';
 
 function tempWs() {
-  return mkdtempSync(join(tmpdir(), 'jjh-tools-'));
+  return makeTempDir('jjh-tools-');
 }
 
 function makePolicy({ prompt, allowlist = ['node'], toolDef = { tier: 'write', name: 'fs_write' } }) {

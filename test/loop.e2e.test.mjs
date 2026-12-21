@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { makeTempDir } from './tmp-helper.mjs';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 
@@ -20,7 +20,7 @@ const JJ_BIN = process.env.JJH_JJ_BIN || 'jj';
 const HAS_JJ = spawnSync(JJ_BIN, ['--version']).status === 0;
 
 function tempWs(prefix = 'jjh-e2e-') {
-  return mkdtempSync(join(tmpdir(), prefix));
+  return makeTempDir(prefix);
 }
 
 function scriptedStdin(lines) {
@@ -640,7 +640,7 @@ test('cli: --help lists --jj-bin and verify failure exits non-zero', async () =>
   assert.equal(await main(['--help'], capHelp.io), 0);
   assert.match(capHelp.stdoutText(), /--jj-bin <path>/);
 
-  const ws = mkdtempSync(join(tmpdir(), 'jjh-verify-exit-'));
+  const ws = makeTempDir('jjh-verify-exit-');
   const session = join(ws, 'session.jsonl');
   const script = join(ws, 'script.json');
   writeFileSync(
