@@ -44,7 +44,7 @@ const BOOLEAN = new Set([
   'jj-snapshot',
   'rollback-on-verify-fail',
 ]);
-const MULTI = new Set(['pin', 'grant']);
+const MULTI = new Set(['pin', 'grant', 'require-tool']);
 
 class CliError extends Error {
   constructor(message, exit = EXIT.USAGE, code = 'CLI_USAGE') {
@@ -195,15 +195,33 @@ async function runCommand(opts, io, extra = {}) {
   // Forward CLI io so approval prompts can detect TTY without throwing (FIND-1).
   const { options, prompt } = buildRuntimeOptions(opts, { ...extra, io });
   if (!prompt && options.provider !== 'replay') throw new CliError('missing prompt (usage: jjh run "prompt")');
+  const requiredTools = [...new Set(opts['require-tool'] ?? [])];
+  const toolNames = createToolRegistry(createBuiltinTools()).names();
+  for (const name of requiredTools) {
+    if (!toolNames.includes(name)) throw new CliError(`--require-tool expects a known tool; got ${name}`);
+  }
+  const checks = new Map(requiredTools.map((name) => [name, { name, status: 'missing', exitCode: null }]));
+  let verification = null;
+  let rollback = null;
   const runtime = createRuntime(options);
   if (options.provider === 'replay' && extra.assertExhausted) runtime.inner.assertExhausted = true;
   const json = Boolean(opts.json);
-  let streamed = 0;
+  runtime.session.subscribe((event) => {
+    const d = event.data;
+    if (event.type === 'tool/result' && checks.has(d.name)) {
+      const command = d.meta?.command;
+      const status = d.denied ? 'denied'
+        : d.isError || d.aborted || (command && (command.exitCode !== 0 || command.timedOut || command.aborted))
+          ? 'failed' : 'passed';
+      checks.set(d.name, { name: d.name, status, exitCode: command?.exitCode ?? null });
+    } else if (event.type === 'verify/result') {
+      verification = { status: d.ok ? 'passed' : 'failed', exitCode: d.exitCode, attempt: d.attempt };
+    } else if (event.type === 'jj/rollback') {
+      rollback = { status: d.ok ? 'passed' : 'failed', exitCode: d.exitCode };
+    }
+    if (json) writeLine(io, JSON.stringify(boundEvent(event, { maxString: 512, maxArray: 16 })));
+  });
   if (json) {
-    runtime.session.subscribe((event) => {
-      streamed++;
-      writeLine(io, JSON.stringify(boundEvent(event, { maxString: 512, maxArray: 16 })));
-    });
     writeLine(io, JSON.stringify({ type: 'session', sessionId: runtime.session.header.sessionId, path: runtime.session.path }));
   }
   const controller = new AbortController();
@@ -234,7 +252,10 @@ async function runCommand(opts, io, extra = {}) {
     validation = validateReplay(runtime.session.entries());
   }
   const runExit = classifyRunExit(result);
-  const exitCode = runExit !== EXIT.OK ? runExit : validation && !validation.ok ? EXIT.RUN_ERROR : EXIT.OK;
+  const requiredChecks = [...checks.values()];
+  const unsatisfied = requiredChecks.filter((check) => check.status !== 'passed');
+  const exitCode = runExit !== EXIT.OK ? runExit
+    : (validation && !validation.ok) || unsatisfied.length ? EXIT.RUN_ERROR : EXIT.OK;
   if (json) {
     writeLine(
       io,
@@ -248,6 +269,9 @@ async function runCommand(opts, io, extra = {}) {
         stopReason: result.stopReason,
         steps: result.steps,
         validationOk: validation ? validation.ok : null,
+        requiredChecks,
+        verification: verification ?? (options.verifyArgv ? { status: 'not_run', exitCode: null } : null),
+        rollback,
       }),
     );
   } else {
@@ -255,6 +279,7 @@ async function runCommand(opts, io, extra = {}) {
     if (validation && !validation.ok) {
       io.stderr.write(`validation failed: ${validation.errors.map((e) => e.message).join('; ')}\n`);
     }
+    for (const check of unsatisfied) io.stderr.write(`required tool ${check.name}: ${check.status}\n`);
     if (result.error) io.stderr.write(`error: ${result.error.code}: ${result.error.message}\n`);
   }
   return { exitCode, result, runtime, validation };
@@ -496,6 +521,7 @@ Run options:
   --tool-result-max-bytes <n>
   --max-steps <n>          Step cap per turn
   --verify-argv <json>     Post-edit verification argv array
+  --require-tool <name>    Require latest result from this run to succeed (run/replay, repeatable)
   --jj-bin <path>          Path to jj binary (default JJH_JJ_BIN or jj on PATH)
   --jj-snapshot            Capture pre-mutation jj operation ID into the session log
   --rollback-on-verify-fail Restore pre-mutation jj op if verification fails or run aborts
@@ -507,6 +533,9 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
   const opts = parseArgs(argv);
   const command = opts._[0] ?? (opts.version ? 'version' : opts.help ? 'help' : undefined);
   try {
+    if (opts['require-tool'] && command !== 'run' && command !== 'replay') {
+      throw new CliError('--require-tool is supported by run and replay only');
+    }
     switch (command) {
       case 'version':
         writeLine(io, `jjh ${JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version}`);

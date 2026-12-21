@@ -51,3 +51,38 @@ jobs:
           "$jjh" tools
           "$jjh" replay --fixture "$tmp/install/node_modules/jj-harness/fixtures/week1-hello.jsonl" --workspace "$tmp/ws" --yes --json | tail -n 1
           grep -q "hello world" "$tmp/ws/hello.txt"
+          node scripts/verify-packaged-cli.mjs "$jjh"
+
+  test-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Install dev dependencies
+        run: npm install --no-audit --no-fund
+      - name: Install jj
+        run: |
+          brew install jj
+          jj --version
+      - name: Test suite
+        run: npm test
+      - name: Lint imports
+        run: npm run lint:imports
+      - name: Build hardened dist
+        run: npm run build
+      - name: Verify npm pack and jjh bin (hardened dist)
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          tarball=$(npm pack --pack-destination "$tmp" --silent)
+          mkdir -p "$tmp/install" "$tmp/ws"
+          npm --prefix "$tmp/install" install --no-save "$tmp/$tarball" --silent
+          jjh="$tmp/install/node_modules/.bin/jjh"
+          test "$("$jjh" --version)" = "jjh $(node -p "require('./package.json').version")"
+          "$jjh" tools
+          "$jjh" replay --fixture "$tmp/install/node_modules/jj-harness/fixtures/week1-hello.jsonl" --workspace "$tmp/ws" --yes --json | tail -n 1
+          grep -q "hello world" "$tmp/ws/hello.txt"
+          node scripts/verify-packaged-cli.mjs "$jjh"
