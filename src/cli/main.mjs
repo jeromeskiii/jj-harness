@@ -131,6 +131,9 @@ function writeLine(io, text) {
 }
 
 function buildRuntimeOptions(opts, extra = {}) {
+  if (opts['rollback-scope'] !== undefined && !['turn', 'mutation'].includes(opts['rollback-scope'])) {
+    throw new CliError(`--rollback-scope must be "turn" or "mutation"; got ${opts['rollback-scope']}`);
+  }
   const prompt = opts._.slice(1).join(' ') || opts.prompt || extra.prompt;
   const options = {
     workspaceRoot: opts.workspace,
@@ -159,6 +162,7 @@ function buildRuntimeOptions(opts, extra = {}) {
     jjBin: opts['jj-bin'],
     jjSnapshot: Boolean(opts['jj-snapshot']),
     rollbackOnVerifyFail: Boolean(opts['rollback-on-verify-fail']),
+    rollbackScope: opts['rollback-scope'],
     sessionDir: opts['session-dir'],
     promptTemplateVersion: undefined,
     skipRepair: opts['skip-repair'],
@@ -214,7 +218,7 @@ async function runCommand(opts, io, extra = {}) {
         : d.isError || d.aborted || (command && (command.exitCode !== 0 || command.timedOut || command.aborted))
           ? 'failed' : 'passed';
       checks.set(d.name, { name: d.name, status, exitCode: command?.exitCode ?? null });
-    } else if (event.type === 'verify/result') {
+    } else if (event.type === 'verify/result' && d.phase !== 'rollback_probe') {
       verification = { status: d.ok ? 'passed' : 'failed', exitCode: d.exitCode, attempt: d.attempt };
     } else if (event.type === 'jj/rollback') {
       rollback = { status: d.ok ? 'passed' : 'failed', exitCode: d.exitCode };
@@ -538,6 +542,7 @@ Run options:
   --jj-bin <path>          Path to jj binary (default JJH_JJ_BIN or jj on PATH)
   --jj-snapshot            Capture pre-mutation jj operation ID into the session log
   --rollback-on-verify-fail Restore pre-mutation jj op if verification fails or run aborts
+  --rollback-scope <s>     turn (default): restore the turn baseline; mutation: undo newest edits one by one until verify passes
   --goal <text>            Goal metadata
   --json                   Stream bounded NDJSON events + final record
 `;

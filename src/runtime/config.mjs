@@ -129,6 +129,7 @@ export class Config {
       verifyArgv: options.verifyArgv ?? null,
       jjSnapshot: Boolean(options.jjSnapshot || options.rollbackOnVerifyFail),
       rollbackOnVerifyFail: Boolean(options.rollbackOnVerifyFail),
+      rollbackScope: options.rollbackScope === 'mutation' ? 'mutation' : 'turn',
       goal: options.goal ?? null,
       pinned: Boolean(options.pinned),
       pinnedFiles: options.pinnedFiles ?? [],

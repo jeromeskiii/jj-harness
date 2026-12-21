@@ -1,5 +1,6 @@
 // D2: Tools call seams only (ctx.fs / ctx.process); never providers or fs directly.
 import { ToolError, TOOL_CODES } from './registry.mjs';
+import { readConflicts, resolveUndo, undoArgv } from './jj.mjs';
 
 const obj = (properties, required = Object.keys(properties)) => ({
   type: 'object',
@@ -156,7 +157,8 @@ export function createBuiltinTools() {
     },
     {
       name: 'jj_status',
-      description: 'Show jj working-copy status read-only (Jujutsu VCS).',
+      description:
+        'Show jj working-copy status read-only (Jujutsu VCS). Also returns structured conflict state: hasConflicts, conflicts[{path, description}] in the working copy, and conflictedRevisions[{changeId, description}] in the mutable stack.',
       parameters: obj({}),
       tier: 'readonly',
       command: (args, config) => [jjOk({ config }), '--no-pager', '--color=never', 'status'],
@@ -166,15 +168,23 @@ export function createBuiltinTools() {
           cwd: '.',
           signal: ctx.signal,
         });
-        return {
+        const result = {
           exitCode: out.exitCode,
           stdout: out.stdout,
           stderr: out.stderr,
           timedOut: out.timedOut,
         };
+        if (out.exitCode !== 0 || out.timedOut || out.aborted) return result;
+        return { ...result, ...(await readConflicts(ctx)) };
       },
       renderUi(result) {
-        return { summary: `jj status exit ${result.exitCode}` };
+        const conflicts =
+          result.hasConflicts === true
+            ? `, ${result.conflicts.length} conflicted path(s)`
+            : result.hasConflicts === null
+              ? ', conflict check failed'
+              : '';
+        return { summary: `jj status exit ${result.exitCode}${conflicts}` };
       },
     },
     {
@@ -250,31 +260,42 @@ export function createBuiltinTools() {
     },
     {
       name: 'jj_undo',
-      description: 'Restore a previous jj operation by opId (jj op restore) or undo the latest operation (jj undo).',
-      parameters: obj({ opId: { type: 'string', minLength: 1 } }, []),
+      description:
+        'Undo jj changes. With no arguments (or target "last_mutation") restores the checkpoint recorded before the most recent mutating tool call, undoing just that edit; falls back to plain `jj undo` when no checkpoint exists. Pass opId to restore a specific operation (jj op restore).',
+      parameters: obj(
+        { opId: { type: 'string', minLength: 1 }, target: { type: 'string', enum: ['last_mutation'] } },
+        [],
+      ),
       tier: 'process',
-      command: (args, config) =>
-        args?.opId
-          ? [jjOk({ config }), '--no-pager', '--color=never', 'op', 'restore', args.opId]
-          : [jjOk({ config }), '--no-pager', '--color=never', 'undo'],
+      command: (args, config, session) => {
+        const ctx = { config, session };
+        return undoArgv(resolveUndo(args, ctx), ctx);
+      },
       mutates: true,
       async execute(args, ctx) {
         if (args.opId !== undefined && !/^[a-zA-Z0-9]+$/.test(args.opId)) {
           throw new ToolError(TOOL_CODES.INVALID_ARGS, `invalid jj operation id: ${args.opId}`);
         }
-        const argv = args.opId
-          ? [jjOk(ctx), '--no-pager', '--color=never', 'op', 'restore', args.opId]
-          : [jjOk(ctx), '--no-pager', '--color=never', 'undo'];
-        const out = await ctx.process.exec({ argv, cwd: '.', signal: ctx.signal });
+        const plan = resolveUndo(args, ctx, { strict: true });
+        if (plan.kind === 'none') {
+          throw new ToolError(TOOL_CODES.EXECUTION_FAILED, 'no recorded mutation checkpoint to undo (jj snapshots are disabled or nothing was mutated)');
+        }
+        const out = await ctx.process.exec({ argv: undoArgv(plan, ctx), cwd: '.', signal: ctx.signal });
+        const ok = out.exitCode === 0 && !out.timedOut && !out.aborted;
         return {
           exitCode: out.exitCode,
           stdout: out.stdout,
           stderr: out.stderr,
           timedOut: out.timedOut,
+          target: plan.kind,
+          ...(ok && plan.opId ? { restoredOpId: plan.opId } : {}),
+          ...(ok && plan.checkpoint
+            ? { undone: { toolCallId: plan.checkpoint.toolCallId, tool: plan.checkpoint.tool } }
+            : {}),
         };
       },
       renderUi(result) {
-        return { summary: `jj undo exit ${result.exitCode}` };
+        return { summary: `jj undo (${result.target ?? 'undo'}) exit ${result.exitCode}` };
       },
     },
   ];

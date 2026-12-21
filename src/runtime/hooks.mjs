@@ -7,6 +7,7 @@ import {
   requestFingerprint,
   toolsFingerprint,
 } from '../session/derive.mjs';
+import { pendingCheckpoints } from '../session/jj-checkpoints.mjs';
 import { SYSTEM_PROMPT, CACHE_BREAKPOINTS, PROMPT_TEMPLATE_VERSION } from './prompts.mjs';
 
 function sanitizeId(id) {
@@ -29,12 +30,14 @@ export function createHooks({
   let verifyAttempts = 0;
   // Snapshot baseline is scoped per turn; failed attempts are retried on the next mutating tool.
   let baselineOpId = null;
+  let turnStartSeq = session.lastSeq;
   const lastSeries = session.lastOfType('cache/series');
   let lastPrefixHash = lastSeries?.data?.prefixHash ?? null;
   let seriesId = lastSeries?.seq ?? null;
 
   function resetTurnSnapshotState() {
     baselineOpId = null;
+    turnStartSeq = session.lastSeq;
     mutatedSinceVerify = false;
     verifyAttempts = 0;
   }
@@ -54,11 +57,17 @@ export function createHooks({
     }
     const opId = out && out.exitCode === 0 ? String(out.stdout ?? '').trim().split(/\r?\n/)[0]?.trim() : '';
     if (opId && /^[a-zA-Z0-9]+$/.test(opId)) {
-      baselineOpId = opId;
-      session.append('jj/snapshot', { opId, toolCallId, tool });
+      // First successful capture of the turn is the whole-turn baseline; every capture is also a
+      // per-mutation checkpoint so a bad edit can be undone without losing the rest of the turn.
+      const baseline = !baselineOpId;
+      if (baseline) {
+        baselineOpId = opId;
+        session.append('jj/snapshot', { opId, toolCallId, tool });
+      }
+      session.append('jj/checkpoint', { opId, toolCallId, tool, baseline });
       return opId;
     }
-    // Leave baselineOpId unset so a later mutating tool can retry the snapshot.
+    // Leave state unset so a later mutating tool can retry the capture.
     session.append('jj/snapshot_skipped', {
       toolCallId,
       tool,
@@ -69,13 +78,13 @@ export function createHooks({
     return null;
   }
 
-  async function restoreJjSnapshot({ reason }) {
-    if (!baselineOpId) return false;
+  async function restoreJjSnapshot({ reason, opId = baselineOpId, scope = 'turn' }) {
+    if (!opId) return false;
     let out = null;
     let error = null;
     try {
       out = await proc.exec({
-        argv: [config.jjBin, '--no-pager', '--color=never', 'op', 'restore', baselineOpId],
+        argv: [config.jjBin, '--no-pager', '--color=never', 'op', 'restore', opId],
         cwd: '.',
         timeoutMs: 15000,
       });
@@ -84,8 +93,9 @@ export function createHooks({
     }
     const ok = Boolean(out && out.exitCode === 0 && !out.timedOut && !out.aborted);
     session.append('jj/rollback', {
-      opId: baselineOpId,
+      opId,
       reason,
+      scope,
       ok,
       exitCode: out?.exitCode ?? null,
       stdout: (out?.stdout ?? '').slice(0, 1000),
@@ -94,6 +104,52 @@ export function createHooks({
     });
     if (ok) mutatedSinceVerify = false;
     return ok;
+  }
+
+  async function runVerify({ signal, attempt, phase }) {
+    let out = null;
+    let error = null;
+    try {
+      out = await proc.exec({ argv: config.verifyArgv, cwd: '.', timeoutMs: 30000, signal });
+    } catch (err) {
+      error = { code: err?.code ?? 'VERIFY_ERROR', message: err?.message ?? String(err) };
+    }
+    const ok = Boolean(out && out.exitCode === 0 && !out.timedOut && !out.aborted);
+    session.append('verify/result', {
+      argv: config.verifyArgv,
+      attempt,
+      ...(phase ? { phase } : {}),
+      ok,
+      exitCode: out?.exitCode ?? null,
+      timedOut: out?.timedOut ?? false,
+      stdout: (out?.stdout ?? '').slice(0, 1000),
+      stderr: (out?.stderr ?? '').slice(0, 1000),
+      error,
+    });
+    return { ok, out, error };
+  }
+
+  // Verification exhausted its budget. Whole-turn scope restores the turn baseline. Mutation scope
+  // walks back one mutation at a time (newest first), re-verifying after each restore, and stops
+  // at the first state that verifies, so only the bad edits are lost. The oldest checkpoint is the
+  // turn baseline, which is trusted without re-verifying.
+  async function rollbackAfterVerifyFailure({ signal }) {
+    if (config.rollbackScope !== 'mutation') return restoreJjSnapshot({ reason: 'verify_failed_budget' });
+    const turnCheckpoints = pendingCheckpoints(session.events).filter((cp) => cp.seq > turnStartSeq);
+    if (turnCheckpoints.length === 0) return restoreJjSnapshot({ reason: 'verify_failed_budget' });
+    for (let i = turnCheckpoints.length - 1; i >= 0; i--) {
+      const cp = turnCheckpoints[i];
+      const restored = await restoreJjSnapshot({
+        reason: 'verify_failed_budget',
+        opId: cp.opId,
+        scope: 'mutation',
+      });
+      if (!restored) return false;
+      if (i === 0) return true;
+      const probe = await runVerify({ signal, attempt: i, phase: 'rollback_probe' });
+      if (probe.ok) return true;
+    }
+    return true;
   }
 
   function ensureSystemEvent() {
@@ -202,7 +258,8 @@ export function createHooks({
       if (
         decision.allowed &&
         mutating &&
-        !baselineOpId &&
+        // jj_undo is itself the recovery path, not a mutation to checkpoint and undo again.
+        (ctx.toolDef?.name ?? ctx.call?.name) !== 'jj_undo' &&
         (config.jjSnapshot || config.rollbackOnVerifyFail)
       ) {
         await captureJjSnapshot({
@@ -259,6 +316,14 @@ export function createHooks({
       content = content.replace(/<\/tool_result>/g, '<\\/tool_result>');
       const delimited = `<tool_result tool="${toolName}" call="${ctx.toolCallId}" ok="${Boolean(ctx.ok)}">\n${content}\n</tool_result>`;
 
+      if (ctx.ok && toolName === 'jj_undo' && ctx.result?.restoredOpId) {
+        session.append('jj/checkpoint_restored', {
+          opId: ctx.result.restoredOpId,
+          toolCallId: ctx.toolCallId,
+          target: ctx.result.target,
+        });
+      }
+
       const mutating = Boolean(
         ctx.ok && (ctx.toolDef?.mutates || ctx.toolDef?.tier === 'write' || ctx.toolDef?.tier === 'process'),
       );
@@ -299,35 +364,13 @@ export function createHooks({
       if (config.verifyArgv && mutatedSinceVerify) {
         if (verifyAttempts >= (config.maxContinuations ?? 2)) {
           if (config.rollbackOnVerifyFail && baselineOpId) {
-            const rolledBack = await restoreJjSnapshot({ reason: 'verify_failed_budget' });
+            const rolledBack = await rollbackAfterVerifyFailure({ signal: ctx.signal });
             return { stop: true, reason: rolledBack ? 'verify_failed_rolled_back' : 'verify_failed_budget' };
           }
           return { stop: true, reason: 'verify_failed_budget' };
         }
         verifyAttempts++;
-        let out = null;
-        let error = null;
-        try {
-          out = await proc.exec({
-            argv: config.verifyArgv,
-            cwd: '.',
-            timeoutMs: 30000,
-            signal: ctx.signal,
-          });
-        } catch (err) {
-          error = { code: err?.code ?? 'VERIFY_ERROR', message: err?.message ?? String(err) };
-        }
-        const ok = Boolean(out && out.exitCode === 0 && !out.timedOut && !out.aborted);
-        session.append('verify/result', {
-          argv: config.verifyArgv,
-          attempt: verifyAttempts,
-          ok,
-          exitCode: out?.exitCode ?? null,
-          timedOut: out?.timedOut ?? false,
-          stdout: (out?.stdout ?? '').slice(0, 1000),
-          stderr: (out?.stderr ?? '').slice(0, 1000),
-          error,
-        });
+        const { ok, out, error } = await runVerify({ signal: ctx.signal, attempt: verifyAttempts });
         if (ok) {
           mutatedSinceVerify = false;
           return { stop: true, reason: 'verified' };
