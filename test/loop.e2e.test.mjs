@@ -684,6 +684,98 @@ test('cli: --help lists --jj-bin and verify failure exits non-zero', async () =>
   assert.equal(final.stopReason, 'verify_failed_budget');
 });
 
+const failingWriter = (id) => ({
+  kind: 'stream',
+  toolCalls: [
+    {
+      id,
+      name: 'process_exec',
+      argsRaw: JSON.stringify({
+        argv: ['node', '-e', "require('fs').writeFileSync('side.txt','x');process.exit(3)"],
+      }),
+    },
+  ],
+});
+
+test('a failed command that changed files still triggers verification', async () => {
+  const ws = tempWs('jjh-failed-cmd-verify-');
+  try {
+    const rt = createRuntime({
+      workspaceRoot: ws,
+      provider: 'mock',
+      execAllowlist: ['node'],
+      script: [failingWriter('p1'), { kind: 'stream', text: 'done' }, { kind: 'stream', text: 'done' }, { kind: 'stream', text: 'done' }],
+      sessionPath: join(ws, 'session.jsonl'),
+      verifyArgv: [process.execPath, '-e', 'process.exit(1)'],
+      approvalPrompt: async () => 'allow_once',
+    });
+    const res = await rt.run({ text: 'run the build' });
+    assert.equal(existsSync(join(ws, 'side.txt')), true, 'the failed command did change the worktree');
+    assert.equal(res.stopReason, 'verify_failed_budget');
+    assert.equal(rt.session.find('verify/result').length, 2);
+    const mutation = rt.session.find('worktree/mutation');
+    assert.equal(mutation.length, 1);
+    assert.equal(mutation[0].data.commandFailed, true);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('a denied command does not count as a mutation, so verification stays idle', async () => {
+  const ws = tempWs('jjh-denied-cmd-verify-');
+  try {
+    const rt = createRuntime({
+      workspaceRoot: ws,
+      provider: 'mock',
+      execAllowlist: ['node'],
+      script: [failingWriter('p1'), { kind: 'stream', text: 'done' }],
+      sessionPath: join(ws, 'session.jsonl'),
+      verifyArgv: [process.execPath, '-e', 'process.exit(1)'],
+      approvalPrompt: async () => 'deny',
+    });
+    const res = await rt.run({ text: 'run the build' });
+    assert.equal(existsSync(join(ws, 'side.txt')), false);
+    assert.equal(res.stopReason, 'completed');
+    assert.equal(rt.session.find('verify/result').length, 0);
+    assert.equal(rt.session.find('worktree/mutation').length, 0);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('a failed command that changed files is rolled back when verification fails', { skip: !HAS_JJ }, async () => {
+  const repo = tempWs('jjh-failed-cmd-rollback-');
+  const sessionDir = tempWs('jjh-failed-cmd-rollback-sess-');
+  try {
+    const jj = (args) => spawnSync(JJ_BIN, ['--no-pager', '--color=never', ...args], { cwd: repo, encoding: 'utf8' });
+    assert.equal(jj(['git', 'init']).status, 0);
+    assert.equal(jj(['config', 'set', '--repo', 'user.name', 'Test']).status, 0);
+    assert.equal(jj(['config', 'set', '--repo', 'user.email', 't@e.com']).status, 0);
+    writeFileSync(join(repo, 'app.txt'), 'good\n');
+    assert.equal(jj(['commit', '-m', 'seed']).status, 0);
+
+    const rt = createRuntime({
+      workspaceRoot: repo,
+      jjBin: JJ_BIN,
+      execAllowlist: ['jj', 'node'],
+      provider: 'mock',
+      script: [failingWriter('p1'), { kind: 'stream', text: 'done' }, { kind: 'stream', text: 'done' }],
+      sessionPath: join(sessionDir, 'session.jsonl'),
+      verifyArgv: [process.execPath, '-e', 'process.exit(1)'],
+      maxContinuations: 1,
+      rollbackOnVerifyFail: true,
+      approvalPrompt: async () => 'allow_once',
+    });
+    const res = await rt.run({ text: 'run the build' });
+    assert.equal(res.stopReason, 'verify_failed_rolled_back');
+    assert.equal(existsSync(join(repo, 'side.txt')), false);
+    assert.equal(validateReplay(rt.session.entries()).ok, true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(sessionDir, { recursive: true, force: true });
+  }
+});
+
 test('cli: plain max_steps exits non-zero; finishReason length is not completed', async () => {
   const ws = tempWs('jjh-max-steps-');
   const lengthWs = tempWs('jjh-length-');
