@@ -116,6 +116,24 @@ Built for jj repositories specifically:
 
 `run` / `chat` / `replay`: `--workspace <dir>`, `--provider mock|replay|openai|anthropic`, `--fixture <file>`, `--script <json>`, `--session <file>`, `--resume <file>`, `--record <file>`, `--yes` / `--auto-write` / `--auto-exec`, `--sandbox local|docker`, `--docker-image <img>`, `--exec-allowlist a,b,c`, `--pin <file>` (repeatable), `--pinned`, `--context-window`, `--compaction-margin`, `--recent-turns`, `--tool-result-max-bytes`, `--max-steps`, `--verify-argv '<json array>'`, `--jj-snapshot`, `--rollback-on-verify-fail`, `--rollback-scope turn|mutation`, `--goal <text>`, `--json`. Anthropic requests send explicit `cache_control` breakpoints on the frozen system prefix and last tool (`CACHE_BREAKPOINTS`, 1h TTL) and round-trip thinking/tool_use blocks via `providerContent`. `chat` keeps one unsealed session across turns and seals on `/exit`, `/quit`, or EOF.
 
+`run` and `chat` require an explicit `--provider` (use `--provider mock` for an offline stub), unknown options are a usage error (exit 2), and `openai`/`anthropic` without an API key exit 2 before any session file is created or request is sent.
+
+#### Breaking changes and migration
+
+Misconfiguration that used to be ignored now exits 2 (usage) instead of running with defaults:
+
+| Before | Now | Migrate |
+|---|---|---|
+| `run`/`chat` without `--provider` ran the mock and printed `ok` | exit 2 | add `--provider mock` |
+| Unknown or mistyped options (any command) were dropped | exit 2 `unknown option` | fix or remove the flag |
+| `openai`/`anthropic` without a key sent `Bearer null`, exit 1 | exit 2 `API_KEY_REQUIRED`, no session file | set `JJH_API_KEY`/`OPENAI_API_KEY`/`ANTHROPIC_API_KEY` or `--api-key`; keyless OpenAI-compatible servers (Ollama, vLLM, llama.cpp via `--base-url`) need any dummy key |
+| A value option with no value (`--max-steps --yes`, trailing `--api-key`) became `1`/`true` | exit 2 `--name requires a value` | pass a value |
+| Empty `--verify-argv`, `--exec-allowlist` or `--script` was treated as unset (verification skipped, default allowlist) | exit 2 `requires a non-empty value` | guard empty shell variables before passing them |
+| `--verify-argv` such as `null`, `[]` or `0` was ignored | exit 2 | pass a JSON array of non-empty strings or a plain command |
+| Single-dash or typographic-dash arguments (`-api-key sk-...`) were sent to the model as prompt text | exit 2 `unexpected argument` | use `--name`; put `--` before prompt text that starts with a dash |
+
+Error text (stderr and `--json` `error` records) is now passed through the session redactor, so upstream bodies that echo credentials appear as `[REDACTED:...]`. Callers that branch on exit `1` for a missing key or provider should also handle exit `2`.
+
 ### Required checks for headless callers
 
 Use repeatable `--require-tool <name>` on `run` or `replay` when completion depends on a particular tool. For example, add `--require-tool jj_status --json` to the live status example. The last result for each named tool **in that invocation** must succeed. A missing, denied, errored, timed-out, or nonzero command result makes the run fail with exit 1; incidental tool errors behave as before. A failed attempt followed by a successful retry is accepted. This checks tool execution, not the correctness of the model's summary.

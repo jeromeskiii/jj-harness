@@ -1,6 +1,6 @@
 # Sandbox container for `jjh --sandbox docker` with Node 24, git, and Jujutsu (jj).
 # Build: docker build -t jj-harness-sandbox .
-# Use:   jjh run "..." --sandbox docker --docker-image jj-harness-sandbox
+# Use:   jjh run "..." --provider openai --sandbox docker --docker-image jj-harness-sandbox
 FROM node:24-alpine
 
 ARG TARGETARCH
