@@ -47,10 +47,12 @@ src/runtime/   composition root + hooks: beforeStep (assembly/injection/compacti
 src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes; `chat` is a thin readline REPL over the same runtime
 fixtures/      K3 golden fixture (versioned against prompt template; secrets scrubbed at capture)
 scripts/       record-fixtures.mjs, smoke.mjs, build-dist.mjs
-test/          57 node:test cases covering Week 1–4 acceptance + FIND-1 + static import/env gates
+test/          58 node:test cases covering Week 1–4 acceptance + FIND-1 + static import/env gates
 ```
 
 Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/runtime/config.mjs` reads `process.env`.
+
+Harness state stays out of the workspace: by default session logs live under `~/.jjh/sessions/` and the confined child `HOME` is `~/.jjh/home/<workspace-hash>/` (never the host `HOME`, never inside the workspace), so `jj`/`git` status only shows workspace content. On the first `jj` call in a new confined `HOME`, `jj` may print `Per-repo config not found. Generating an empty one` to stderr; this is expected and harmless (see Remaining risks). `~/.jjh/home/` gains one small directory per workspace (tests that spawn processes in temporary repos add a few empty ones per `npm test` run); it is ordinary cache state and safe to `rm -rf ~/.jjh/home` at any time. Oversized tool results spill to `<workspace>/.jjh/spill/` by design (the model reads them back through the confined FS seam) and should be gitignored. `run` validates its own session log before exiting, so `validationOk` is reported for live providers as well as replay.
 
 ## Release build
 
@@ -213,6 +215,7 @@ Merged that day: #21 (fixture refresh + README validation section, `168cc37`), #
 ## Remaining risks
 
 - **Low — jj workspace prerequisites.** Live jj demos need a colocated jj workspace (`.jj` present), not a plain git clone. Automatically initializing a repository would mutate the workspace, so it is not done implicitly. Follow-up: use the demo setup above; if `jj` is not on `PATH`, pass `--jj-bin` or set `JJH_JJ_BIN`.
+- **Low — benign `jj` stderr on first run.** The first `jj` call in a new confined `HOME` prints `Per-repo config not found. Generating an empty one` to stderr. This is expected: the harness deliberately never reads the host `~/.config/jj`, so `jj` generates an empty per-repo config. Observed as benign in live runs; not reproduced with `jj` 0.48.0 by creating a repo under one `HOME` and running `jj status` under another, so it may depend on the `jj` version or repo origin. Follow-up: do not treat it as a failure, and do not suppress stderr, which would also hide real `jj` errors.
 - **Low — unattended approvals.** Non-TTY runs deny writes and process/network calls without `--yes`, `--auto-write`, or `--auto-exec`. This fail-closed default is intentional. Follow-up: explicitly select only the approvals needed by each unattended run.
 - **Medium — test environment constraints.** Restricted sandboxes can cause `jj git init` to fail with `EPERM`; the suite cannot grant itself filesystem access. Follow-up: rerun with suitable permissions. Real Docker tests also run locally when Docker and their respective images are available; otherwise they are skipped. `JJH_DOCKER_TEST=1` forces the basic container test, while `JJH_DOCKER_JJ_IMAGE` selects and enables the jj container test.
 - **High — sensitive local data.** `.env.local`, API keys, live session logs and scrubbed outputs may contain secrets or prompt text. Ignore rules and capture-time fixture scrubbing cannot guarantee that data is safe to publish. Follow-up: keep these files out of Git and review any shared output manually.
