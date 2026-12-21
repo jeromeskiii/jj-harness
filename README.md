@@ -67,7 +67,7 @@ The seed lives in `.blarc` so release builds are reproducible.
 | ID | Implementation | Test |
 |---|---|---|
 | **D1** event-sourced log | `session/log.mjs` append-only JSONL, header `deriveVersion`, no authoritative `messages[]`; `session/derive.mjs` versioned derive; compaction events carry `postMessages` snapshot + pre/post hashes; replay validator checks every `llm/request` fingerprint, compaction snapshots and seal | `session.test.mjs`; perturbed log and perturbed derive both fail |
-| **D1** retention | `session/retention.mjs`: raw streams 7d, tool results 30d, skeleton/snapshots 1y, pinned exempt from body windows capped at 90d | `session.test.mjs` |
+| **D1** retention | `session/retention.mjs`: raw streams 7d, tool results 30d, skeleton/snapshots 1y, pinned exempt from body windows capped at 90d. Windows are a validated policy (`resolveRetentionPolicy`), overridable via `JJH_RETENTION_POLICY` (JSON) or `scrub --retention <file>`; invalid or out-of-order windows fail closed | `session.test.mjs`, `retention.test.mjs` |
 | **D2** seams | LLM (`llm/`), FS (`runtime/fs-local.mjs`), Process/Sandbox (`runtime/process-local.mjs`, `runtime/sandbox-docker.mjs`), Tools (`tools/`), Config/Secrets (`runtime/config.mjs`); `AbortSignal` threaded; audit events for every seam side effect | `seams.test.mjs` |
 | **D3** loop + 4 hooks | `loop/loop.mjs` (~299 lines) calls only `beforeStep`, `beforeTool`, `afterTool`, `beforeStop` in `runtime/hooks.mjs` | import-boundaries + e2e |
 | **D4** headless CLI | `cli/main.mjs`: `--json` bounded NDJSON event stream, strict exit codes (0 ok, 1 run/validation, 2 usage, 130 aborted), commands `run/chat/replay/validate/scrub/tools/smoke` | e2e |
@@ -220,11 +220,11 @@ Merged that day: #21 (fixture refresh + README validation section, `168cc37`), #
 - **Medium — test environment constraints.** Restricted sandboxes can cause `jj git init` to fail with `EPERM`; the suite cannot grant itself filesystem access. Follow-up: rerun with suitable permissions. Real Docker tests also run locally when Docker and their respective images are available; otherwise they are skipped. `JJH_DOCKER_TEST=1` forces the basic container test, while `JJH_DOCKER_JJ_IMAGE` selects and enables the jj container test.
 - **High — sensitive local data.** `.env.local`, API keys, live session logs and scrubbed outputs may contain secrets or prompt text. Ignore rules and capture-time fixture scrubbing cannot guarantee that data is safe to publish. Follow-up: keep these files out of Git and review any shared output manually.
 - **Low — fixture freshness.** Replay fixtures pin the builtin tool schema fingerprint (`toolsHash`) and fail closed with `FIXTURE_DERIVATION_MISMATCH` after schema changes. This protects replay integrity. Follow-up: re-record affected fixtures when tool schemas change.
-- **Medium — deferred surfaces and retention.** TUI/Web/SDK surfaces (D4/D5) and hosted retention policy wiring are not implemented; they are outside the current headless scope. Follow-up: implement and verify retention policy wiring before any hosted deployment.
+- **Medium — deferred surfaces and retention enforcement.** TUI/Web/SDK surfaces (D4/D5) are not implemented; they are outside the current headless scope. Retention windows are now configurable and validated (`JJH_RETENTION_POLICY`, `scrub --retention`), but nothing in the headless runtime applies them automatically; `scrub` is the only enforcement point. Follow-up: a hosted service must set its policy and run scrub on its own schedule before any hosted deployment.
 
 ## Notes / open items (from the guide)
 
 - Headless CLI is the only surface today (`run` plus a thin `chat` REPL); TUI/Web/SDK later against the same event stream (D4/D5).
 - Docker path is implemented behind the Process seam and verified against both a shim and a real `node:24-alpine` container (`JJH_DOCKER_TEST=1`).
-- Retention numbers are the hosted defaults from D1; wire to policy before any hosted deployment.
+- Retention defaults are the hosted D1 values (7d / 30d / 1y, pin cap 90d). Override with `JJH_RETENTION_POLICY='{"toolResultDays":14}'` or `scrub --retention policy.json`. Keys: `rawStreamDays`, `toolResultDays`, `skeletonDays`, `pinDays` (pin ≤ 90). An invalid env policy fails every command that loads `Config` (run, chat, replay, smoke, scrub without `--retention`), by design. `tools` and `validate` do not load it.
 - Week 4 smoke is mandatory before release: `npm run smoke` (requires `JJH_API_KEY` or `OPENAI_API_KEY`, optional `JJH_BASE_URL` / `JJH_MODEL`).
