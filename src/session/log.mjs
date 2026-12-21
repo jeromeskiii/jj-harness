@@ -43,7 +43,14 @@ export class SessionLog {
     const header = JSON.parse(lines[0]);
     if (header.type !== 'header') throw new Error('session log missing header');
     const events = lines.slice(1).map((line) => JSON.parse(line));
-    return new SessionLog({ path, header, events, redact, now: now ?? (() => new Date().toISOString()) });
+    const log = new SessionLog({ path, header, events, redact, now: now ?? (() => new Date().toISOString()) });
+    // A sealed log is final: appending after the seal makes the validator reject the whole file.
+    log._sealed = events[events.length - 1]?.type === 'session/seal';
+    return log;
+  }
+
+  get sealed() {
+    return this._sealed;
   }
 
   get events() {

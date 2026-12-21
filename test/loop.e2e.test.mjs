@@ -638,6 +638,42 @@ test('D4: jjh chat runs multiple mock turns on one session and seals on /exit', 
   assert.match(capSealed.stderrText(), /sealed session/);
 });
 
+test('resuming a sealed session is refused and leaves the log byte-identical', async () => {
+  const ws = tempWs('jjh-resume-sealed-');
+  try {
+    const session = join(ws, 'session.jsonl');
+    const script = join(ws, 'script.json');
+    writeFileSync(script, JSON.stringify([{ kind: 'stream', text: 'first' }, { kind: 'stream', text: 'second' }]));
+    const first = captureIo();
+    assert.equal(
+      await main(['run', 'one', '--provider', 'mock', '--script', script, '--workspace', ws, '--session', session, '--json'], first.io),
+      0,
+    );
+    const before = readFileSync(session, 'utf8');
+    assert.equal(JSON.parse(before.trim().split('\n').at(-1)).type, 'session/seal');
+
+    const again = captureIo();
+    const exit = await main(
+      ['run', 'two', '--provider', 'mock', '--script', script, '--workspace', ws, '--resume', session, '--json'],
+      again.io,
+    );
+    assert.equal(exit, 2);
+    assert.match(again.stdoutText(), /sealed session/);
+    assert.equal(readFileSync(session, 'utf8'), before, 'refused resume must not touch the log');
+    const validate = captureIo();
+    assert.equal(await main(['validate', session], validate.io), 0);
+
+    // Library level: the runtime and the log itself also refuse.
+    assert.throws(
+      () => createRuntime({ workspaceRoot: ws, provider: 'mock', resumePath: session }),
+      (err) => err.code === 'SESSION_SEALED',
+    );
+    assert.equal(readFileSync(session, 'utf8'), before);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
 test('cli: misconfiguration fails fast with exit 2 before any session or request exists', async () => {
   const ws = tempWs('jjh-misconfig-');
   const sessionDir = join(ws, 'sessions');

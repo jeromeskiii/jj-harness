@@ -269,6 +269,7 @@ function buildRuntimeOptions(opts, extra = {}) {
 }
 
 async function runCommand(opts, io, extra = {}) {
+  if (opts.resume) assertResumable(opts.resume);
   // Forward CLI io so approval prompts can detect TTY without throwing (FIND-1).
   const { options, prompt } = buildRuntimeOptions(opts, { ...extra, io });
   if (!prompt && options.provider !== 'replay') throw new CliError('missing prompt (usage: jjh run "prompt")');
@@ -381,6 +382,16 @@ function readSession(path) {
   return lines.map((l) => JSON.parse(l));
 }
 
+// Resuming appends to the log, so a sealed (finished) session must be refused before anything is written.
+function assertResumable(path) {
+  const entries = readSession(path);
+  if (entries.at(-1)?.type === 'session/seal') {
+    throw new CliError(
+      'cannot resume a sealed session; start a new one, or create the original with --no-seal',
+    );
+  }
+}
+
 function validateCommand(opts, io) {
   const entries = readSession(opts._[1] ?? opts.session);
   const report = validateReplay(entries);
@@ -437,12 +448,7 @@ function isChatExit(line) {
 }
 
 async function chatCommand(opts, io) {
-  if (opts.resume) {
-    const entries = readSession(opts.resume);
-    if (entries.at(-1)?.type === 'session/seal') {
-      throw new CliError('cannot resume a sealed session');
-    }
-  }
+  if (opts.resume) assertResumable(opts.resume);
   const rl = createInterface({ input: io.stdin, output: io.stderr });
   let runtime;
   try {
