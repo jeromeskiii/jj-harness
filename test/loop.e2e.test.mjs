@@ -689,7 +689,13 @@ test('cli: plain max_steps exits non-zero; finishReason length is not completed'
   const lengthWs = tempWs('jjh-length-');
   try {
     const script = join(ws, 'script.json');
-    writeFileSync(script, JSON.stringify([{ kind: 'stream', text: 'hit cap' }]));
+    writeFileSync(
+      script,
+      JSON.stringify([
+        { kind: 'stream', toolCalls: [{ id: 'g1', name: 'fs_glob', argsRaw: '{"pattern":"*"}' }] },
+        { kind: 'stream', text: 'hit cap' },
+      ]),
+    );
     const cap = captureIo();
     const exit = await main(
       [
@@ -740,6 +746,83 @@ test('cli: plain max_steps exits non-zero; finishReason length is not completed'
   } finally {
     rmSync(ws, { recursive: true, force: true });
     rmSync(lengthWs, { recursive: true, force: true });
+  }
+});
+
+const globCall = (id) => ({
+  kind: 'stream',
+  toolCalls: [{ id, name: 'fs_glob', argsRaw: '{"pattern":"*"}' }],
+});
+
+test('max-steps bounds a model that keeps calling tools, and a final answer on the cap step completes', async () => {
+  const ws = tempWs('jjh-max-steps-bound-');
+  try {
+    const runWith = (script, maxSteps, name) => {
+      const rt = createRuntime({
+        workspaceRoot: ws,
+        provider: 'mock',
+        script,
+        maxSteps,
+        sessionPath: join(ws, `${name}.jsonl`),
+      });
+      return { rt, run: () => rt.run({ text: 'go' }) };
+    };
+
+    const runaway = runWith([globCall('a1'), globCall('a2'), globCall('a3'), globCall('a4'), { kind: 'stream', text: 'late' }], 2, 'runaway');
+    const capped = await runaway.run();
+    assert.equal(capped.stopReason, 'max_steps');
+    assert.equal(capped.ok, false);
+    assert.equal(capped.steps, 2);
+    assert.equal(runaway.rt.inner.script.length, 3, 'no LLM request is made after the cap');
+    assert.equal(validateReplay(runaway.rt.session.entries()).ok, true);
+
+    const exact = runWith([globCall('b1'), { kind: 'stream', text: 'answer on the cap step' }], 2, 'exact');
+    const done = await exact.run();
+    assert.equal(done.stopReason, 'completed');
+    assert.equal(done.ok, true);
+    assert.equal(done.steps, 2);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('max-steps with rollbackOnVerifyFail restores the turn baseline', { skip: !HAS_JJ }, async () => {
+  const repo = tempWs('jjh-max-steps-rollback-');
+  const sessionDir = tempWs('jjh-max-steps-rollback-sess-');
+  try {
+    const jj = (args) => spawnSync(JJ_BIN, ['--no-pager', '--color=never', ...args], { cwd: repo, encoding: 'utf8' });
+    assert.equal(jj(['git', 'init']).status, 0);
+    assert.equal(jj(['config', 'set', '--repo', 'user.name', 'Test']).status, 0);
+    assert.equal(jj(['config', 'set', '--repo', 'user.email', 't@e.com']).status, 0);
+    writeFileSync(join(repo, 'app.txt'), 'good\n');
+    assert.equal(jj(['commit', '-m', 'seed']).status, 0);
+
+    const rt = createRuntime({
+      workspaceRoot: repo,
+      jjBin: JJ_BIN,
+      execAllowlist: ['jj'],
+      provider: 'mock',
+      maxSteps: 2,
+      script: [
+        {
+          kind: 'stream',
+          toolCalls: [{ id: 'w1', name: 'fs_write', argsRaw: JSON.stringify({ path: 'app.txt', content: 'broken\n' }) }],
+        },
+        globCall('g1'),
+        globCall('g2'),
+        { kind: 'stream', text: 'never' },
+      ],
+      sessionPath: join(sessionDir, 'session.jsonl'),
+      rollbackOnVerifyFail: true,
+      approvalPrompt: async () => 'allow_once',
+    });
+    const res = await rt.run({ text: 'edit then loop' });
+    assert.equal(res.stopReason, 'max_steps_rolled_back');
+    assert.equal(res.ok, false);
+    assert.equal(readFileSync(join(repo, 'app.txt'), 'utf8'), 'good\n');
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(sessionDir, { recursive: true, force: true });
   }
 });
 
