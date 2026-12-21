@@ -324,14 +324,19 @@ export function createHooks({
         });
       }
 
-      const mutating = Boolean(
-        ctx.ok && (ctx.toolDef?.mutates || ctx.toolDef?.tier === 'write' || ctx.toolDef?.tier === 'process'),
+      // A command that ran but failed (non-zero exit, timeout, abort) may still have changed the
+      // worktree, so it counts as a mutation; otherwise verification and rollback would be skipped.
+      // Denied or never-executed calls carry no command status and still do not count.
+      const mutatingTool = Boolean(
+        ctx.toolDef?.mutates || ctx.toolDef?.tier === 'write' || ctx.toolDef?.tier === 'process',
       );
+      const mutating = mutatingTool && (Boolean(ctx.ok) || (!ctx.denied && metaStatus !== null));
       if (mutating) {
         mutatedSinceVerify = true;
         session.append('worktree/mutation', {
           toolCallId: ctx.toolCallId,
           tool: toolName,
+          ...(ctx.ok ? {} : { commandFailed: true }),
           path: ctx.toolDef?.scope ? ctx.toolDef.scope(ctx.args) : null,
           argv: ctx.toolDef?.tier === 'process' && Array.isArray(ctx.args?.argv) ? ctx.args.argv : null,
         });
