@@ -357,12 +357,9 @@ test('P2 x K2: crash-repaired dangling call is compacted as a closed pair, log s
   assert.equal(report.ok, true, JSON.stringify(report.errors));
 });
 
-// Known gap: compaction keeps an open call in place, so a result synthesized afterwards lands after
-// the retained recent turn. Unreachable via createRuntime (repair runs before any compaction) unless
-// skipRepair is set; remove `todo` once compaction/derive guarantees adjacency.
-test('P2 x K2: compaction retaining an open pair, then crash repair, keeps the result adjacent to its call', {
-  todo: 'result is synthesized after the retained recent turn (non-adjacent); only reachable with skipRepair',
-}, async () => {
+// Compaction keeps an open call in place; deriveMessages places a result synthesized afterwards
+// directly after that call. Only reachable via createRuntime when skipRepair is set.
+test('P2 x K2: compaction retaining an open pair, then crash repair, keeps the result adjacent to its call', async () => {
   const log = newLog();
   log.append('system', { text: 'sys', templateVersion: log.header.promptTemplateVersion });
   log.append('user/input', { text: 'turn one' });
@@ -379,6 +376,10 @@ test('P2 x K2: compaction retaining an open pair, then crash repair, keeps the r
   repairToolPairing(log);
   const derived = deriveMessages(log.entries());
   assert.deepEqual(pairingViolations(derived), []);
+  const callAt = derived.findIndex((m) => m.toolCalls);
+  assert.equal(derived[callAt + 1].role, 'tool', 'result directly follows c1');
+  assert.equal(derived[callAt + 1].toolCallId, 'c1');
+  assert.equal(derived[callAt + 2].content, 'turn two', 'retained recent turn follows the result');
   assert.equal(validateReplay(log.entries()).ok, true);
 });
 
