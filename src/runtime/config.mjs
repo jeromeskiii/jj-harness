@@ -121,6 +121,12 @@ export class Config {
       : env.JJH_EXEC_ALLOWLIST
         ? env.JJH_EXEC_ALLOWLIST.split(',').map((s) => s.trim()).filter(Boolean)
         : [...new Set([...DEFAULT_ALLOWLIST, basename(jjBin)])];
+    // A user-supplied verification command is trusted config, not a model-generated tool call.
+    // Add its argv[0] so the (model-facing) allowlist does not silently veto the verifier — which
+    // would fail every verify and, with rollback enabled, could roll back otherwise-good edits.
+    if (Array.isArray(options.verifyArgv) && typeof options.verifyArgv[0] === 'string' && options.verifyArgv[0]) {
+      allowlist.push(options.verifyArgv[0]);
+    }
     const secretValues = [apiKey];
     for (const [key, value] of Object.entries(env)) {
       if (typeof value === 'string' && value.length >= 6 && /(KEY|TOKEN|SECRET|PASSWORD|PASS)$/i.test(key)) {
