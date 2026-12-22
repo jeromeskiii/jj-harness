@@ -8,6 +8,7 @@ import {
   linkSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -285,6 +286,7 @@ test('Week 4: Docker sandbox sits behind the Process seam; tools unchanged', asy
   ];
   const localWs = tempWorkspace();
   const dockerWs = tempWorkspace();
+  const confinedHome = tempWorkspace('jjh-docker-home-');
   const localRt = createRuntime({
     workspaceRoot: localWs,
     provider: 'mock',
@@ -305,7 +307,7 @@ test('Week 4: Docker sandbox sits behind the Process seam; tools unchanged', asy
     sandbox: 'docker',
     dockerImage: 'node:24-alpine',
     dockerBin: fakeDocker,
-    childEnv: { FAKE_DOCKER_LOG: logFile, PATH: '/usr/bin:/bin' },
+    childEnv: { FAKE_DOCKER_LOG: logFile, PATH: '/usr/bin:/bin', HOME: confinedHome },
     approvalPrompt: async () => 'allow_once',
   });
   const dockerRes = await dockerRt.run({ text: 'run' });
@@ -327,6 +329,10 @@ test('Week 4: Docker sandbox sits behind the Process seam; tools unchanged', asy
   assert.ok(args.includes('--read-only'));
   assert.ok(args.includes('--tmpfs'));
   assert.ok(args.includes('node:24-alpine'));
+  // The confined host HOME (outside the workspace) is mounted as the container HOME, never the workspace.
+  assert.ok(args.includes(`${realpathSync(confinedHome)}:/home/jjh:rw`), args.join(' '));
+  assert.ok(args.includes('HOME=/home/jjh'));
+  assert.ok(!args.includes('HOME=/workspace'));
   // Same tool schema list and audit event shape; zero tool changes between local and sandboxed.
   assert.deepEqual(localRt.tools.definitions(), dockerRt.tools.definitions());
   const dExec = dockerRt.session.find('process/exec')[0];
@@ -336,6 +342,21 @@ test('Week 4: Docker sandbox sits behind the Process seam; tools unchanged', asy
   assert.equal(lExec.data.sandbox, 'local');
   assert.equal(validateReplay(dockerRt.session.entries()).ok, true);
   assert.equal(validateReplay(localRt.session.entries()).ok, true);
+});
+
+test('Week 4: Docker sandbox falls back to HOME=/workspace when no confined HOME outside the workspace is given', async () => {
+  const root = tempWorkspace('jjh-docker-fallback-');
+  const fakeDocker = join(root, 'fake-docker.sh');
+  const logFile = join(root, 'docker-args.txt');
+  writeFileSync(fakeDocker, `#!/bin/sh\nprintf '%s\\n' "$@" > "${logFile}"\n`);
+  chmodSync(fakeDocker, 0o755);
+  for (const env of [{ PATH: '/usr/bin:/bin' }, { PATH: '/usr/bin:/bin', HOME: root }, { PATH: '/usr/bin:/bin', HOME: 'relative/home' }]) {
+    const docker = new DockerProcess({ root, allowlist: ['node'], env, dockerBin: fakeDocker });
+    await docker.exec({ argv: ['node', '-e', '1'] });
+    const args = readFileSync(logFile, 'utf8').split('\n');
+    assert.ok(args.includes('HOME=/workspace'), JSON.stringify(env));
+    assert.ok(!args.some((a) => a.endsWith(':/home/jjh:rw')));
+  }
 });
 
 test('Week 4: Docker sandbox rejects cwd that escapes via symlink', async () => {
@@ -428,6 +449,7 @@ test(
   async () => {
     const ws = tempWorkspace('jjh-docker-jj-');
     const sessDir = tempWorkspace('jjh-docker-jj-sess-');
+    const home = tempWorkspace('jjh-docker-jj-home-');
     try {
       const userArgs =
         typeof process.getuid === 'function' && typeof process.getgid === 'function'
@@ -442,9 +464,11 @@ test(
           '--network',
           'none',
           '-e',
-          'HOME=/workspace',
+          'HOME=/home/jjh',
           '-v',
           `${ws}:/workspace:rw`,
+          '-v',
+          `${home}:/home/jjh:rw`,
           '-w',
           '/workspace',
           DOCKER_JJ_IMAGE,
@@ -468,6 +492,7 @@ test(
         sandbox: 'docker',
         dockerImage: DOCKER_JJ_IMAGE,
         jjBin: 'jj',
+        childEnv: { HOME: home },
       });
       const res = await rt.run({ text: 'inspect jj in docker' });
       assert.equal(res.ok, true);
@@ -477,10 +502,16 @@ test(
       const execs = rt.session.find('process/exec');
       assert.equal(execs.length, 3, 'jj_status = status + conflicts() revset (clean tree); jj_log = 1');
       assert.ok(execs.every((e) => e.data.sandbox === 'docker' && e.data.exitCode === 0));
+      // jj's per-repo config lives in the confined HOME, not in the worktree (where jj would track it).
+      assert.equal(existsSync(join(ws, '.config')), false, 'no jj config written into the workspace');
+      assert.doesNotMatch(results[0].content, /\.config\/jj/);
+      assert.ok(existsSync(join(home, '.config', 'jj', 'repos')), 'per-repo config persisted in the confined HOME');
+      assert.ok(results.every((r) => !/Per-repo config not found/.test(r.content)), 'init and run share one confined HOME');
       assert.equal(validateReplay(rt.session.entries()).ok, true);
     } finally {
       rmSync(ws, { recursive: true, force: true });
       rmSync(sessDir, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
     }
   },
 );

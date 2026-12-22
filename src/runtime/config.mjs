@@ -6,7 +6,14 @@ import { basename, join, resolve } from 'node:path';
 import { RetentionPolicyError, resolveRetentionPolicy } from '../session/retention.mjs';
 
 export const SECRET_PATTERNS = [
+  // PEM private keys: whole block first, then an unterminated header (e.g. cut off by output truncation).
+  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g, '[REDACTED:private-key]'],
+  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*$/g, '[REDACTED:private-key]'],
+  // Covers sk-ant-api03-... (Anthropic) via the hyphen/underscore character class.
   [/sk-(?:proj-)?[A-Za-z0-9_-]{8,}/g, '[REDACTED:sk-key]'],
+  // Stripe-style sk_/pk_/rk_ keys and hyphenated pk-/rk- keys (e.g. Langfuse pk-lf-...).
+  [/\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{8,}/g, '[REDACTED:api-key]'],
+  [/\b(?:pk|rk)-[A-Za-z0-9_-]{16,}/g, '[REDACTED:api-key]'],
   [/gh[pousr]_[A-Za-z0-9]{10,}/g, '[REDACTED:github-token]'],
   [/AKIA[0-9A-Z]{16}/g, '[REDACTED:aws-key]'],
   [/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [REDACTED]'],
