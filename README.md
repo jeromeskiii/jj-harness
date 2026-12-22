@@ -29,13 +29,16 @@ node src/cli/main.mjs doctor --provider openai --online
 JJH_API_KEY=... node src/cli/main.mjs run "Summarize README.md" --provider openai --workspace . --yes
 # Live provider (Anthropic Messages; JJH_API_KEY or ANTHROPIC_API_KEY)
 JJH_API_KEY=... node src/cli/main.mjs run "Summarize README.md" --provider anthropic --workspace . --yes
-# Live jj status needs a colocated jj workspace (.jj present)
-JJH_API_KEY=... node src/cli/main.mjs run "Check jj status and summarize what changed" --provider openai --workspace /path/to/jj-workspace --json
+# Live jj run needs a colocated jj workspace (.jj present). Read-only tools (jj_status,
+# jj_diff, jj_log, jj_show, jj_conflict_hunks) auto-approve; process-tier tools (jj_describe,
+# jj_checkpoint, jj_undo, process_exec) are denied in an unattended run unless --yes or
+# --auto-exec approves the allowlisted call.
+JJH_API_KEY=... node src/cli/main.mjs run "Check jj status and summarize what changed" --provider openai --workspace /path/to/jj-workspace --yes --json
 npm run smoke                             # mandatory pre-release live smoke (fails closed without a key)
 
-# Record a fixture, replay it
-node src/cli/main.mjs run "record me" --provider mock --script script.json --record fixtures/x.jsonl
-node src/cli/main.mjs replay --fixture fixtures/x.jsonl --workspace /tmp/ws --yes
+# Record a fixture, replay it (record to a scratch path: fixtures/ is tracked)
+node src/cli/main.mjs run "record me" --provider mock --script script.json --record /tmp/x-record.jsonl
+node src/cli/main.mjs replay --fixture /tmp/x-record.jsonl --workspace /tmp/ws --yes
 
 # Interactive multi-turn REPL ( /exit to quit; --resume to continue an unsealed session)
 JJH_API_KEY=... node src/cli/main.mjs chat --provider openai --workspace . --yes
@@ -273,6 +276,22 @@ Follow-up after the 2026-12-20 table. Earlier measurements are unchanged. Run on
 The live row requires `JJH_API_KEY`; its session log stays under `~/.jjh/sessions/` and is not
 committed. The recovery experiment is offline (`--provider mock`) and reproducible from the
 documented commands.
+
+### Live-run approval and immutability re-check (2026-12-22)
+
+Follow-up on the same day, on `main` at `821010a` (harness code unchanged; this branch edits docs
+only). It closes two gaps left by the live row above: that command exercised only a read-only tool
+path, and the workspace was not hashed before the turn.
+
+| Criterion | Command | Result |
+|---|---|---|
+| Byte-level workspace immutability | `run "Check jj status and summarize what changed" --provider openai --workspace <jj-repo> --json` (no `--yes`) | **Pass** — sha256+mtime manifest of all 96 files under the workspace identical before and after (manifest sha256 `ffd7252a…`); `jj op log` head unchanged (`98855ab20322`); only `jj_status` called (`read_only_auto_approve`); session `6f9b0617-e261-444d-ab0b-53b898b04b1d` validated `OK (5 checks)` |
+| Process-tier denial without approval | mock script calling `jj_describe`, no `--yes`, disposable jj workspace | **Denied as designed** — `permission/approval` deny, `permission/decision` `prompt_denied` (`PERMISSION_DENIED`), `tool/result` `isError: true`; `jj log -r @` description stays unset |
+| Process-tier approval with `--yes` | same mock script with `--yes` | **Allowed** — `permission/approval` allow, `permission/decision` `prompt_allow_call`, `tool/result` `isError: false`; `jj log -r @` shows the new description |
+| Live process-tier approval | `run "Use the jj_describe tool to set the working-copy description to 'live approval probe', …" --provider openai --workspace <disposable jj-repo> --yes --json` | **Pass** — exit 0, 2 steps; `jj_describe` allowed (`prompt_allow_call`), `jj_status` readonly; new op `c0f9159d97af describe commit …`; working-copy files unchanged; session `915c6bb3-bb13-4a6a-982f-b86efb504cc5` validated `OK (5 checks)` |
+
+The two live rows require `JJH_API_KEY`. Disposable workspaces were `/tmp` jj repos; the existing
+demo jj workspace was used only for the read-only row.
 
 ## Remaining risks
 
