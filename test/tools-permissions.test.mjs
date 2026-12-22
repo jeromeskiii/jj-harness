@@ -445,6 +445,27 @@ test('D2 Tools: process_exec non-zero exit is marked isError / ok=false', async 
   assert.equal(validateReplay(rt.session.entries()).ok, true);
 });
 
+test('D2 Tools: a command killed by a signal or with no exit code is marked isError / ok=false', async () => {
+  const reg = createToolRegistry(createBuiltinTools());
+  const signalExec = await reg.execute('process_exec', { argv: ['node', '-e', '1'] }, {
+    process: {
+      exec: async () => ({ exitCode: null, signal: 'SIGKILL', stdout: '', stderr: '', timedOut: false, aborted: false }),
+    },
+  });
+  assert.equal(signalExec.ok, false);
+  assert.equal(signalExec.isError, true);
+  assert.equal(signalExec.result.error.code, 'PROCESS_SIGNALED');
+
+  // jj_* tools surface only exitCode/timedOut; an interrupted jj command (null exit) must still fail.
+  const abortedJj = await reg.execute('jj_undo', {}, {
+    config: { jjBin: 'jj' },
+    session: { events: [] },
+    process: { exec: async () => ({ exitCode: null, stdout: '', stderr: '', timedOut: false }) },
+  });
+  assert.equal(abortedJj.ok, false);
+  assert.equal(abortedJj.isError, true);
+});
+
 // jj_show / jj_log argv: revset uses -r= (never a bare flag-shaped token); --ignore-working-copy is a global
 // flag placed before the subcommand and only when asked for. jj_status/jj_diff never offer it (they need the snapshot).
 test('jj_show and jj_log: argv shape, opt-in --ignore-working-copy, readonly tier', async () => {
