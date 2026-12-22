@@ -87,6 +87,14 @@ export async function checkApiKey(config, { online = false, fetchImpl = globalTh
   }
 }
 
+export function checkModel(config) {
+  if (config.provider !== 'openai' && config.provider !== 'anthropic') {
+    return skip('model', `provider ${config.provider} needs no model`);
+  }
+  if (!config.model) return fail('model', `${config.provider} has no default model (set --model or JJH_MODEL)`);
+  return ok('model', config.model);
+}
+
 /** Run every check. `ok` is false when any check failed; warnings and skips do not fail the run. */
 export async function runDoctor(config, { online = false, run = defaultRun, fetchImpl, nodeVersion } = {}) {
   const checks = [
@@ -95,6 +103,7 @@ export async function runDoctor(config, { online = false, run = defaultRun, fetc
     checkWorkspace(config),
     checkDocker(config, run),
     checkSessionDir(config),
+    checkModel(config),
     await checkApiKey(config, { online, fetchImpl }),
   ];
   return { ok: checks.every((c) => c.status !== 'fail'), checks };

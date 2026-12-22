@@ -6,7 +6,7 @@ import { join } from 'node:path';
 
 import { makeTempDir } from './tmp-helper.mjs';
 import { Config } from '../src/runtime/config.mjs';
-import { checkApiKey, checkDocker, checkJj, checkNode, checkSessionDir, runDoctor } from '../src/runtime/doctor.mjs';
+import { checkApiKey, checkDocker, checkJj, checkModel, checkNode, checkSessionDir, runDoctor } from '../src/runtime/doctor.mjs';
 import { SessionLog } from '../src/session/log.mjs';
 import { inspectSession, listSessions, pruneSessions, validateSessions } from '../src/session/inventory.mjs';
 import { resolveRetentionPolicy } from '../src/session/retention.mjs';
@@ -109,6 +109,15 @@ test('doctor: api key checks never leak the key and only go online on request', 
   await checkApiKey(anthropic, { online: true, fetchImpl: fetchStatus(200) });
   assert.equal(seen.at(-1).url, 'https://api.anthropic.com/v1/models');
   assert.equal(seen.at(-1).init.headers['x-api-key'], secret);
+});
+
+test('doctor: model check fails only for anthropic without a model', () => {
+  assert.equal(checkModel(cfg({ provider: 'mock' })).status, 'skip');
+  assert.equal(checkModel(cfg({ provider: 'openai' })).detail, 'gpt-4o-mini');
+  assert.equal(checkModel(cfg({ provider: 'anthropic', model: 'm-x' })).status, 'ok');
+  const missing = checkModel(cfg({ provider: 'anthropic' }));
+  assert.equal(missing.status, 'fail');
+  assert.match(missing.detail, /JJH_MODEL/);
 });
 
 test('doctor: overall ok is false only when a check fails', async () => {
