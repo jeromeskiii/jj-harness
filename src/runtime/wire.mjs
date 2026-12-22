@@ -39,6 +39,12 @@ export function createRuntime(options = {}) {
     });
   }
 
+  if (config.provider === 'anthropic' && !config.model) {
+    throw Object.assign(new Error('anthropic provider requires a model (--model or JJH_MODEL); there is no default'), {
+      code: 'MODEL_REQUIRED',
+    });
+  }
+
   // The workspace root is the confinement base for every seam; create it if it does not exist
   // (previously happened implicitly via the confined HOME that lived inside the workspace).
   mkdirSync(config.workspaceRoot, { recursive: true });
