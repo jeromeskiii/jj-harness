@@ -147,6 +147,35 @@ function validatorOk(rt) {
   return validateReplay(rt.session.entries()).ok;
 }
 
+test('E1: summarize/repair forward the AbortSignal and refuse an already-aborted call', async () => {
+  const { OpenAiCompatibleAdapter } = await import('../src/llm/adapters/openai.mjs');
+  let seen;
+  const adapter = new OpenAiCompatibleAdapter({
+    apiKey: 'x',
+    model: 'm',
+    fetchImpl: async (url, opts) => {
+      seen = opts;
+      throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    },
+  });
+  const aborted = new AbortController();
+  aborted.abort();
+  await assert.rejects(
+    () => adapter.summarize({ messages: [{ role: 'user', content: 'hi' }], signal: aborted.signal }),
+    (e) => e.code === LLM_CODES.ABORTED,
+  );
+  assert.equal(seen.signal, aborted.signal, 'summarize must forward the signal to fetch');
+
+  // The retry wrapper short-circuits an already-aborted call instead of reaching the inner adapter.
+  const mock = new MockLlmAdapter({ script: [{ kind: 'summarize', summary: 'should not run' }] });
+  const retrying = new RetryingLlmAdapter({ inner: mock, sleep: async () => {} });
+  await assert.rejects(
+    () => retrying.summarize({ signal: aborted.signal }),
+    (e) => e.code === LLM_CODES.ABORTED,
+  );
+  assert.equal(mock.script.length, 1, 'an aborted call must not reach the inner adapter');
+});
+
 test('E1/P2: context overflow routes to compaction once then continues (or stops on second overflow)', async () => {
   const ws = tempWs();
   const rt = createRuntime({

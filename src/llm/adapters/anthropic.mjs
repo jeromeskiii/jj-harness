@@ -404,15 +404,19 @@ export class AnthropicMessagesAdapter {
     yield { type: 'finish', reason: mapFinishReason(finishReason) };
   }
 
-  async _complete(messages) {
+  async _complete(messages, { signal } = {}) {
     let res;
     try {
       res = await this.fetchImpl(messagesUrl(this.baseUrl), {
         method: 'POST',
         headers: this.headers(),
         body: JSON.stringify(this.buildBody({ messages, model: this.model }, { stream: false })),
+        signal,
       });
     } catch (err) {
+      if (err.name === 'AbortError' || signal?.aborted) {
+        throw new LlmError(LLM_CODES.ABORTED, 'request aborted');
+      }
       throw new LlmError(LLM_CODES.STREAM_DROP, `network error: ${err.message}`);
     }
     if (!res.ok) {
@@ -424,18 +428,24 @@ export class AnthropicMessagesAdapter {
 
   async summarize(request) {
     const prompt = `Summarize the following conversation for a coding agent. Keep concrete file paths, decisions, tool outcomes and unresolved tasks. Be concise.\n\n${JSON.stringify(request.messages)}`;
-    return this._complete([
-      { role: 'system', content: 'You summarize agent session histories into a compact running summary.' },
-      { role: 'user', content: prompt },
-    ]);
+    return this._complete(
+      [
+        { role: 'system', content: 'You summarize agent session histories into a compact running summary.' },
+        { role: 'user', content: prompt },
+      ],
+      { signal: request.signal },
+    );
   }
 
   async repairToolArgs(request) {
     const prompt = `Repair the JSON arguments for tool "${request.toolName}". Schema: ${JSON.stringify(request.schema)}.\nInvalid arguments: ${request.rawArgs}\nValidation errors: ${JSON.stringify(request.errors)}\nReturn only valid JSON.`;
-    const text = await this._complete([
-      { role: 'system', content: 'You fix tool call arguments. Output only JSON, no prose.' },
-      { role: 'user', content: prompt },
-    ]);
+    const text = await this._complete(
+      [
+        { role: 'system', content: 'You fix tool call arguments. Output only JSON, no prose.' },
+        { role: 'user', content: prompt },
+      ],
+      { signal: request.signal },
+    );
     const match = text.match(/\{[\s\S]*\}/);
     return match ? match[0] : text.trim();
   }

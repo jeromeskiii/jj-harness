@@ -614,3 +614,17 @@ test('D2 Config/Secrets seam: env read once, redaction of secrets and PII', () =
     rmSync(ws, { recursive: true, force: true });
   }
 });
+
+test('D2 Config: a user-supplied verify command is authorized in the process allowlist', () => {
+  const ws = tempWorkspace('jjh-verify-cfg-');
+  try {
+    const cfg = Config.load({
+      workspaceRoot: ws,
+      env: { PATH: '/usr/bin:/bin', HOME: '/tmp' },
+      verifyArgv: ['/usr/bin/env', 'true'],
+    });
+    assert.ok(cfg.allowlist.includes('/usr/bin/env'), 'verify argv[0] must be in the allowlist');
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});

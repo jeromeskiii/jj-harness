@@ -32,6 +32,14 @@ export class SessionLog {
     const log = new SessionLog({ path, header, events: [], redact, now: now ?? (() => new Date().toISOString()) });
     if (path) {
       mkdirSync(dirname(path), { recursive: true });
+      // Never silently truncate an existing log: a fresh --session over a live or historical session
+      // would destroy it. Require a new path, or --resume to continue an existing one.
+      if (existsSync(path)) {
+        throw Object.assign(
+          new Error(`session file already exists: ${path} (use --resume to continue it, or pick a new path)`),
+          { code: 'SESSION_EXISTS' },
+        );
+      }
       writeFileSync(path, JSON.stringify(header) + '\n', 'utf8');
     }
     return log;

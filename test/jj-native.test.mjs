@@ -208,6 +208,38 @@ test('rollbackScope=mutation falls through to the turn baseline when no intermed
   }
 });
 
+test('rollbackOnVerifyFail refuses to mutate when jj snapshot capture fails (fail closed)', async () => {
+  const repo = makeTempDir('jjh-rb-nosnap-');
+  const sessionDir = makeTempDir('jjh-rb-nosnap-sess-');
+  try {
+    const rt = createRuntime({
+      workspaceRoot: repo, // no .jj repo, so jj snapshot capture fails
+      jjBin: JJ_BIN,
+      provider: 'mock',
+      script: [
+        { kind: 'stream', toolCalls: [write('w1', 'a.txt', 'irreversible\n')] },
+        { kind: 'stream', text: 'gave up' },
+      ],
+      sessionPath: join(sessionDir, 'session.jsonl'),
+      verifyArgv: [process.execPath, '-e', 'process.exit(1)'],
+      maxContinuations: 1,
+      rollbackOnVerifyFail: true,
+      approvalPrompt: async () => 'allow_tool',
+    });
+    const res = await rt.run({ text: 'edit' });
+    assert.equal(existsSync(join(repo, 'a.txt')), false, 'mutation must be refused when rollback cannot be guaranteed');
+    const results = rt.session.find('tool/result');
+    assert.equal(results.length, 1);
+    assert.equal(results[0].data.denied, true);
+    assert.match(results[0].data.content, /JJ_SNAPSHOT_FAILED/);
+    assert.equal(res.stopReason, 'completed');
+    assert.equal(validateReplay(rt.session.entries()).ok, true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(sessionDir, { recursive: true, force: true });
+  }
+});
+
 test('jj_status surfaces conflicts as structured fields, and reports a clean tree as hasConflicts:false', { skip: !HAS_JJ }, async () => {
   const { repo, sessionDir, jj, cleanup } = initRepo();
   try {

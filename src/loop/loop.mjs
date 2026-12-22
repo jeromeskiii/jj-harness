@@ -113,7 +113,8 @@ export function createLoop({ session, llm, tools, hooks, config, fs, process: pr
       }
       finalText = stream.text ?? '';
 
-      if (stream.toolCalls.length > 0) {
+      // A truncated (max_tokens) reply is not a successful completion; never execute its tool calls.
+      if (stream.toolCalls.length > 0 && stream.finishReason !== 'length') {
         for (const call of stream.toolCalls) {
           const toolCallId = call.id;
           session.append('tool/call', {
