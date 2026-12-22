@@ -262,11 +262,26 @@ export function createHooks({
         (ctx.toolDef?.name ?? ctx.call?.name) !== 'jj_undo' &&
         (config.jjSnapshot || config.rollbackOnVerifyFail)
       ) {
-        await captureJjSnapshot({
+        const opId = await captureJjSnapshot({
           toolCallId: ctx.toolCallId ?? ctx.call?.id,
           tool: ctx.toolDef?.name ?? ctx.call?.name,
           signal: ctx.signal,
         });
+        // --rollback-on-verify-fail promises to restore the workspace if verification fails or the
+        // run aborts. Without a captured checkpoint that promise cannot be kept, so refuse the
+        // mutation (fail closed) rather than make an edit that can no longer be rolled back.
+        if (opId === null && config.rollbackOnVerifyFail) {
+          return {
+            allowed: false,
+            decision: 'deny',
+            reason: 'jj_snapshot_failed',
+            error: {
+              code: 'JJ_SNAPSHOT_FAILED',
+              message:
+                'jj snapshot capture failed; refusing mutation because --rollback-on-verify-fail cannot be guaranteed',
+            },
+          };
+        }
       }
       return decision;
     },
