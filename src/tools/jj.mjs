@@ -61,6 +61,13 @@ export async function readConflicts(ctx) {
   };
 }
 
+// `--message=<text>` (one token) keeps a message that starts with '-' from being read as a flag; no editor is opened.
+export function describeArgv(args, ctx) {
+  const argv = [...jjBase(ctx), 'describe', `--message=${args.message}`];
+  if (args.revset) argv.push(`-r=${args.revset}`);
+  return argv;
+}
+
 /**
  * Decide what jj_undo runs. With no opId it targets the last recorded mutation (the checkpoint
  * taken before it); plain `jj undo` is only a fallback because the latest op is usually just a
@@ -77,4 +84,76 @@ export function resolveUndo(args, ctx, { strict = false } = {}) {
 export function undoArgv(plan, ctx) {
   const base = jjBase(ctx);
   return plan.opId ? [...base, 'op', 'restore', plan.opId] : [...base, 'undo'];
+}
+
+const MARKER_START = /^(<{7,})(?: (.*))?$/;
+const SECTION = [
+  ['side', /^(\+{7,})(?: (.*))?$/],
+  ['base', /^(-{7,})(?: (.*))?$/],
+  ['diff', /^(%{7,}) diff from: (.*)$/],
+  ['git-base', /^(\|{7,})(?: (.*))?$/],
+  ['git-divider', /^(={7,})$/],
+];
+
+/**
+ * Parse jj conflict markers out of file text into structured hunks (read-only, pure).
+ * Handles jj's "diff" (default) and "snapshot" marker styles and the "git" style. Marker length is
+ * variable (jj lengthens it when file content contains marker-like lines), so an end marker only
+ * closes a hunk whose start marker has the same length.
+ * Each hunk: { index, startLine, endLine, style, label, sections: [{ kind, label, from?, to?, lines }] }
+ * kinds: `side` (full content of one side), `base` (the common ancestor content), `diff` (changes from
+ * `from` to `to`, lines keep their leading ' ', '+' or '-'). `unterminated` marks a hunk with no end marker.
+ */
+export function parseConflictHunks(text) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const hunks = [];
+  for (let i = 0; i < lines.length; i++) {
+    const start = MARKER_START.exec(lines[i]);
+    if (!start) continue;
+    const markerLen = start[1].length;
+    const endRe = new RegExp(`^>{${markerLen}}(?: (.*))?$`);
+    const hunk = { index: hunks.length + 1, startLine: i + 1, endLine: null, style: 'jj', label: start[2] ?? '', sections: [] };
+    let current = null;
+    let j = i + 1;
+    for (; j < lines.length; j++) {
+      const end = endRe.exec(lines[j]);
+      if (end) {
+        if (hunk.style === 'git' && current) current.label = end[1] ?? '';
+        break;
+      }
+      let matched = false;
+      for (const [kind, re] of SECTION) {
+        const m = re.exec(lines[j]);
+        if (!m || m[1].length !== markerLen) continue;
+        matched = true;
+        if (kind === 'git-base') {
+          hunk.style = 'git';
+          current = { kind: 'base', label: m[2] ?? '', lines: [] };
+        } else if (kind === 'git-divider') {
+          current = { kind: 'side', label: '', lines: [] };
+        } else if (kind === 'diff') {
+          current = { kind: 'diff', label: m[2], from: m[2], to: '', lines: [] };
+        } else {
+          current = { kind, label: m[2] ?? '', lines: [] };
+        }
+        hunk.sections.push(current);
+        break;
+      }
+      if (matched) continue;
+      if (!current) {
+        // git style: content before the first divider is the first side, labelled by the start marker
+        hunk.style = 'git';
+        current = { kind: 'side', label: hunk.label, lines: [] };
+        hunk.sections.push(current);
+      }
+      const toMatch = current.kind === 'diff' && !current.to ? /^\\{7,}\s+to: (.*)$/.exec(lines[j]) : null;
+      if (toMatch) current.to = toMatch[1];
+      else current.lines.push(lines[j]);
+    }
+    if (j >= lines.length) hunk.unterminated = true;
+    hunk.endLine = Math.min(j, lines.length - 1) + 1;
+    hunks.push(hunk);
+    i = Math.min(j, lines.length - 1);
+  }
+  return hunks;
 }

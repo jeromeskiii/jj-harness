@@ -1,6 +1,6 @@
 // D2: Tools call seams only (ctx.fs / ctx.process); never providers or fs directly.
 import { ToolError, TOOL_CODES } from './registry.mjs';
-import { readConflicts, resolveUndo, undoArgv } from './jj.mjs';
+import { describeArgv, parseConflictHunks, readConflicts, resolveUndo, undoArgv } from './jj.mjs';
 
 const obj = (properties, required = Object.keys(properties)) => ({
   type: 'object',
@@ -267,6 +267,77 @@ export function createBuiltinTools() {
       },
       renderUi(result) {
         return { summary: `jj show exit ${result.exitCode}` };
+      },
+    },
+    {
+      name: 'jj_conflict_hunks',
+      description:
+        'Read a conflicted file in the workspace and return its jj conflict markers as structured hunks (read-only): per hunk the line range and sections (side = full content of one side, base = common ancestor, diff = changes from one revision to another) with labels. Use jj_status to find conflicted paths. Edit the file with fs_edit/fs_write to resolve, then re-check with jj_status.',
+      parameters: obj(
+        {
+          path: { type: 'string', minLength: 1 },
+          maxHunks: { type: 'integer', minimum: 1, maximum: 100 },
+        },
+        ['path'],
+      ),
+      tier: 'readonly',
+      scope: (args) => args.path,
+      async execute(args, ctx) {
+        const file = await ctx.fs.read(args.path, { signal: ctx.signal });
+        const all = parseConflictHunks(file.content);
+        const limit = args.maxHunks ?? 20;
+        return {
+          path: file.path,
+          hunkCount: all.length,
+          hunks: all.slice(0, limit),
+          hunksTruncated: all.length > limit,
+          fileTruncated: Boolean(file.truncated),
+        };
+      },
+      renderUi(result) {
+        return { summary: `${result.path}: ${result.hunkCount} conflict hunk(s)` };
+      },
+    },
+    {
+      name: 'jj_describe',
+      description:
+        'Set the description (commit message) of one jj revision, default @ (Jujutsu VCS). Rewrites that commit; jj_undo can restore it. The revset must resolve to exactly one revision. Gated per call.',
+      parameters: obj(
+        {
+          message: { type: 'string', minLength: 1, maxLength: 10000 },
+          revset: { type: 'string', minLength: 1 },
+        },
+        ['message'],
+      ),
+      tier: 'process',
+      command: (args, config) => describeArgv(args, { config }),
+      mutates: true,
+      async execute(args, ctx) {
+        if (args.revset) {
+          // `jj describe` applies one message to every revision a revset matches: require exactly one.
+          const probe = await ctx.process.exec({
+            argv: [jjOk(ctx), '--no-pager', '--color=never', 'log', '--no-graph', `-r=${args.revset}`, '-T', 'change_id.short() ++ "\\n"'],
+            cwd: '.',
+            signal: ctx.signal,
+          });
+          if (probe.exitCode !== 0) {
+            return { exitCode: probe.exitCode, stdout: probe.stdout, stderr: probe.stderr, timedOut: probe.timedOut };
+          }
+          const matched = probe.stdout.split('\n').filter(Boolean).length;
+          if (matched !== 1) {
+            throw new ToolError(TOOL_CODES.INVALID_ARGS, `revset must resolve to exactly one revision, matched ${matched}`);
+          }
+        }
+        const out = await ctx.process.exec({ argv: describeArgv(args, ctx), cwd: '.', signal: ctx.signal });
+        return {
+          exitCode: out.exitCode,
+          stdout: out.stdout,
+          stderr: out.stderr,
+          timedOut: out.timedOut,
+        };
+      },
+      renderUi(result) {
+        return { summary: `jj describe exit ${result.exitCode}` };
       },
     },
     {
