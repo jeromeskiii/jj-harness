@@ -58,10 +58,28 @@ function parseRetentionEnv(raw) {
   }
 }
 
-function resolveJjBin(env, explicit) {
-  const candidates = [explicit, env.JJH_JJ_BIN].filter(Boolean);
-  for (const candidate of candidates) {
-    if (candidate === 'jj' || existsSync(candidate)) return candidate;
+export class JjBinError extends Error {
+  constructor(source, path) {
+    super(`${source} points at ${path}, which does not exist (fix the path, or unset it to use jj from PATH)`);
+    this.name = 'JjBinError';
+    this.code = 'JJ_BIN_NOT_FOUND';
+    this.exit = 2;
+  }
+}
+
+// An explicit --jj-bin / JJH_JJ_BIN that cannot be found fails loudly: silently running a different
+// `jj` than the one requested would mutate repositories with an unintended binary.
+// A bare name (no path separator) is looked up on PATH at exec time, so it is accepted as given.
+// `lenient` (doctor, session commands) returns the candidate unchecked so the caller can report on it.
+function resolveJjBin(env, explicit, { lenient = false } = {}) {
+  const sources = [
+    ['--jj-bin', explicit],
+    ['JJH_JJ_BIN', env.JJH_JJ_BIN],
+  ];
+  for (const [source, candidate] of sources) {
+    if (!candidate) continue;
+    if (lenient || !/[\\/]/.test(candidate) || existsSync(candidate)) return candidate;
+    throw new JjBinError(source, candidate);
   }
   return 'jj';
 }
@@ -89,7 +107,7 @@ export class Config {
         ? env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com'
         : env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1');
     const model = options.model ?? env.JJH_MODEL ?? (anthropic ? 'claude-sonnet-5-5' : 'gpt-4o-mini');
-    const jjBin = resolveJjBin(env, options.jjBin);
+    const jjBin = resolveJjBin(env, options.jjBin, { lenient: Boolean(options.lenientJjBin) });
     const allowlist = options.execAllowlist
       ? [...options.execAllowlist]
       : env.JJH_EXEC_ALLOWLIST
