@@ -157,6 +157,10 @@ export class RetryingLlmAdapter {
     if (typeof this.inner[method] !== 'function') return undefined;
     let attempt = 0;
     for (;;) {
+      // An abort must not reissue a summarize/repair call after backoff (or issue it at all).
+      if (request?.signal?.aborted) {
+        throw new LlmError(LLM_CODES.ABORTED, 'request aborted');
+      }
       attempt++;
       try {
         return await this.inner[method](request);
