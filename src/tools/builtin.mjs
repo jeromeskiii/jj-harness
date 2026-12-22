@@ -11,6 +11,9 @@ const obj = (properties, required = Object.keys(properties)) => ({
 
 const jjOk = (ctx) => ctx?.config?.jjBin ?? 'jj';
 
+const IGNORE_WORKING_COPY_DOC =
+  'ignoreWorkingCopy skips the working-copy snapshot: no snapshot churn, but @ may be stale. Use it only for revisions that do not depend on uncommitted edits.';
+
 export function createBuiltinTools() {
   return [
     {
@@ -210,18 +213,21 @@ export function createBuiltinTools() {
     },
     {
       name: 'jj_log',
-      description: 'Show jj revision history read-only (Jujutsu VCS).',
+      description: `Show jj revision history read-only (Jujutsu VCS). ${IGNORE_WORKING_COPY_DOC}`,
       parameters: obj(
         {
           revset: { type: 'string', minLength: 1 },
           limit: { type: 'integer', minimum: 1, maximum: 100 },
+          ignoreWorkingCopy: { type: 'boolean' },
         },
         [],
       ),
       tier: 'readonly',
       async execute(args, ctx) {
         const limit = args.limit ?? 10;
-        const argv = [jjOk(ctx), '--no-pager', '--color=never', 'log', '--no-graph', '-n', String(limit)];
+        const argv = [jjOk(ctx), '--no-pager', '--color=never'];
+        if (args.ignoreWorkingCopy) argv.push('--ignore-working-copy');
+        argv.push('log', '--no-graph', '-n', String(limit));
         if (args.revset) argv.push(`-r=${args.revset}`);
         const out = await ctx.process.exec({ argv, cwd: '.', signal: ctx.signal });
         return {
@@ -233,6 +239,34 @@ export function createBuiltinTools() {
       },
       renderUi(result) {
         return { summary: `jj log exit ${result.exitCode}` };
+      },
+    },
+    {
+      name: 'jj_show',
+      description: `Show one jj revision read-only: description, author and its diff against its parent (default @) (Jujutsu VCS). ${IGNORE_WORKING_COPY_DOC}`,
+      parameters: obj(
+        {
+          revset: { type: 'string', minLength: 1 },
+          ignoreWorkingCopy: { type: 'boolean' },
+        },
+        [],
+      ),
+      tier: 'readonly',
+      async execute(args, ctx) {
+        const argv = [jjOk(ctx), '--no-pager', '--color=never'];
+        if (args.ignoreWorkingCopy) argv.push('--ignore-working-copy');
+        argv.push('show', '--git');
+        if (args.revset) argv.push(`-r=${args.revset}`);
+        const out = await ctx.process.exec({ argv, cwd: '.', signal: ctx.signal });
+        return {
+          exitCode: out.exitCode,
+          stdout: out.stdout,
+          stderr: out.stderr,
+          timedOut: out.timedOut,
+        };
+      },
+      renderUi(result) {
+        return { summary: `jj show exit ${result.exitCode}` };
       },
     },
     {

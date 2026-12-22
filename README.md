@@ -56,7 +56,7 @@ src/runtime/   composition root + hooks: beforeStep (assembly/injection/compacti
 src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes; `chat` is a thin readline REPL over the same runtime
 fixtures/      K3 golden fixture (versioned against prompt template; secrets scrubbed at capture)
 scripts/       record-fixtures.mjs, smoke.mjs, build-dist.mjs
-test/          147 node:test cases (`npm test`) covering Week 1–4 acceptance, FIND-1, CLI option parsing, jj integration, hardening + static import/env gates
+test/          148 node:test cases (`npm test`) covering Week 1–4 acceptance, FIND-1, CLI option parsing, jj integration, hardening + static import/env gates
 ```
 
 Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/runtime/config.mjs` reads `process.env`.
@@ -100,7 +100,8 @@ The seed lives in `.blarc` so release builds are reproducible.
 
 Built for jj repositories specifically:
 
-- `jj_status` (read-only, auto-approved), `jj_diff` (read-only, auto-approved), `jj_log` (read-only, auto-approved), `jj_checkpoint` (`jj new -m <msg>`, process tier — always gated), `jj_undo` (`jj op restore <opId>` / `jj undo`, process tier — always gated).
+- `jj_status` (read-only, auto-approved), `jj_diff` (read-only, auto-approved), `jj_log` (read-only, auto-approved), `jj_show` (read-only, auto-approved: one revision's description and diff), `jj_checkpoint` (`jj new -m <msg>`, process tier — always gated), `jj_undo` (`jj op restore <opId>` / `jj undo`, process tier — always gated).
+- `jj_log` and `jj_show` accept `ignoreWorkingCopy: true` (`--ignore-working-copy`): no working-copy snapshot and no snapshot churn, at the price of a possibly stale `@`. `jj_status` and `jj_diff` deliberately do not offer it because they must see current edits.
 - `jj` binary resolution: `--jj-bin` → `JJH_JJ_BIN` → `jj` on `PATH`. An explicit `--jj-bin` / `JJH_JJ_BIN` path that does not exist is a usage error (exit 2), never a silent fallback to `PATH`; a bare name is looked up on `PATH`. `jjh doctor` reports the resolved binary and its version.
 - Pre-mutation op-log snapshots & rollback: pass `--jj-snapshot` to record the pre-mutation `jj` operation ID (`jj/snapshot`), or `--rollback-on-verify-fail` with `--verify-argv` to automatically `jj op restore` (`jj/rollback`) if verification exhausts its budget or the run aborts.
 - **Per-mutation checkpoints** (`--jj-snapshot` or `--rollback-on-verify-fail`): before every allowed mutating tool call (`fs_write`, `fs_edit`, `process_exec`, `jj_checkpoint`; not `jj_undo`) the harness records the jj op ID as a `jj/checkpoint` event. The first one of a turn is also the whole-turn baseline (`jj/snapshot`). The pending-checkpoint stack is derived from the session log, so it survives `--resume`; a passing verification clears it.

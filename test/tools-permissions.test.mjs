@@ -59,6 +59,7 @@ test('D2 Tools: schema validation, canonical JSON determinism, frozen tool schem
     'jj_checkpoint',
     'jj_diff',
     'jj_log',
+    'jj_show',
     'jj_status',
     'jj_undo',
     'process_exec',
@@ -440,4 +441,27 @@ test('D2 Tools: process_exec non-zero exit is marked isError / ok=false', async 
   assert.match(toolResult.content, /"exitCode":7/);
   assert.match(toolResult.content, /PROCESS_EXIT_NONZERO/);
   assert.equal(validateReplay(rt.session.entries()).ok, true);
+});
+
+// jj_show / jj_log argv: revset uses -r= (never a bare flag-shaped token); --ignore-working-copy is a global
+// flag placed before the subcommand and only when asked for. jj_status/jj_diff never offer it (they need the snapshot).
+test('jj_show and jj_log: argv shape, opt-in --ignore-working-copy, readonly tier', async () => {
+  const tools = new Map(createBuiltinTools().map((t) => [t.name, t]));
+  const run = async (name, args) => {
+    let argv;
+    const ctx = { config: { jjBin: 'jj' }, process: { exec: async (req) => { argv = req.argv; return { exitCode: 0, stdout: '', stderr: '' }; } } };
+    await tools.get(name).execute(args, ctx);
+    return argv;
+  };
+  assert.deepEqual(await run('jj_show', {}), ['jj', '--no-pager', '--color=never', 'show', '--git']);
+  assert.deepEqual(await run('jj_show', { revset: '@-', ignoreWorkingCopy: true }), ['jj', '--no-pager', '--color=never', '--ignore-working-copy', 'show', '--git', '-r=@-']);
+  assert.deepEqual(await run('jj_show', { revset: '--stat' }), ['jj', '--no-pager', '--color=never', 'show', '--git', '-r=--stat']);
+  assert.deepEqual(await run('jj_log', { limit: 3 }), ['jj', '--no-pager', '--color=never', 'log', '--no-graph', '-n', '3']);
+  assert.deepEqual(await run('jj_log', { limit: 3, ignoreWorkingCopy: true }), ['jj', '--no-pager', '--color=never', '--ignore-working-copy', 'log', '--no-graph', '-n', '3']);
+  assert.equal(tools.get('jj_show').tier, 'readonly');
+  const reg = createToolRegistry(createBuiltinTools());
+  assert.equal(reg.validateArgs('jj_show', { ignoreWorkingCopy: 'yes' }).ok, false);
+  for (const name of ['jj_status', 'jj_diff']) {
+    assert.equal(reg.validateArgs(name, { ignoreWorkingCopy: true }).ok, false, `${name} must not accept ignoreWorkingCopy`);
+  }
 });
