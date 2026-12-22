@@ -1,6 +1,6 @@
 // Week 4: Docker sandbox behind the Process seam. Same interface as LocalProcess; zero tool changes.
-import { realpathSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import {
   isCommandAllowed,
@@ -10,6 +10,19 @@ import {
 
 const DEFAULT_MEMORY = '512m';
 const DEFAULT_PIDS_LIMIT = 256;
+const CONTAINER_HOME = '/home/jjh';
+
+// realpath of the nearest existing ancestor plus the not-yet-created tail, so /var vs /private/var
+// style symlinks do not make a path look like it is outside the (already realpath'd) workspace root.
+function realpathLoose(path) {
+  let current = resolve(path);
+  const tail = [];
+  while (!existsSync(current)) {
+    tail.unshift(basename(current));
+    current = dirname(current);
+  }
+  return join(realpathSync(current), ...tail);
+}
 
 export class DockerProcess {
   constructor({
@@ -42,6 +55,21 @@ export class DockerProcess {
     this.spawnFn = spawnFn;
     this.kind = 'docker';
     this._seq = 0;
+  }
+
+  // Tools that write to $HOME (jj keeps per-repo config under ~/.config/jj/repos) must not write into
+  // the workspace: jj would track those files as working-copy changes. Like the local seam, the
+  // container gets the confined HOME from the host (outside the workspace), mounted at a fixed path
+  // so per-repo config persists across calls. Without an absolute HOME outside the workspace the
+  // previous behavior (HOME=/workspace) applies.
+  _homeMount() {
+    const home = this.env?.HOME;
+    if (typeof home !== 'string' || !isAbsolute(home)) return null;
+    const real = realpathLoose(home);
+    const rel = relative(this.root, real);
+    if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) return null;
+    mkdirSync(real, { recursive: true });
+    return real;
   }
 
   _resolveCwd(cwd = '.') {
@@ -80,6 +108,7 @@ export class DockerProcess {
       typeof process.getuid === 'function' && typeof process.getgid === 'function'
         ? ['--user', `${process.getuid()}:${process.getgid()}`]
         : [];
+    const homeDir = this._homeMount();
     const dockerArgv = [
       this.dockerBin,
       'run',
@@ -105,10 +134,11 @@ export class DockerProcess {
       '/run:rw,noexec,nosuid,size=16m',
       '-v',
       `${this.root}:/workspace:rw`,
+      ...(homeDir ? ['-v', `${homeDir}:${CONTAINER_HOME}:rw`] : []),
       '-w',
       `/workspace${cwdInfo.rel === '.' ? '' : '/' + cwdInfo.rel}`,
       '-e',
-      'HOME=/workspace',
+      `HOME=${homeDir ? CONTAINER_HOME : '/workspace'}`,
       this.image,
       ...argv,
     ];
