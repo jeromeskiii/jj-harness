@@ -715,6 +715,11 @@ test('cli: misconfiguration fails fast with exit 2 before any session or request
       assert.equal(res.exit, 2, provider);
       assert.match(res.cap.stdoutText(), /requires an API key/);
     }
+    // anthropic has no default model: a key alone is not enough, and nothing is sent or written.
+    const noModel = await attempt(['run', 'x', '--provider', 'anthropic', '--base-url', 'http://127.0.0.1:9'],
+      { ANTHROPIC_API_KEY: 'a-real-looking-key', JJH_MODEL: undefined });
+    assert.equal(noModel.exit, 2);
+    assert.match(noModel.cap.stdoutText(), /requires a model/);
     // A value option with no value must not degrade to `true` (Number(true) === 1, key "true", path TypeError).
     const dangling = [
       [['run', 'x', '--provider', 'mock', '--max-steps'], /--max-steps requires a value/],

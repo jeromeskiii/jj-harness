@@ -559,7 +559,8 @@ test('D2 Config/Secrets seam: env read once, redaction of secrets and PII', () =
     });
     assert.equal(anthropic.apiKey, 'anth-secret-key-123');
     assert.equal(anthropic.baseUrl, 'https://anthropic.example/v1');
-    assert.equal(anthropic.model, 'claude-sonnet-5-5');
+    assert.equal(anthropic.model, null, 'anthropic has no default model');
+    assert.equal(Config.load({ env: { PATH: '/usr/bin:/bin', HOME: '/tmp', JJH_MODEL: 'm-x' }, provider: 'anthropic' }).model, 'm-x');
     assert.equal(anthropic.redactor.redactString('anth-secret-key-123'), '[REDACTED:secret]');
 
     const explicit = Config.load({

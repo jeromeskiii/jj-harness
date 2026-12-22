@@ -113,7 +113,8 @@ export class Config {
       (anthropic
         ? env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com'
         : env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1');
-    const model = options.model ?? env.JJH_MODEL ?? (anthropic ? 'claude-sonnet-5-5' : 'gpt-4o-mini');
+    const model = options.model ?? env.JJH_MODEL ?? (anthropic ? null : 'gpt-4o-mini');
+    // Anthropic has no default: a guessed ID can be wrong or retired, so createRuntime requires an explicit one.
     const jjBin = resolveJjBin(env, options.jjBin, { lenient: Boolean(options.lenientJjBin) });
     const allowlist = options.execAllowlist
       ? [...options.execAllowlist]

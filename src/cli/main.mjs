@@ -795,7 +795,7 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
     }
   } catch (err) {
     const exit =
-      err instanceof CliError || err?.code === 'API_KEY_REQUIRED' || err?.code === 'JJ_BIN_NOT_FOUND'
+      err instanceof CliError || err?.code === 'API_KEY_REQUIRED' || err?.code === 'MODEL_REQUIRED' || err?.code === 'JJ_BIN_NOT_FOUND'
         ? (err.exit ?? EXIT.USAGE)
         : EXIT.RUN_ERROR;
     if (opts.json) {
