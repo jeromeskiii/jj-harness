@@ -56,7 +56,7 @@ src/runtime/   composition root + hooks: beforeStep (assembly/injection/compacti
 src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes; `chat` is a thin readline REPL over the same runtime
 fixtures/      K3 golden fixture (versioned against prompt template; secrets scrubbed at capture)
 scripts/       record-fixtures.mjs, smoke.mjs, build-dist.mjs
-test/          121 node:test cases (`npm test`) covering Week 1–4 acceptance, FIND-1, CLI option parsing, jj integration, hardening + static import/env gates
+test/          147 node:test cases (`npm test`) covering Week 1–4 acceptance, FIND-1, CLI option parsing, jj integration, hardening + static import/env gates
 ```
 
 Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/runtime/config.mjs` reads `process.env`.
