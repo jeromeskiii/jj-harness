@@ -86,6 +86,15 @@ test('retention policy: Config reads JJH_RETENTION_POLICY and rejects malformed 
   );
 });
 
+test('retention policy: JJH_RETENTION_POLICY edge values (empty, non-object JSON) behave deterministically', () => {
+  const load = (JJH_RETENTION_POLICY) => Config.load({ env: { JJH_RETENTION_POLICY }, workspaceRoot: '/tmp/ws' });
+  assert.deepEqual(load('').retention.days, DEFAULT_RETENTION_DAYS, 'empty string means unset');
+  for (const raw of ['null', '[]', '"30"', '30', 'true']) {
+    assert.throws(() => load(raw), (err) => err instanceof RetentionPolicyError && /must be a JSON object/.test(err.message), raw);
+  }
+  assert.throws(() => load('{"typoDays":3}'), /unknown retention key/);
+});
+
 test('retention policy: scrub --retention applies the file windows and reports the policy', async () => {
   const dir = makeTempDir('jjh-retention-');
   try {

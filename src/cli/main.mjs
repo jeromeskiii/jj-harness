@@ -12,6 +12,15 @@ import { loadFixture } from '../llm/fixture.mjs';
 import { createToolRegistry } from '../tools/registry.mjs';
 import { createBuiltinTools } from '../tools/builtin.mjs';
 import { Config, createRedactor } from '../runtime/config.mjs';
+import { runDoctor } from '../runtime/doctor.mjs';
+import {
+  SessionInventoryError,
+  inspectSession,
+  listSessions,
+  pruneSessions,
+  resolveSessionPath,
+  validateSessions,
+} from '../session/inventory.mjs';
 
 export const EXIT = { OK: 0, RUN_ERROR: 1, USAGE: 2, ABORTED: 130 };
 
@@ -43,6 +52,9 @@ const BOOLEAN = new Set([
   'list-tools',
   'jj-snapshot',
   'rollback-on-verify-fail',
+  'online',
+  'apply',
+  'include-unsealed',
 ]);
 // `--grant` was accepted but never read by the CLI (grants are session events), so it is now unknown.
 const MULTI = new Set(['pin', 'require-tool']);
@@ -51,7 +63,7 @@ const VALUE = new Set([
   'max-attempts', 'base-delay-ms', 'context-window', 'compaction-margin', 'recent-turns',
   'tool-result-max-bytes', 'max-steps', 'max-continuations', 'goal', 'sandbox', 'docker-image',
   'docker-bin', 'jj-bin', 'rollback-scope', 'session-dir', 'script', 'exec-allowlist', 'verify-argv',
-  'verifyArgv', 'prompt', 'retention', 'now', 'out',
+  'verifyArgv', 'prompt', 'retention', 'now', 'out', 'older-than',
 ]);
 const EMPTY_UNSAFE = ['verify-argv', 'verifyArgv', 'exec-allowlist', 'script'];
 const PROVIDERS = new Set(['mock', 'replay', 'openai', 'anthropic']);
@@ -410,7 +422,7 @@ function validateCommand(opts, io) {
 
 // --retention wins over JJH_RETENTION_POLICY so a one-off scrub can use other windows without touching env.
 function resolveScrubPolicy(opts) {
-  if (opts.retention === undefined) return Config.load({ workspaceRoot: opts.workspace }).retention;
+  if (opts.retention === undefined) return Config.load({ workspaceRoot: opts.workspace, lenientJjBin: true }).retention;
   if (opts.retention === true) throw new CliError('--retention requires a JSON file path');
   let overrides;
   try {
@@ -437,6 +449,96 @@ function scrubCommand(opts, io) {
     );
   }
   return EXIT.OK;
+}
+
+function parseNow(opts) {
+  const now = opts.now ? Date.parse(opts.now) : Date.now();
+  if (Number.isNaN(now)) throw new CliError(`invalid --now: ${opts.now}`);
+  return now;
+}
+
+const pad = (text, width) => String(text ?? '').padEnd(width);
+
+function sessionsCommand(opts, io) {
+  const action = opts._[1];
+  const dir = opts['session-dir'] ?? Config.load({ workspaceRoot: opts.workspace, lenientJjBin: true }).sessionDir;
+  const now = parseNow(opts);
+  try {
+    switch (action) {
+      case 'list': {
+        const olderThanDays = opts['older-than'] === undefined ? undefined : num(opts['older-than']);
+        const rows = listSessions(dir, {
+          olderThanDays,
+          workspaceRoot: typeof opts.workspace === 'string' ? opts.workspace : undefined,
+          now,
+        });
+        if (opts.json) writeLine(io, JSON.stringify({ dir, sessions: rows }));
+        else if (rows.length === 0) writeLine(io, `no sessions in ${dir}`);
+        else {
+          for (const r of rows) {
+            if (r.error) writeLine(io, `${pad(r.file, 44)} ERROR ${r.error}`);
+            else writeLine(io, `${pad(r.sessionId, 38)} ${pad(r.createdAt, 25)} ${pad(r.sealed ? 'sealed' : 'open', 7)} ${pad(`${r.events} ev`, 8)} ${r.model}${r.pinned ? ' pinned' : ''}`);
+          }
+        }
+        return EXIT.OK;
+      }
+      case 'inspect': {
+        const info = inspectSession(resolveSessionPath(opts._[2], dir));
+        if (opts.json) writeLine(io, JSON.stringify(info));
+        else {
+          writeLine(io, `${info.sessionId}  ${info.sealed ? 'sealed' : 'open'}  ${info.events} events  ${info.bytes} bytes`);
+          writeLine(io, `created ${info.createdAt}  model ${info.model}  workspace ${info.workspaceRoot}`);
+          writeLine(io, `events: ${Object.entries(info.eventTypes).map(([t, n]) => `${t}=${n}`).join(' ')}`);
+          if (Object.keys(info.tools).length) writeLine(io, `tools: ${Object.entries(info.tools).map(([t, n]) => `${t}=${n}`).join(' ')}`);
+          writeLine(io, info.validation.ok ? `validation OK (${info.validation.checks} checks)` : `validation FAILED: ${info.validation.errors.join('; ')}`);
+        }
+        return resolveOk(info.validation.ok);
+      }
+      case 'validate': {
+        const reports = validateSessions(dir);
+        const allOk = reports.every((r) => r.ok);
+        if (opts.json) writeLine(io, JSON.stringify({ dir, ok: allOk, sessions: reports }));
+        else {
+          for (const r of reports) writeLine(io, `${r.ok ? 'OK    ' : 'FAILED'} ${r.file}${r.ok ? '' : `  ${r.errors[0]}`}`);
+          writeLine(io, `${reports.length} session(s), ${reports.filter((r) => !r.ok).length} failed`);
+        }
+        return resolveOk(allOk);
+      }
+      case 'prune': {
+        const policy = resolveScrubPolicy(opts);
+        const results = pruneSessions(dir, { policy, now, apply: Boolean(opts.apply), includeUnsealed: Boolean(opts['include-unsealed']) });
+        const failed = results.some((r) => r.action === 'error');
+        if (opts.json) writeLine(io, JSON.stringify({ dir, applied: Boolean(opts.apply), policy: policy.days, results }));
+        else {
+          for (const r of results) {
+            if (r.action === 'unchanged') continue;
+            const detail = r.reason ?? `streams=${r.scrubbedStreams} toolResults=${r.scrubbedToolResults} skeleton=${r.expiredSkeleton}`;
+            writeLine(io, `${pad(r.action, 12)} ${r.file}  ${detail}`);
+          }
+          writeLine(io, opts.apply ? `pruned ${results.filter((r) => r.action === 'scrubbed').length} of ${results.length} session(s)` : `dry run: ${results.filter((r) => r.action === 'would-scrub').length} of ${results.length} session(s) would change; pass --apply to write`);
+        }
+        return failed ? EXIT.RUN_ERROR : EXIT.OK;
+      }
+      default:
+        throw new CliError('sessions requires an action: list | inspect <id|path> | validate | prune');
+    }
+  } catch (err) {
+    if (err instanceof SessionInventoryError) throw new CliError(err.message);
+    throw err;
+  }
+}
+
+const resolveOk = (okFlag) => (okFlag ? EXIT.OK : EXIT.RUN_ERROR);
+
+async function doctorCommand(opts, io) {
+  const config = Config.load({ lenientJjBin: true, workspaceRoot: opts.workspace, provider: opts.provider, apiKey: opts['api-key'], baseUrl: opts['base-url'], jjBin: opts['jj-bin'], sandbox: opts.sandbox, dockerBin: opts['docker-bin'], sessionDir: opts['session-dir'] });
+  const report = await runDoctor(config, { online: Boolean(opts.online) });
+  if (opts.json) writeLine(io, JSON.stringify(report));
+  else {
+    for (const c of report.checks) writeLine(io, `${pad(c.status.toUpperCase(), 5)} ${pad(c.name, 12)} ${c.detail}`);
+    writeLine(io, report.ok ? 'doctor: all required checks passed' : 'doctor: required checks failed');
+  }
+  return resolveOk(report.ok);
 }
 
 function toolsCommand(opts, io) {
@@ -599,6 +701,13 @@ Usage:
   jjh replay --fixture <file> [options]   Deterministic offline replay + validator
   jjh validate <session.jsonl> [--json]   Replay-validate a session log
   jjh scrub <session.jsonl> [--out f] [--now ISO] [--retention policy.json] [--json]
+  jjh sessions list [--older-than <days>] [--workspace <dir>] [--session-dir <dir>] [--json]
+  jjh sessions inspect <id|path> [--json] Header, event counts, tool usage, validation
+  jjh sessions validate [--json]          Replay-validate every session in the session dir
+  jjh sessions prune [--apply] [--include-unsealed] [--retention f] [--now ISO] [--json]
+                                          Apply retention windows to old sessions (dry run unless --apply)
+  jjh doctor [--provider p] [--online] [--json]
+                                          Check Node, jj, workspace, Docker, session dir and API key
   jjh tools [--json]                      List tools and permission tiers
   jjh smoke [--json]                      Live provider smoke test (requires API key)
 
@@ -675,13 +784,20 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
         return scrubCommand(opts, io);
       case 'tools':
         return toolsCommand(opts, io);
+      case 'sessions':
+        return sessionsCommand(opts, io);
+      case 'doctor':
+        return await doctorCommand(opts, io);
       case 'smoke':
         return await smokeCommand(opts, io);
       default:
         throw new CliError(`unknown command: ${command}`);
     }
   } catch (err) {
-    const exit = err instanceof CliError || err?.code === 'API_KEY_REQUIRED' ? (err.exit ?? EXIT.USAGE) : EXIT.RUN_ERROR;
+    const exit =
+      err instanceof CliError || err?.code === 'API_KEY_REQUIRED' || err?.code === 'JJ_BIN_NOT_FOUND'
+        ? (err.exit ?? EXIT.USAGE)
+        : EXIT.RUN_ERROR;
     if (opts.json) {
       writeLine(io, JSON.stringify({ type: 'error', code: err?.code ?? 'ERROR', message: redactText(opts, err?.message ?? err) }));
     } else {

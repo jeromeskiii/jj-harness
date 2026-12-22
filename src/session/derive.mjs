@@ -21,6 +21,22 @@ function pushIfMeaningful(messages, msg) {
   messages.push(msg);
 }
 
+// A tool result must directly follow the assistant message that issued its call (K2). Results
+// normally arrive right after their call; a late one (crash repair after compaction retained an
+// open call across a turn boundary) is placed after that message's existing contiguous results.
+function insertToolResult(messages, result) {
+  let at = messages.length;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === 'assistant' && m.toolCalls?.some((t) => t.id === result.toolCallId)) {
+      at = i + 1;
+      while (at < messages.length && messages[at].role === 'tool') at++;
+      break;
+    }
+  }
+  messages.splice(at, 0, result);
+}
+
 // v1 derivation. This is the only place messages are derived from the log.
 export function deriveV1(entries) {
   let messages = [];
@@ -70,7 +86,7 @@ export function deriveV1(entries) {
           isError: Boolean(data.isError),
         };
         if (data.aborted) result.aborted = true;
-        messages.push(result);
+        insertToolResult(messages, result);
         break;
       }
       case 'compaction': {
