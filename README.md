@@ -257,6 +257,23 @@ After the pull requests merged that day, `main` was at `1b996a7`:
 
 Merged that day: #21 (fixture refresh + README validation section, `168cc37`), #13 (`--require-tool`, packaged-CLI verification, `test`/`test-macos` CI jobs, `fc8c9f0`), #22 (README test count, `7b1a753`), #14 (confinement, allowlist and rollback hardening, `1b996a7`). PR #14 also restored the executable bit on `src/cli/main.mjs`, which PR #13 had dropped to `100644`.
 
+## Validation (2026-12-22)
+
+Follow-up after the 2026-12-20 table. Earlier measurements are unchanged. Run on `main` at `63e3e976`.
+
+| Criterion | Command | Result |
+|---|---|---|
+| Unit/e2e suite | `npm test` | **Pass** — 161/161 |
+| Import boundaries | `npm run lint:imports` | **Pass** — 2/2 |
+| Deterministic replay | `node src/cli/main.mjs replay --fixture fixtures/week1-hello.jsonl --workspace /tmp/demo --yes --json` | **Pass** — `validationOk: true`, 3 steps, wrote `hello.txt` |
+| Tool inventory | `node src/cli/main.mjs tools` | **Pass** — 16 tools listed |
+| Live jj status | `JJH_API_KEY=… node src/cli/main.mjs run "Check jj status and summarize what changed" --provider openai --workspace <jj-repo> --json` | **Pass** — exit 0, 2 steps; `jj_status` reported the uncommitted `notes.txt`; `validationOk: true`; cache hit rate 0.84 on step 2 |
+| Recovery experiment | [`docs/recovery-experiment.md`](docs/recovery-experiment.md) | **Pass** — per-mutation rollback retained the good edit (1 vs 0); 4 verifier calls vs 1; external side effect survived in both scopes |
+
+The live row requires `JJH_API_KEY`; its session log stays under `~/.jjh/sessions/` and is not
+committed. The recovery experiment is offline (`--provider mock`) and reproducible from the
+documented commands.
+
 ## Remaining risks
 
 - **Low — jj workspace prerequisites.** Live jj demos need a colocated jj workspace (`.jj` present), not a plain git clone. Automatically initializing a repository would mutate the workspace, so it is not done implicitly. Follow-up: use the demo setup above; if `jj` is not on `PATH`, pass `--jj-bin` or set `JJH_JJ_BIN`.
