@@ -1,0 +1,101 @@
+// `jjh doctor`: environment checks. Every external effect (process spawn, network, fs probe) is
+// injectable so the checks are unit-testable; defaults hit the real system.
+import { spawnSync } from 'node:child_process';
+import { accessSync, constants as fsConstants, existsSync } from 'node:fs';
+import { join } from 'node:path';
+
+export const MIN_NODE_MAJOR = 24;
+
+const ok = (name, detail) => ({ name, status: 'ok', detail });
+const warn = (name, detail) => ({ name, status: 'warn', detail });
+const fail = (name, detail) => ({ name, status: 'fail', detail });
+const skip = (name, detail) => ({ name, status: 'skip', detail });
+
+function defaultRun(command, args, { env, timeoutMs = 5000 } = {}) {
+  const res = spawnSync(command, args, { encoding: 'utf8', timeout: timeoutMs, env });
+  return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '', error: res.error };
+}
+
+export function checkNode(version = process.versions.node) {
+  const major = Number(version.split('.')[0]);
+  return major >= MIN_NODE_MAJOR
+    ? ok('node', `v${version}`)
+    : fail('node', `v${version}; jjh requires Node ${MIN_NODE_MAJOR}+`);
+}
+
+export function checkJj(config, run) {
+  const res = run(config.jjBin, ['--version'], { env: config.childEnv });
+  if (res.error || res.status !== 0) {
+    const why = res.error?.code === 'ENOENT' ? 'not found' : (res.stderr || res.error?.message || `exit ${res.status}`).trim();
+    return fail('jj', `${config.jjBin}: ${why} (install jj, or set --jj-bin / JJH_JJ_BIN)`);
+  }
+  return ok('jj', `${config.jjBin}: ${res.stdout.trim()}`);
+}
+
+export function checkWorkspace(config, exists = existsSync) {
+  return exists(join(config.workspaceRoot, '.jj'))
+    ? ok('workspace', `${config.workspaceRoot} has a jj workspace`)
+    : warn('workspace', `${config.workspaceRoot} has no .jj directory; jj_* tools need a colocated jj workspace`);
+}
+
+export function checkDocker(config, run) {
+  const needed = config.sandbox === 'docker';
+  const res = run(config.dockerBin, ['version', '--format', '{{.Server.Version}}'], { env: config.childEnv, timeoutMs: 10000 });
+  if (res.error || res.status !== 0) {
+    const detail = `${config.dockerBin}: daemon not reachable`;
+    return needed ? fail('docker', `${detail} (--sandbox docker is selected)`) : warn('docker', `${detail} (only needed for --sandbox docker)`);
+  }
+  return ok('docker', `server ${res.stdout.trim()}`);
+}
+
+export function checkSessionDir(config, access = accessSync, exists = existsSync) {
+  const dir = config.sessionDir;
+  if (!exists(dir)) return ok('session-dir', `${dir} (will be created on first run)`);
+  try {
+    access(dir, fsConstants.W_OK);
+    return ok('session-dir', `${dir} is writable`);
+  } catch {
+    return fail('session-dir', `${dir} is not writable`);
+  }
+}
+
+// Model-listing endpoints are free and need only the key, so they validate a key without spending tokens.
+function keyProbe(config) {
+  if (config.provider === 'anthropic') {
+    return {
+      url: `${config.baseUrl.replace(/\/+$/, '')}/v1/models`,
+      headers: { 'x-api-key': config.apiKey, 'anthropic-version': '2023-06-01' },
+    };
+  }
+  return { url: `${config.baseUrl.replace(/\/+$/, '')}/models`, headers: { authorization: `Bearer ${config.apiKey}` } };
+}
+
+export async function checkApiKey(config, { online = false, fetchImpl = globalThis.fetch, timeoutMs = 10000 } = {}) {
+  if (config.provider !== 'openai' && config.provider !== 'anthropic') {
+    return skip('api-key', `provider ${config.provider} needs no key (pass --provider openai|anthropic to check one)`);
+  }
+  if (!config.apiKey) return fail('api-key', `no key for ${config.provider} (set JJH_API_KEY or the provider key)`);
+  if (!online) return ok('api-key', 'present (pass --online to validate it against the provider)');
+  const { url, headers } = keyProbe(config);
+  try {
+    const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+    if (res.status === 401 || res.status === 403) return fail('api-key', `rejected by ${url} (HTTP ${res.status})`);
+    if (!res.ok) return warn('api-key', `${url} answered HTTP ${res.status}; key not confirmed`);
+    return ok('api-key', `accepted by ${url}`);
+  } catch (err) {
+    return warn('api-key', `could not reach ${url}: ${err.name === 'TimeoutError' ? 'timed out' : err.message}`);
+  }
+}
+
+/** Run every check. `ok` is false when any check failed; warnings and skips do not fail the run. */
+export async function runDoctor(config, { online = false, run = defaultRun, fetchImpl, nodeVersion } = {}) {
+  const checks = [
+    checkNode(nodeVersion),
+    checkJj(config, run),
+    checkWorkspace(config),
+    checkDocker(config, run),
+    checkSessionDir(config),
+    await checkApiKey(config, { online, fetchImpl }),
+  ];
+  return { ok: checks.every((c) => c.status !== 'fail'), checks };
+}
