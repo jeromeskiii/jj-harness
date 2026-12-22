@@ -125,24 +125,36 @@ export function createToolRegistry(tools) {
         // so callers do not see a misleading ok:true around a failed command.
         const timedOut = result?.timedOut === true;
         const aborted = result?.aborted === true;
-        const nonzero =
-          typeof result?.exitCode === 'number' && result.exitCode !== 0;
+        const signaled = result?.signal != null;
+        const exitCode = result?.exitCode;
+        const hasExit = Object.hasOwn(result ?? {}, 'exitCode');
+        const nonzero = hasExit && typeof exitCode === 'number' && exitCode !== 0;
+        // A null exit code means the child never exited normally (aborted or killed by a signal).
+        // jj_* tools surface only exitCode/timedOut, so this is how an interrupted jj command is
+        // detected; do not let it read as ok:true.
+        const abnormal = hasExit && exitCode == null && !timedOut && !aborted && !signaled;
         const markedFailed = result?.ok === false;
-        if (timedOut || aborted || nonzero || markedFailed) {
+        if (timedOut || aborted || signaled || nonzero || abnormal || markedFailed) {
           const code = timedOut
             ? 'PROCESS_TIMEOUT'
             : aborted
               ? TOOL_CODES.ABORTED
-              : nonzero
-                ? 'PROCESS_EXIT_NONZERO'
-                : result?.error?.code ?? TOOL_CODES.EXECUTION_FAILED;
+              : signaled
+                ? 'PROCESS_SIGNALED'
+                : nonzero
+                  ? 'PROCESS_EXIT_NONZERO'
+                  : result?.error?.code ?? TOOL_CODES.EXECUTION_FAILED;
           const message = timedOut
             ? 'process timed out'
             : aborted
               ? 'process aborted'
-              : nonzero
-                ? `process exited with code ${result.exitCode}`
-                : result?.error?.message ?? 'tool reported failure';
+              : signaled
+                ? `process terminated by signal ${result.signal}`
+                : nonzero
+                  ? `process exited with code ${exitCode}`
+                  : abnormal
+                    ? 'process ended without a normal exit code'
+                    : result?.error?.message ?? 'tool reported failure';
           return {
             ok: false,
             isError: true,

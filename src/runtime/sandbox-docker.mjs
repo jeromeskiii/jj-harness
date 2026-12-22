@@ -156,7 +156,7 @@ export class DockerProcess {
     if (result.spawnError) {
       throw new ProcessError('PROCESS_SPAWN_FAILED', `failed to spawn docker: ${result.spawnError.message}`);
     }
-    if (result.timedOut || result.aborted) {
+    if ((result.timedOut || result.aborted) && result.pid != null) {
       // Best effort container cleanup; docker client group was already signalled.
       try {
         const cleanup = this.spawnFn(this.dockerBin, ['kill', name], { stdio: 'ignore' });

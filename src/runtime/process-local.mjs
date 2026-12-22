@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process';
 import { accessSync, constants as fsConstants, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 
 export class ProcessError extends Error {
   constructor(code, message, details) {
@@ -96,6 +97,24 @@ export function spawnCapture({
   spawnFn = spawn,
 }) {
   return new Promise((resolvePromise) => {
+    // Never start a child for an already-aborted request: a kill-after-spawn race could let a
+    // command run after the user already aborted (e.g. SIGINT arriving between tool calls).
+    if (signal?.aborted) {
+      resolvePromise({
+        spawnError: null,
+        exitCode: null,
+        signal: null,
+        stdout: '',
+        stderr: '',
+        timedOut: false,
+        aborted: true,
+        durationMs: 0,
+        truncated: { stdout: false, stderr: false },
+        totalBytes: { stdout: 0, stderr: 0 },
+        pid: null,
+      });
+      return;
+    }
     const started = Date.now();
     let child;
     try {
@@ -174,26 +193,26 @@ export function spawnCapture({
       timeoutTimer = setTimeout(() => terminate('timeout'), timeoutMs);
     }
 
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
     child.stdout?.on('data', (chunk) => {
       stdoutBytes += chunk.length;
-      if (stdout.length < maxBufferBytes) {
-        const remaining = maxBufferBytes - stdout.length;
-        const str = chunk.toString('utf8');
-        if (Buffer.byteLength(str) > remaining) truncatedStdout = true;
-        stdout += str.slice(0, remaining);
-      } else {
+      if (truncatedStdout) return;
+      stdout += stdoutDecoder.write(chunk);
+      // The cap is a byte budget, not a UTF-16 character count: multibyte output must not be
+      // allowed to exceed maxBufferBytes (previously up to the size of a chunk per cap unit).
+      if (Buffer.byteLength(stdout, 'utf8') > maxBufferBytes) {
         truncatedStdout = true;
+        stdout = Buffer.from(stdout, 'utf8').subarray(0, maxBufferBytes).toString('utf8');
       }
     });
     child.stderr?.on('data', (chunk) => {
       stderrBytes += chunk.length;
-      if (stderr.length < maxBufferBytes) {
-        const remaining = maxBufferBytes - stderr.length;
-        const str = chunk.toString('utf8');
-        if (Buffer.byteLength(str) > remaining) truncatedStderr = true;
-        stderr += str.slice(0, remaining);
-      } else {
+      if (truncatedStderr) return;
+      stderr += stderrDecoder.write(chunk);
+      if (Buffer.byteLength(stderr, 'utf8') > maxBufferBytes) {
         truncatedStderr = true;
+        stderr = Buffer.from(stderr, 'utf8').subarray(0, maxBufferBytes).toString('utf8');
       }
     });
     child.on('error', (err) => {

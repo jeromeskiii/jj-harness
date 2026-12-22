@@ -267,6 +267,47 @@ test('S1 Process seam: timeout kills the whole process group', async () => {
   assert.equal(existsSync(marker), false, 'grandchild should be killed with the process group');
 });
 
+test('S1 Process seam: an already-aborted request never spawns the child', async () => {
+  const root = tempWorkspace();
+  let spawned = 0;
+  const spawnFn = () => {
+    spawned++;
+    throw new Error('spawn must not be called after abort');
+  };
+  const proc = new LocalProcess({
+    root,
+    allowlist: ['node'],
+    env: { PATH: NODE_PATH, HOME: root },
+    spawnFn,
+  });
+  const controller = new AbortController();
+  controller.abort();
+  const out = await proc.exec({ argv: [process.execPath, '-e', '1'], signal: controller.signal });
+  assert.equal(spawned, 0);
+  assert.equal(out.aborted, true);
+  assert.equal(out.exitCode, null);
+});
+
+test('S1 Process seam: multibyte stdout respects the maxBufferBytes byte cap', async () => {
+  const root = tempWorkspace();
+  const proc = new LocalProcess({
+    root,
+    allowlist: ['node'],
+    env: { PATH: NODE_PATH, HOME: root },
+    maxBufferBytes: 1024,
+  });
+  const emoji = '😀'.repeat(1000); // 4000 UTF-8 bytes
+  const over = await proc.exec({ argv: [process.execPath, '-e', `process.stdout.write(${JSON.stringify(emoji)})`] });
+  assert.equal(over.truncated.stdout, true);
+  assert.ok(Buffer.byteLength(over.stdout, 'utf8') <= 1024, 'stdout must stay within the byte cap');
+
+  // Under the cap, multibyte text round-trips intact.
+  const short = '😀'.repeat(10); // 40 bytes
+  const under = await proc.exec({ argv: [process.execPath, '-e', `process.stdout.write(${JSON.stringify(short)})`] });
+  assert.equal(under.truncated.stdout, false);
+  assert.equal(under.stdout, short);
+});
+
 test('Week 4: Docker sandbox sits behind the Process seam; tools unchanged', async () => {
   const root = tempWorkspace();
   const fakeDocker = join(root, 'fake-docker.sh');
