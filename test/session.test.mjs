@@ -164,6 +164,15 @@ test('K2: repairToolPairing synthesizes an aborted tool_result for dangling call
   assert.equal(repairToolPairing(log).length, 0);
 });
 
+test('D1: SessionLog.create refuses to overwrite an existing session file', () => {
+  const path = join(makeTempDir('jjh-session-'), 'session.jsonl');
+  SessionLog.create({ path, workspaceRoot: '/tmp/ws', redact: (v) => v });
+  assert.throws(
+    () => SessionLog.create({ path, workspaceRoot: '/tmp/ws', redact: (v) => v }),
+    (err) => err.code === 'SESSION_EXISTS',
+  );
+});
+
 test('D1 retention: 7d raw streams, 30d tool results, 1y skeleton, 90d pin expiry', () => {
   const created = Date.parse('2026-01-01T00:00:00.000Z');
   const header = {
