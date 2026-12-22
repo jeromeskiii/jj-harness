@@ -44,7 +44,8 @@ const BOOLEAN = new Set([
   'jj-snapshot',
   'rollback-on-verify-fail',
 ]);
-const MULTI = new Set(['pin', 'grant', 'require-tool']);
+// `--grant` was accepted but never read by the CLI (grants are session events), so it is now unknown.
+const MULTI = new Set(['pin', 'require-tool']);
 const VALUE = new Set([
   'workspace', 'session', 'resume', 'provider', 'fixture', 'record', 'model', 'api-key', 'base-url',
   'max-attempts', 'base-delay-ms', 'context-window', 'compaction-margin', 'recent-turns',
@@ -57,7 +58,7 @@ const PROVIDERS = new Set(['mock', 'replay', 'openai', 'anthropic']);
 
 // A mistyped flag (--workspce, --max-step) would otherwise be dropped silently and the run would
 // proceed with defaults, so unknown options are a usage error.
-function assertKnownOptions(opts) {
+export function assertKnownOptions(opts) {
   for (const name of Object.keys(opts)) {
     if (name === '_' || BOOLEAN.has(name) || MULTI.has(name) || VALUE.has(name)) continue;
     throw new CliError(`unknown option --${name} (see jjh --help)`);
@@ -68,6 +69,10 @@ function assertKnownOptions(opts) {
   for (const name of VALUE) {
     if (name !== 'retention' && opts[name] === true) throw new CliError(`--${name} requires a value`);
   }
+  // Same for repeatable options: a bare `--pin` is stored as [true].
+  for (const name of MULTI) {
+    if (opts[name]?.includes(true)) throw new CliError(`--${name} requires a value`);
+  }
   // An empty value is just as dangerous for options that gate behavior: the consumers test truthiness,
   // so `--verify-argv ""` would silently skip verification and `--exec-allowlist ""` would silently
   // widen to the default allowlist.
@@ -77,9 +82,11 @@ function assertKnownOptions(opts) {
 }
 
 // run/chat take no single-dash flags. `-api-key sk-...` or a typographic dash would otherwise be sent to
-// the model as prompt text. Arguments after `--` are literal. The message never echoes a value.
-const DASH_LIKE = /^[-\u2010-\u2015\u2212]./u;
-function assertNoStrayFlags(opts) {
+// the model as prompt text. Only flag-shaped tokens are rejected (dash(es), a letter, then word characters,
+// optionally `=value`, no spaces), so prompts like "- list files" or "-5 is negative" still work.
+// Arguments after `--` are literal. The message never echoes a value.
+const DASH_LIKE = /^[-\u2010-\u2015\u2212]+[A-Za-z][\w-]*(?:=.*)?$/su;
+export function assertNoStrayFlags(opts) {
   const literalFrom = opts.literalFrom ?? opts._.length;
   for (const arg of opts._.slice(1, literalFrom)) {
     if (DASH_LIKE.test(arg)) {
@@ -98,7 +105,7 @@ function assertProvider(opts) {
   }
 }
 
-class CliError extends Error {
+export class CliError extends Error {
   constructor(message, exit = EXIT.USAGE, code = 'CLI_USAGE') {
     super(message);
     this.exit = exit;
@@ -106,7 +113,7 @@ class CliError extends Error {
   }
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const options = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -181,7 +188,7 @@ function makeApprovalPrompt({ yes = false, autoWrite = false, autoExec = false, 
 
 // Error text can carry upstream response bodies or file snippets, so it passes through the same
 // redactor as the session log before it reaches stderr, --json output or CI logs.
-function redactText(opts, text) {
+export function redactText(opts, text) {
   const message = String(text);
   try {
     return Config.load({
@@ -627,7 +634,7 @@ Run options:
 
 Exit codes: 0 ok, 1 run error, 2 usage/misconfiguration (missing --provider or API key, unknown option,
 option without a value, empty --verify-argv/--exec-allowlist/--script), 130 aborted.
-Options take a value as "--name value" or "--name=value". Put "--" before prompt text that begins with "-".
+Options take a value as "--name value" or "--name=value". Put "--" before a one-word prompt shaped like a flag.
 `;
 
 export async function main(argv = process.argv.slice(2), io = { stdout: process.stdout, stderr: process.stderr, stdin: process.stdin }) {
@@ -635,6 +642,10 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
   const command = opts._[0] ?? (opts.version ? 'version' : opts.help ? 'help' : undefined);
   try {
     assertKnownOptions(opts);
+    if (opts.help === true && command !== 'help') {
+      writeLine(io, HELP);
+      return EXIT.OK;
+    }
     if (command === 'run' || command === 'chat') {
       assertProvider(opts);
       assertNoStrayFlags(opts);

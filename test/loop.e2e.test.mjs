@@ -9,7 +9,7 @@ import { Readable } from 'node:stream';
 
 import { fileURLToPath } from 'node:url';
 
-import { main } from '../src/cli/main.mjs';
+import { main, redactText } from '../src/cli/main.mjs';
 import { createRuntime } from '../src/runtime/wire.mjs';
 import { deriveMessages, validateReplay } from '../src/session/derive.mjs';
 import { findDanglingToolCalls } from '../src/session/repair.mjs';
@@ -773,6 +773,120 @@ test('cli: misconfiguration fails fast with exit 2 before any session or request
   }
 });
 
+// Runs the CLI with --json and returns the exit code, captured output and the prompt text the session logged.
+async function runWithPrompt(ws, argv, afterDoubleDash = []) {
+  const cap = captureIo();
+  const tail = afterDoubleDash.length ? ['--', ...afterDoubleDash] : [];
+  const exit = await main([...argv, '--workspace', ws, '--session-dir', join(ws, 'sessions'), '--json', ...tail], cap.io);
+  const header = cap.out.map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l)).find((r) => r.type === 'session');
+  const entries = header
+    ? readFileSync(header.path, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    : [];
+  const prompt = entries.find((e) => e.type === 'user/input')?.data?.text;
+  const final = cap.out.map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l)).find((r) => r.type === 'final');
+  return { exit, cap, prompt, final };
+}
+
+test('cli: prompts that merely start with a dash are accepted; flag-shaped dashes and valueless repeatables are not', async () => {
+  const ws = tempWs('jjh-dash-');
+  try {
+    for (const text of ['- list files', '-5 is negative', '-fix the bug', '\u2014 summarize this']) {
+      const res = await runWithPrompt(ws, ['run', text, '--provider', 'mock']);
+      assert.equal(res.exit, 0, text);
+      assert.equal(res.prompt, text, 'the prompt reaches the session unchanged');
+    }
+    // After `--` everything is literal, including things that look like flags.
+    const literal = await runWithPrompt(ws, ['run', '--provider', 'mock'], ['-fix', 'the', '--json']);
+    assert.equal(literal.exit, 0);
+    assert.equal(literal.prompt, '-fix the --json');
+
+    for (const stray of ['-api-key', '-y', '\u2014yes', '--x', '-apikey=sk-livesecret0123456789']) {
+      const res = await runWithPrompt(ws, ['run', 'x', stray, '--provider', 'mock']);
+      assert.equal(res.exit, 2, stray);
+    }
+
+    // A bare repeatable option is stored as [true]; --grant was never read by the CLI and is now unknown.
+    for (const flag of ['--pin', '--require-tool']) {
+      const res = await runWithPrompt(ws, ['run', 'x', '--provider', 'mock', flag]);
+      assert.equal(res.exit, 2, flag);
+      assert.match(res.cap.stdoutText(), new RegExp(`${flag} requires a value`), flag);
+    }
+    const grant = await runWithPrompt(ws, ['run', 'x', '--provider', 'mock', '--grant', 'fs_write']);
+    assert.equal(grant.exit, 2);
+    assert.match(grant.cap.stdoutText(), /unknown option --grant/);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('cli: a whitespace-only API key is rejected before any session or request', async () => {
+  const ws = tempWs('jjh-blankkey-');
+  const saved = { JJH_API_KEY: process.env.JJH_API_KEY, OPENAI_API_KEY: process.env.OPENAI_API_KEY };
+  delete process.env.JJH_API_KEY;
+  delete process.env.OPENAI_API_KEY;
+  try {
+    for (const key of [' ', '\t ']) {
+      const res = await runWithPrompt(ws, ['run', 'x', '--provider', 'openai', '--api-key', key, '--base-url', 'http://127.0.0.1:9']);
+      assert.equal(res.exit, 2, JSON.stringify(key));
+      assert.match(res.cap.stdoutText(), /requires an API key/);
+    }
+    assert.equal(existsSync(join(ws, 'sessions')), false);
+
+    // chat takes the same guard, closes its readline and does not hang on EOF.
+    const cap = captureIo();
+    cap.io.stdin = scriptedStdin([]);
+    assert.equal(await main(['chat', '--provider', 'openai', '--workspace', ws, '--session-dir', join(ws, 'sessions')], cap.io), 2);
+    assert.match(cap.stderrText(), /requires an API key/);
+    assert.equal(existsSync(join(ws, 'sessions')), false);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('cli: --verify-argv accepts a plain command and the camelCase alias; --help works on run and chat', async () => {
+  const ws = tempWs('jjh-verifyargv-');
+  try {
+    for (const flag of ['--verify-argv', '--verifyArgv']) {
+      const res = await runWithPrompt(ws, ['run', 'x', '--provider', 'mock', flag, 'node -v']);
+      assert.equal(res.exit, 0, flag);
+      assert.equal(res.final.verification.status, 'not_run', `${flag}: verification is configured, not silently dropped`);
+    }
+    const unset = await runWithPrompt(ws, ['run', 'x', '--provider', 'mock']);
+    assert.equal(unset.final.verification, null);
+
+    for (const argv of [['run', '--help'], ['chat', '--help'], ['--help']]) {
+      const cap = captureIo();
+      assert.equal(await main(argv, cap.io), 0, argv.join(' '));
+      assert.match(cap.stdoutText(), /Usage:/);
+    }
+    const bogus = captureIo();
+    assert.equal(await main(['run', '--help', '--bogus'], bogus.io), 2, 'unknown options still win over --help');
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('cli: redactText scrubs known and pattern secrets, and still scrubs patterns when Config cannot load', () => {
+  const known = redactText({ 'api-key': 'plainsecret-98765' }, 'upstream said plainsecret-98765 / Bearer abcdefgh12345678');
+  assert.doesNotMatch(known, /plainsecret-98765|abcdefgh12345678/);
+
+  const saved = process.env.JJH_RETENTION_POLICY;
+  process.env.JJH_RETENTION_POLICY = '{not json';
+  try {
+    const fallback = redactText({}, 'Authorization: Bearer abcdefgh12345678 and sk-abcdefgh12345678');
+    assert.doesNotMatch(fallback, /abcdefgh12345678/);
+    assert.match(fallback, /REDACTED/);
+    assert.equal(redactText({}, null), 'null', 'non-strings are stringified, not thrown on');
+  } finally {
+    if (saved === undefined) delete process.env.JJH_RETENTION_POLICY;
+    else process.env.JJH_RETENTION_POLICY = saved;
+  }
+});
+
 test('cli: error output is redacted before it reaches stderr or --json', async () => {
   const ws = tempWs('jjh-redact-');
   const secret = 'topsecretvalue-4821';
@@ -793,6 +907,12 @@ test('cli: error output is redacted before it reaches stderr or --json', async (
       assert.match(everything, /auth failed|401/, 'the upstream error still surfaces');
       assert.doesNotMatch(everything, new RegExp(secret), `json=${json}: key must not appear in CLI output`);
     }
+    // The chat error handlers share the same redaction.
+    const chat = captureIo();
+    chat.io.stdin = scriptedStdin(['hello\n', '/exit\n']);
+    await main(['chat', '--provider', 'openai', '--api-key', secret, '--base-url', baseUrl, '--max-attempts', '1',
+      '--workspace', ws, '--session-dir', join(ws, 'sessions-chat')], chat.io);
+    assert.doesNotMatch(chat.stderrText() + chat.stdoutText(), new RegExp(secret), 'chat output must not contain the key');
   } finally {
     await new Promise((resolve) => server.close(resolve));
     rmSync(ws, { recursive: true, force: true });
