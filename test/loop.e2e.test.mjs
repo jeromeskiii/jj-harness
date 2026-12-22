@@ -388,6 +388,25 @@ test('D3 beforeStop: stopping is a decision — post-edit verification continuat
   assert.equal(validateReplay(rt.session.entries()).ok, true);
 });
 
+test('a truncated (length) reply never executes its tool calls', async () => {
+  const ws = tempWs('jjh-length-tool-');
+  const rt = createRuntime({
+    workspaceRoot: ws,
+    provider: 'mock',
+    script: [
+      { kind: 'stream', toolCalls: [{ id: 'w', name: 'fs_write', argsRaw: JSON.stringify({ path: 'a.txt', content: 'partial' }) }], finishReason: 'length' },
+      { kind: 'stream', text: 'unused' },
+    ],
+    sessionPath: join(ws, 's.jsonl'),
+    approvalPrompt: async () => 'allow_tool',
+  });
+  const res = await rt.run({ text: 'write' });
+  assert.equal(res.stopReason, 'length');
+  assert.equal(res.ok, false);
+  assert.equal(existsSync(join(ws, 'a.txt')), false, 'truncated tool calls must not execute');
+  assert.equal(validateReplay(rt.session.entries()).ok, true);
+});
+
 test('jj integration: read-only status/diff auto-approve, checkpoint gates per call, side effects confined', { skip: !HAS_JJ }, async () => {
   const repo = tempWs('jjh-jj-');
   const jj = (args) => spawnSync(JJ_BIN, args, { cwd: repo, encoding: 'utf8' });
