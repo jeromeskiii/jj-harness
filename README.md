@@ -56,7 +56,7 @@ src/runtime/   composition root + hooks: beforeStep (assembly/injection/compacti
 src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes; `chat` is a thin readline REPL over the same runtime
 fixtures/      K3 golden fixture (versioned against prompt template; secrets scrubbed at capture)
 scripts/       record-fixtures.mjs, smoke.mjs, build-dist.mjs
-test/          149 node:test cases (`npm test`) covering Week 1–4 acceptance, FIND-1, CLI option parsing, jj integration, hardening + static import/env gates
+test/          153 node:test cases (`npm test`) covering Week 1–4 acceptance, FIND-1, CLI option parsing, jj integration, hardening + static import/env gates
 ```
 
 Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/runtime/config.mjs` reads `process.env`.
@@ -100,7 +100,7 @@ The seed lives in `.blarc` so release builds are reproducible.
 
 Built for jj repositories specifically:
 
-- `jj_status` (read-only, auto-approved), `jj_diff` (read-only, auto-approved), `jj_log` (read-only, auto-approved), `jj_show` (read-only, auto-approved: one revision's description and diff), `jj_checkpoint` (`jj new -m <msg>`, process tier — always gated), `jj_undo` (`jj op restore <opId>` / `jj undo`, process tier — always gated).
+- `jj_status` (read-only, auto-approved), `jj_diff` (read-only, auto-approved), `jj_log` (read-only, auto-approved), `jj_show` (read-only, auto-approved: one revision's description and diff), `jj_conflict_hunks` (read-only, auto-approved: parses a conflicted workspace file's jj markers — diff, snapshot or git style — into structured hunks with sections `side`/`base`/`diff` and labels; use `jj_status` to find conflicted paths and `fs_edit` to resolve), `jj_describe` (`jj describe --message=<msg> [-r=<revset>]`, process tier — gated per call; the revset must resolve to exactly one revision, and `jj_undo` can restore it), `jj_checkpoint` (`jj new -m <msg>`, process tier — always gated), `jj_undo` (`jj op restore <opId>` / `jj undo`, process tier — always gated).
 - `jj_log` and `jj_show` accept `ignoreWorkingCopy: true` (`--ignore-working-copy`): no working-copy snapshot and no snapshot churn, at the price of a possibly stale `@`. `jj_status` and `jj_diff` deliberately do not offer it because they must see current edits.
 - `jj` binary resolution: `--jj-bin` → `JJH_JJ_BIN` → `jj` on `PATH`. An explicit `--jj-bin` / `JJH_JJ_BIN` path that does not exist is a usage error (exit 2), never a silent fallback to `PATH`; a bare name is looked up on `PATH`. `jjh doctor` reports the resolved binary and its version.
 - Pre-mutation op-log snapshots & rollback: pass `--jj-snapshot` to record the pre-mutation `jj` operation ID (`jj/snapshot`), or `--rollback-on-verify-fail` with `--verify-argv` to automatically `jj op restore` (`jj/rollback`) if verification exhausts its budget or the run aborts.

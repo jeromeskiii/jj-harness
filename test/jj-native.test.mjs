@@ -10,7 +10,7 @@ import { makeTempDir } from './tmp-helper.mjs';
 import { createRuntime } from '../src/runtime/wire.mjs';
 import { validateReplay } from '../src/session/derive.mjs';
 import { pendingCheckpoints } from '../src/session/jj-checkpoints.mjs';
-import { parseConflictList, parseConflictedRevisions } from '../src/tools/jj.mjs';
+import { describeArgv, parseConflictHunks, parseConflictList, parseConflictedRevisions } from '../src/tools/jj.mjs';
 
 const JJ_BIN = process.env.JJH_JJ_BIN || 'jj';
 const HAS_JJ = spawnSync(JJ_BIN, ['--version']).status === 0;
@@ -241,6 +241,133 @@ test('jj_status surfaces conflicts as structured fields, and reports a clean tre
     assert.match(conflicted, /"hasConflicts":true/);
     assert.match(conflicted, /"conflicts":\[\{"description":"2-sided conflict","path":"c\.txt"\}\]/);
     assert.match(conflicted, /"conflictedRevisions":\[\{"changeId":"[a-z]+","description":"right"\}\]/);
+  } finally {
+    cleanup();
+  }
+});
+
+// Real jj 0.48 output for a 2-sided conflict in each ui.conflict-marker-style.
+const DIFF_STYLE = `one
+<<<<<<< conflict 1 of 2
+%%%%%%% diff from: kzprvyql 72c2fe80 "base"
+${'\\'.repeat(7)}        to: ktrknswr 402084c2 "sideb"
+-two
++TWO-b
++++++++ zvunonlu 3d030ad8 "sidea"
+TWO-a
+>>>>>>> conflict 1 of 2 ends
+three
+`;
+const SNAPSHOT_STYLE = `one
+<<<<<<< conflict 1 of 1
++++++++ ktrknswr 402084c2 "sideb"
+TWO-b
+------- kzprvyql 72c2fe80 "base"
+two
++++++++ zvunonlu 3d030ad8 "sidea"
+TWO-a
+>>>>>>> conflict 1 of 1 ends
+three
+`;
+const GIT_STYLE = `one
+<<<<<<< ktrknswr 402084c2 "sideb"
+TWO-b
+||||||| kzprvyql 72c2fe80 "base"
+two
+=======
+TWO-a
+>>>>>>> zvunonlu 3d030ad8 "sidea"
+three
+`;
+
+test('parseConflictHunks: jj diff, snapshot and git marker styles become structured sections', () => {
+  const [diff] = parseConflictHunks(DIFF_STYLE);
+  assert.deepEqual([diff.index, diff.startLine, diff.endLine, diff.style, diff.label], [1, 2, 9, 'jj', 'conflict 1 of 2']);
+  assert.deepEqual(diff.sections, [
+    { kind: 'diff', label: 'kzprvyql 72c2fe80 "base"', from: 'kzprvyql 72c2fe80 "base"', to: 'ktrknswr 402084c2 "sideb"', lines: ['-two', '+TWO-b'] },
+    { kind: 'side', label: 'zvunonlu 3d030ad8 "sidea"', lines: ['TWO-a'] },
+  ]);
+
+  const [snap] = parseConflictHunks(SNAPSHOT_STYLE);
+  assert.deepEqual(snap.sections.map((x) => [x.kind, x.lines.join('|')]), [['side', 'TWO-b'], ['base', 'two'], ['side', 'TWO-a']]);
+  assert.equal(snap.sections[1].label, 'kzprvyql 72c2fe80 "base"');
+
+  const [git] = parseConflictHunks(GIT_STYLE);
+  assert.equal(git.style, 'git');
+  assert.deepEqual(git.sections.map((x) => [x.kind, x.label, x.lines.join('|')]), [
+    ['side', 'ktrknswr 402084c2 "sideb"', 'TWO-b'],
+    ['base', 'kzprvyql 72c2fe80 "base"', 'two'],
+    ['side', 'zvunonlu 3d030ad8 "sidea"', 'TWO-a'],
+  ]);
+});
+
+test('parseConflictHunks: multiple hunks, longer markers, unterminated hunks and non-conflict text', () => {
+  const two = parseConflictHunks(`${GIT_STYLE}${GIT_STYLE}`);
+  assert.deepEqual(two.map((h) => [h.index, h.startLine]), [[1, 2], [2, 11]]);
+
+  // jj lengthens markers when the content itself contains marker-like lines: shorter ones are content.
+  const long = parseConflictHunks('<<<<<<<<< conflict 1 of 1\n+++++++++ side\n<<<<<<< not a marker\n=======\n>>>>>>> nor this\n>>>>>>>>> conflict 1 of 1 ends\n');
+  assert.equal(long.length, 1);
+  assert.deepEqual(long[0].sections[0].lines, ['<<<<<<< not a marker', '=======', '>>>>>>> nor this']);
+
+  const open = parseConflictHunks('<<<<<<< a\nx\n=======\ny\n');
+  assert.equal(open[0].unterminated, true);
+
+  assert.deepEqual(parseConflictHunks('# Title\n=======\nplain text\n'), []);
+  assert.deepEqual(parseConflictHunks(''), []);
+  assert.deepEqual(parseConflictHunks(undefined), []);
+});
+
+test('describeArgv: single --message token so a leading dash cannot become a flag; revset only when given', () => {
+  const ctx = { config: { jjBin: 'jj' } };
+  assert.deepEqual(describeArgv({ message: '--help' }, ctx), ['jj', '--no-pager', '--color=never', 'describe', '--message=--help']);
+  assert.deepEqual(describeArgv({ message: 'm', revset: '@-' }, ctx), ['jj', '--no-pager', '--color=never', 'describe', '--message=m', '-r=@-']);
+});
+
+test('jj_conflict_hunks reads a real conflicted file; jj_describe is gated, rewrites one revision, rejects multi-revision revsets', { skip: !HAS_JJ }, async () => {
+  const { repo, sessionDir, jj, cleanup } = initRepo();
+  try {
+    writeFileSync(join(repo, 'c.txt'), 'A\n');
+    assert.equal(jj(['commit', '-m', 'base']).status, 0);
+    writeFileSync(join(repo, 'c.txt'), 'L\n');
+    assert.equal(jj(['commit', '-m', 'left']).status, 0);
+    assert.equal(jj(['new', '-m', 'right', 'description(exact:"base\\n")']).status, 0);
+    writeFileSync(join(repo, 'c.txt'), 'R\n');
+    assert.equal(jj(['rebase', '-r', '@', '-d', 'description(exact:"left\\n")']).status, 0);
+
+    const prompts = [];
+    const rt = createRuntime({
+      workspaceRoot: repo,
+      jjBin: JJ_BIN,
+      execAllowlist: ['jj'],
+      provider: 'mock',
+      script: [
+        { kind: 'stream', toolCalls: [{ id: 'h1', name: 'jj_conflict_hunks', argsRaw: JSON.stringify({ path: 'c.txt' }) }] },
+        { kind: 'stream', toolCalls: [{ id: 'd0', name: 'jj_describe', argsRaw: JSON.stringify({ message: 'x', revset: 'all()' }) }] },
+        { kind: 'stream', toolCalls: [{ id: 'd1', name: 'jj_describe', argsRaw: JSON.stringify({ message: '--stat reworded' }) }] },
+        { kind: 'stream', toolCalls: [{ id: 'l1', name: 'jj_log', argsRaw: JSON.stringify({ limit: 1 }) }] },
+        { kind: 'stream', text: 'ok' },
+      ],
+      sessionPath: join(sessionDir, 'session.jsonl'),
+      approvalPrompt: async (req) => {
+        prompts.push([req.tier, req.tool]);
+        return 'allow_once';
+      },
+    });
+    const res = await rt.run({ text: 'resolve and describe' });
+    assert.equal(res.ok, true);
+    assert.deepEqual(prompts, [['process', 'jj_describe'], ['process', 'jj_describe']], 'hunks and log auto-approve; each describe is gated');
+
+    const results = rt.session.find('tool/result').map((e) => e.data);
+    const hunks = JSON.parse(results[0].content.replace(/^<[^>]+>\n|\n<\/tool_result>$/g, ''));
+    assert.equal(hunks.hunkCount, 1);
+    assert.equal(hunks.hunks[0].sections.length, 2, JSON.stringify(hunks.hunks[0]));
+    assert.equal(results[1].isError, true);
+    assert.match(results[1].content, /exactly one revision/);
+    assert.equal(results[2].isError, false);
+    assert.match(results[3].content, /--stat reworded/);
+    assert.equal(jj(['log', '--no-graph', '-r', '@', '-T', 'description']).stdout.trim(), '--stat reworded');
+    assert.equal(validateReplay(rt.session.entries()).ok, true);
   } finally {
     cleanup();
   }

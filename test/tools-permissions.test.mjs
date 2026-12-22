@@ -57,6 +57,8 @@ test('D2 Tools: schema validation, canonical JSON determinism, frozen tool schem
     'fs_read',
     'fs_write',
     'jj_checkpoint',
+    'jj_conflict_hunks',
+    'jj_describe',
     'jj_diff',
     'jj_log',
     'jj_show',
