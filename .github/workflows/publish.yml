@@ -26,6 +26,10 @@ jobs:
           version=$(node -p "require('./package.json').version")
           test "$RELEASE_TAG" = "v$version"
       - run: npm ci --no-audit --no-fund
+      - name: Install and build MCP adapter
+        run: |
+          (cd mcp-server && npm ci --no-audit --no-fund)
+          ./mcp-server/node_modules/.bin/tsc -p mcp-server/tsconfig.jjh.json
       - name: Install jj (pinned, checksum-verified)
         run: scripts/install-jj.sh
       - run: npm test

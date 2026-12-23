@@ -16,6 +16,10 @@ jobs:
           node-version: '24'
       - name: Install dev dependencies
         run: npm ci --no-audit --no-fund
+      - name: Install and build MCP adapter
+        run: |
+          (cd mcp-server && npm ci --no-audit --no-fund)
+          ./mcp-server/node_modules/.bin/tsc -p mcp-server/tsconfig.jjh.json
       - name: Install jj (pinned, checksum-verified)
         run: scripts/install-jj.sh
       - name: Pull Docker sandbox image & build jj sandbox image
@@ -44,6 +48,10 @@ jobs:
           node-version: '24'
       - name: Install dev dependencies
         run: npm ci --no-audit --no-fund
+      - name: Install and build MCP adapter
+        run: |
+          (cd mcp-server && npm ci --no-audit --no-fund)
+          ./mcp-server/node_modules/.bin/tsc -p mcp-server/tsconfig.jjh.json
       - name: Install jj (pinned, checksum-verified)
         run: scripts/install-jj.sh
       - name: Test suite
