@@ -1,0 +1,26 @@
+{
+  "route": "/slice",
+  "note": "CI goldens use the deterministic fixture driver. Live Playwright screenshots are not pinned because playwright is not a harness dependency.",
+  "frames": [
+    {
+      "route": "/slice",
+      "viewport": 320,
+      "sha256": "1c577afac08f151778175ba59d65d3980b8493a295dcbf58e4b182ca97582d49"
+    },
+    {
+      "route": "/slice",
+      "viewport": 768,
+      "sha256": "61b06fde6c64108d96f2325ef3b0611995b08fea771c243ab317e5b6d678b045"
+    },
+    {
+      "route": "/slice",
+      "viewport": 1280,
+      "sha256": "c93640c0920d9520f763d29c0dfbf5ad4c93230788dd75249ac4463bea15ab31"
+    },
+    {
+      "route": "/slice",
+      "viewport": 1920,
+      "sha256": "faa41f694aefed3e18fb677f0f87a8dd696e632d361b8fc55510bf2a208d57c2"
+    }
+  ]
+}
