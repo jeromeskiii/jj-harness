@@ -1,4 +1,4 @@
-// Narrow jj-harness adapter: emit MutationEvent only. Never emit DesignReport.
+// Narrow jj-harness consumer: read emitted MutationEvent. Never emit DesignReport.
 // jj-harness has no product route table, so routes stay empty.
 export function mutationFromJjSession({
   sessionId,
@@ -6,6 +6,9 @@ export function mutationFromJjSession({
   rev,
   events = [],
 } = {}) {
+  const emitted = events.filter((event) => event.type === 'mutation').map((event) => event.data);
+  if (emitted.length) return emitted.at(-1);
+
   const files = [];
   const seen = new Set();
   for (const event of events) {
@@ -27,4 +30,8 @@ export function mutationFromJjSession({
     files,
     routes: [],
   };
+}
+
+export function mutationEventsFromJjSession(events = []) {
+  return events.filter((event) => event.type === 'mutation').map((event) => event.data);
 }
