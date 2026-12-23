@@ -1,0 +1,19 @@
+{
+  "personality": {
+    "value": "quiet utility",
+    "check": "spacing-scale"
+  },
+  "density": {
+    "value": "compact",
+    "check": "spacing-scale"
+  },
+  "hierarchy": {
+    "value": "one primary action",
+    "criticRule": "primary-action-count"
+  },
+  "avoid": {
+    "value": ["decorative cards", "raw hex"],
+    "check": "raw-color",
+    "criticRule": "decorative-card"
+  }
+}
