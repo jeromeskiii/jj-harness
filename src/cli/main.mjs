@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { createRuntime } from '../runtime/wire.mjs';
+import { runTui } from './tui.mjs';
 import { boundEvent } from '../session/log.mjs';
 import { validateReplay } from '../session/derive.mjs';
 import { applyRetention, resolveRetentionPolicy } from '../session/retention.mjs';
@@ -671,6 +672,16 @@ async function chatCommand(opts, io) {
   return lastOk && validation.ok ? EXIT.OK : EXIT.RUN_ERROR;
 }
 
+async function tuiCommand(opts, io) {
+  if (!io.stdin?.isTTY || !io.stdout?.isTTY) {
+    throw new CliError('tui needs an interactive terminal (stdin and stdout TTYs); use jjh chat for pipes');
+  }
+  if (opts.resume) assertResumable(opts.resume);
+  const { options } = buildRuntimeOptions({ ...opts, 'no-seal': true }, { io, provider: opts.provider ?? 'mock' });
+  options.seal = false;
+  return await runTui({ options, opts, io });
+}
+
 async function smokeCommand(opts, io) {
   const cfg = Config.load({ workspaceRoot: opts.workspace });
   if (!cfg.apiKey) {
@@ -698,6 +709,7 @@ const HELP = `jjh — confined coding-agent harness (TheHarnesGuide.md)
 Usage:
   jjh run "<prompt>" [options]            Run one turn with a provider
   jjh chat [options]                      Interactive multi-turn REPL (same options as run)
+  jjh tui [options]                       Full-screen terminal UI (same options as chat)
   jjh replay --fixture <file> [options]   Deterministic offline replay + validator
   jjh validate <session.jsonl> [--json]   Replay-validate a session log
   jjh scrub <session.jsonl> [--out f] [--now ISO] [--retention policy.json] [--json]
@@ -755,7 +767,7 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
       writeLine(io, HELP);
       return EXIT.OK;
     }
-    if (command === 'run' || command === 'chat') {
+    if (command === 'run' || command === 'chat' || command === 'tui') {
       assertProvider(opts);
       assertNoStrayFlags(opts);
     }
@@ -776,6 +788,8 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
       }
       case 'chat':
         return await chatCommand(opts, io);
+      case 'tui':
+        return await tuiCommand(opts, io);
       case 'replay':
         return (await replayCommand(opts, io)).exitCode;
       case 'validate':
