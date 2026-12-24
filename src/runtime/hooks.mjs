@@ -8,6 +8,7 @@ import {
   toolsFingerprint,
 } from '../session/derive.mjs';
 import { pendingCheckpoints } from '../session/jj-checkpoints.mjs';
+import { buildMutationEvent } from './mutation-event.mjs';
 import { SYSTEM_PROMPT, CACHE_BREAKPOINTS, PROMPT_TEMPLATE_VERSION } from './prompts.mjs';
 
 function sanitizeId(id) {
@@ -363,13 +364,16 @@ export function createHooks({
       const mutating = mutatingTool && (Boolean(ctx.ok) || (!ctx.denied && metaStatus !== null));
       if (mutating) {
         mutatedSinceVerify = true;
+        const path = ctx.toolDef?.scope ? ctx.toolDef.scope(ctx.args) : null;
         session.append('worktree/mutation', {
           toolCallId: ctx.toolCallId,
           tool: toolName,
           ...(ctx.ok ? {} : { commandFailed: true }),
-          path: ctx.toolDef?.scope ? ctx.toolDef.scope(ctx.args) : null,
+          path,
           argv: ctx.toolDef?.tier === 'process' && Array.isArray(ctx.args?.argv) ? ctx.args.argv : null,
         });
+        // Draft boundary: harness emits MutationEvent; it never emits DesignReport.
+        session.append('mutation', buildMutationEvent({ session, tool: toolName, path }));
       }
       const ui = ctx.ui ?? tools.renderUi(toolName, ctx.result);
       return { content: delimited, ui, meta, mutated: mutating };

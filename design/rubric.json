@@ -1,0 +1,9 @@
+{
+  "id": "design-awareness-v1",
+  "maxDefects": 5,
+  "criteria": [
+    { "id": "hierarchy", "prompt": "One primary action is visually dominant." },
+    { "id": "spacing", "prompt": "Spacing follows the token scale." },
+    { "id": "reuse", "prompt": "Existing components are reused when they fit." }
+  ]
+}

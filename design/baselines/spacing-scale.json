@@ -1,0 +1,11 @@
+{
+  "rule": "spacing-scale",
+  "mode": "report",
+  "status": "pass",
+  "count": 3,
+  "fingerprints": [
+    "3c1f2156862a",
+    "9890f87b3f98",
+    "e701c0c490dc"
+  ]
+}
