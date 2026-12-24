@@ -174,16 +174,31 @@ export function createHooks({
       if (atBoundary) resetTurnSnapshotState();
 
       if (atBoundary || ctx.forceCompaction) {
+        const trigger = ctx.forceCompaction ? 'context_overflow' : 'threshold';
         if (compaction.shouldCompact({ messages, force: Boolean(ctx.forceCompaction) })) {
-          const res = await compaction.compact({
+          // Cheap stage first: clear old tool-result payloads before paying for a model summary.
+          const elided = await compaction.microcompact({
             messages,
-            trigger: ctx.forceCompaction ? 'context_overflow' : 'threshold',
+            trigger,
             turn: ctx.turn,
             step: ctx.step,
             atTurnBoundary: atBoundary,
             signal: ctx.signal,
           });
-          if (res.compacted) messages = deriveMessages(session.entries());
+          if (elided?.compacted) messages = deriveMessages(session.entries());
+          // Elision alone may bring a threshold-triggered payload back under the limit. A
+          // provider-reported overflow is always followed by a summary to guarantee a shrink.
+          if (compaction.shouldCompact({ messages, force: Boolean(ctx.forceCompaction) })) {
+            const res = await compaction.compact({
+              messages,
+              trigger,
+              turn: ctx.turn,
+              step: ctx.step,
+              atTurnBoundary: atBoundary,
+              signal: ctx.signal,
+            });
+            if (res.compacted) messages = deriveMessages(session.entries());
+          }
         }
       }
 

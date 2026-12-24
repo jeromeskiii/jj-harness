@@ -1,10 +1,13 @@
 // P2: Compaction subsystem with a policy, payload snapshots, pinned files, pending pairs and
 // a running model-written summary. Never called mid-turn by the loop except forced overflow once.
+// Two stages: tool-result elision (no model call) before model summarization.
 import {
   payloadFingerprint,
   estimateTokens,
 } from '../session/derive.mjs';
 import { hashValue } from '../session/canonical.mjs';
+
+export const CLEARED_TOOL_RESULT = '[Old tool result content cleared]';
 
 function isPinnedMessage(m) {
   return m.role === 'user' && typeof m.content === 'string' && m.content.startsWith('<pinned_file');
@@ -19,19 +22,40 @@ function isTurnStart(m) {
   );
 }
 
+// Group messages at API-round boundaries: a new segment starts at a user turn, or at an
+// assistant message that follows an earlier assistant round (tool loop). The first assistant
+// reply stays with its user turn, so multi-turn semantics hold, while a single-prompt agentic
+// run is split into droppable rounds instead of one giant turn.
 function splitSegments(messages) {
   const segments = [];
   let current = [];
+  let hasAssistant = false;
   messages.forEach((m, i) => {
     if (i === 0 && m.role === 'system') return;
-    if (isTurnStart(m) && current.length > 0) {
+    if (current.length > 0 && (isTurnStart(m) || (m.role === 'assistant' && hasAssistant))) {
       segments.push(current);
       current = [];
+      hasAssistant = false;
     }
+    if (m.role === 'assistant') hasAssistant = true;
     current.push(i);
   });
   if (current.length > 0) segments.push(current);
   return segments;
+}
+
+// Indices compacted away from the verbatim payload: pinned files, open tool pairs and the
+// most recent segments are always kept as-is.
+function retainedIndices(messages, recentTurns) {
+  const segments = splitSegments(messages);
+  const keep = new Set();
+  messages.forEach((m, i) => {
+    if (isPinnedMessage(m)) keep.add(i);
+  });
+  for (const i of openPairIndices(messages)) keep.add(i);
+  for (const seg of segments.slice(-recentTurns)) for (const i of seg) keep.add(i);
+  keep.delete(0);
+  return { keep, segments };
 }
 
 function openPairIndices(messages) {
@@ -81,19 +105,61 @@ export class CompactionSubsystem {
     return estimateTokens(messages) > threshold;
   }
 
+  // Cheap stage: clear tool result payloads outside the retained segments to a fixed placeholder.
+  // Message structure and tool_use/tool_result pairing are preserved; no model call is made.
+  microcompact({ messages, trigger = 'threshold', turn, step, atTurnBoundary = false }) {
+    const recentTurns = Math.max(1, this.config.recentTurns ?? 2);
+    const { keep, segments } = retainedIndices(messages, recentTurns);
+    let elidedCount = 0;
+    const elidedCallIds = [];
+    const postMessages = messages.map((m, i) => {
+      if (i === 0 && m.role === 'system') return m;
+      if (m.role !== 'tool' || keep.has(i) || m.content === CLEARED_TOOL_RESULT) return m;
+      elidedCount++;
+      if (m.toolCallId !== undefined) elidedCallIds.push(m.toolCallId);
+      return { ...m, content: CLEARED_TOOL_RESULT };
+    });
+    if (elidedCount === 0) {
+      return { compacted: false, mode: 'elide', elided: 0, reason: 'no_elidable_tool_results' };
+    }
+    const tokensBefore = estimateTokens(messages);
+    const tokensAfter = estimateTokens(postMessages);
+    const event = this.session.append('compaction', {
+      mode: 'elide',
+      summary: null,
+      runningSummary: this.runningSummary,
+      trigger,
+      turn,
+      step,
+      atTurnBoundary,
+      droppedCount: 0,
+      retainedCount: postMessages.length,
+      elidedCount,
+      elidedCallIds,
+      pinnedRetained: messages.filter((m) => isPinnedMessage(m)).length,
+      recentTurnsKept: Math.min(recentTurns, segments.length),
+      preMessagesHash: payloadFingerprint(messages),
+      postMessagesHash: payloadFingerprint(postMessages),
+      postMessages,
+      tokensBefore,
+      tokensAfter,
+    });
+    return {
+      compacted: true,
+      mode: 'elide',
+      event,
+      postMessages,
+      postMessagesHash: event.data.postMessagesHash,
+      tokensBefore,
+      tokensAfter,
+      elided: elidedCount,
+      elidedCallIds,
+    };
+  }
+
   async compact({ messages, trigger = 'threshold', turn, step, atTurnBoundary = false, signal }) {
     const recentTurns = Math.max(1, this.config.recentTurns ?? 2);
-    const segments = splitSegments(messages);
-    const keep = new Set();
-    // pinned files are always retained verbatim
-    messages.forEach((m, i) => {
-      if (isPinnedMessage(m)) keep.add(i);
-    });
-    // all open tool_use/tool_result pairs are never compacted across a pending call
-    for (const i of openPairIndices(messages)) keep.add(i);
-    // recent turns verbatim
-    for (const seg of segments.slice(-recentTurns)) for (const i of seg) keep.add(i);
-    keep.delete(0);
+    const { keep, segments } = retainedIndices(messages, recentTurns);
 
     const dropped = [];
     const retained = [];
@@ -130,6 +196,7 @@ export class CompactionSubsystem {
     const finalPost = [...system, summaryMessage, ...retained.map((r) => r.m)];
 
     const event = this.session.append('compaction', {
+      mode: 'summarize',
       summary,
       runningSummary: this.runningSummary,
       trigger,
