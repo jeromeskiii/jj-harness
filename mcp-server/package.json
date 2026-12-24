@@ -16,7 +16,9 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "start:http": "node dist/http.js",
-    "dev": "npx tsx src/index.ts"
+    "dev": "npx tsx src/index.ts",
+    "build:jjh": "tsc -p tsconfig.jjh.json",
+    "start:jjh": "node dist/jjh-adapter.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",
