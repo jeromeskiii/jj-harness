@@ -59,6 +59,48 @@ Run the focused tests, server build, parent harness suite and import checks. Pro
 | MCP client initializes | Standard initialize, tool listing and read/search calls succeed over STDIO; stdout remains protocol-only | Real MCP client against compiled entrypoint |
 | Upstream explorer is preserved | Existing Claude Code-specific files remain unchanged | Git diff review |
 
+## Build and client configuration
+
+Build the adapter once from the repository root:
+
+```bash
+npm --prefix mcp-server run build:jjh
+```
+
+This compiles `mcp-server/src/jjh-adapter.ts` to `mcp-server/dist/jjh-adapter.js`
+using `mcp-server/tsconfig.jjh.json`. The adapter resolves the repository root
+from its own module location, so the client's working directory does not matter.
+
+Register it with any MCP client that speaks STDIO. For example, in Claude
+Desktop (`claude_desktop_config.json`), Claude Code, or Cursor
+(`mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "jj-harness": {
+      "command": "node",
+      "args": ["/absolute/path/to/jj-harness/mcp-server/dist/jjh-adapter.js"]
+    }
+  }
+}
+```
+
+Replace `/absolute/path/to/jj-harness` with the checkout's absolute path. No
+environment variables or API keys are required; the server only reads local
+files. It exposes six read-only tools: `read_source_file`, `search_source`,
+`list_directory`, `list_tools`, `get_tool_source`, and
+`get_repository_document`. Registering the server does not grant the agent
+write or process permissions; those remain governed by the harness's own
+permission policy when the agent runs.
+
+To confirm the build and wiring locally:
+
+```bash
+npm --prefix mcp-server run build:jjh
+node --test test/mcp-server.test.mjs
+```
+
 ## Completion
 
 Run focused adapter tests, TypeScript build, complete harness suite and import-boundary checks, plus a real STDIO MCP probe from outside the repository. Report the exact commands and outcomes. Retain changes locally; do not commit or push.
