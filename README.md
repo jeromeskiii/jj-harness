@@ -42,7 +42,21 @@ node src/cli/main.mjs replay --fixture /tmp/x-record.jsonl --workspace /tmp/ws -
 
 # Interactive multi-turn REPL ( /exit to quit; --resume to continue an unsealed session)
 JJH_API_KEY=... node src/cli/main.mjs chat --provider openai --workspace . --yes
+
+# Full-screen terminal UI (same options as chat; zero dependencies, raw ANSI)
+JJH_API_KEY=... node src/cli/main.mjs tui --provider openai --workspace . --yes
 ```
+
+### `jjh tui`
+
+A full-screen terminal UI over the same session event stream, with no added dependencies:
+
+- Live transcript: your prompt, streaming assistant text, tool calls (`✓` ok, `✗` failed, `⊘` denied) with their `ui.summary`, retries, errors, and token usage in the status row.
+- Inline approval bar for gated writes and process calls: `y` once, `a` always (write tier), `p` path, `n` deny.
+- Editing keys: Enter send, Left/Right/Home/End, Backspace/Delete, Ctrl+U/K/W; Up/Down history; PgUp/PgDn scroll.
+- Ctrl+C aborts the running turn (or exits when idle), Ctrl+D exits. The session is sealed and validated on exit, same as `chat`.
+- Commands: `/help`, `/session`, `/clear`, `/exit`.
+- Live token streaming comes from the runtime `onStreamDelta` observer; deltas are never written to the session log, so sessions stay deterministic and replayable.
 
 ## Layout — one codebase, six modules (D5)
 
@@ -56,7 +70,7 @@ src/loop/      D3 minimal Turn/Step loop (~299 lines), four hooks only, no featu
 src/runtime/   composition root + hooks: beforeStep (assembly/injection/compaction/cache checks),
                beforeTool (permission policy), afterTool (truncate/spill/redact/delimit/track mutations),
                beforeStop (continuation/verification/max steps); FS, Process, Docker sandbox, Config/Secrets
-src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes; `chat` is a thin readline REPL over the same runtime
+src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes; `chat` REPL and zero-dependency `tui` full-screen UI over the same event stream
 fixtures/      K3 golden fixture (versioned against prompt template; secrets scrubbed at capture)
 scripts/       record-fixtures.mjs, smoke.mjs, build-dist.mjs
 test/          153 node:test cases (`npm test`) covering Week 1–4 acceptance, FIND-1, CLI option parsing, jj integration, hardening + static import/env gates
@@ -82,7 +96,7 @@ The seed lives in `.blarc` so release builds are reproducible.
 | **D1** retention | `session/retention.mjs`: raw streams 7d, tool results 30d, skeleton/snapshots 1y, pinned exempt from body windows capped at 90d. Windows are a validated policy (`resolveRetentionPolicy`), overridable via `JJH_RETENTION_POLICY` (JSON) or `scrub --retention <file>`; invalid or out-of-order windows fail closed | `session.test.mjs`, `retention.test.mjs` |
 | **D2** seams | LLM (`llm/`), FS (`runtime/fs-local.mjs`), Process/Sandbox (`runtime/process-local.mjs`, `runtime/sandbox-docker.mjs`), Tools (`tools/`), Config/Secrets (`runtime/config.mjs`); `AbortSignal` threaded; audit events for every seam side effect | `seams.test.mjs` |
 | **D3** loop + 4 hooks | `loop/loop.mjs` (~299 lines) calls only `beforeStep`, `beforeTool`, `afterTool`, `beforeStop` in `runtime/hooks.mjs` | import-boundaries + e2e |
-| **D4** headless CLI | `cli/main.mjs`: `--json` bounded NDJSON event stream, strict exit codes (0 ok, 1 run/validation, 2 usage, 130 aborted), commands `run/chat/replay/validate/scrub/sessions/doctor/tools/smoke` | e2e |
+| **D4** headless CLI | `cli/main.mjs`: `--json` bounded NDJSON event stream, strict exit codes (0 ok, 1 run/validation, 2 usage, 130 aborted), commands `run/chat/tui/replay/validate/scrub/sessions/doctor/tools/smoke` | e2e |
 | **D5** modules not packages | single repo, six modules, explicit wiring in `runtime/wire.mjs`, import lint static test | `import-boundaries.test.mjs` |
 | **P1** permissions | `runtime/permissions.mjs` policy object: read-only auto-approve; write gates with persistable `allow_tool` / `allow_path` grants; process/network always gate per call with allowlist; grants/approvals logged as events; throwing check = deny + log + typed error | `tools-permissions.test.mjs` |
 | **P2** compaction | `runtime/compaction.mjs` subsystem: threshold vs effective context window minus margin, turn-boundary only (overflow forced once), recent turns verbatim, pinned files retained, open tool_use/tool_result pairs never compacted across, running model-written summary, payload snapshot event | e2e compaction + `llm.test.mjs` overflow |
@@ -127,7 +141,7 @@ Built for jj repositories specifically:
 
 ## Options worth knowing
 
-`run` / `chat` / `replay`: `--workspace <dir>`, `--provider mock|replay|openai|anthropic`, `--fixture <file>`, `--script <json>`, `--session <file>`, `--resume <file>`, `--record <file>`, `--yes` / `--auto-write` / `--auto-exec`, `--sandbox local|docker`, `--docker-image <img>`, `--exec-allowlist a,b,c`, `--pin <file>` (repeatable), `--pinned`, `--context-window`, `--compaction-margin`, `--recent-turns`, `--tool-result-max-bytes`, `--max-steps`, `--verify-argv '<json array>'`, `--jj-snapshot`, `--rollback-on-verify-fail`, `--rollback-scope turn|mutation`, `--goal <text>`, `--json`. Anthropic requests send explicit `cache_control` breakpoints on the frozen system prefix and last tool (`CACHE_BREAKPOINTS`, 1h TTL) and round-trip thinking/tool_use blocks via `providerContent`. `chat` keeps one unsealed session across turns and seals on `/exit`, `/quit`, or EOF.
+`run` / `chat` / `tui` / `replay`: `--workspace <dir>`, `--provider mock|replay|openai|anthropic`, `--fixture <file>`, `--script <json>`, `--session <file>`, `--resume <file>`, `--record <file>`, `--yes` / `--auto-write` / `--auto-exec`, `--sandbox local|docker`, `--docker-image <img>`, `--exec-allowlist a,b,c`, `--pin <file>` (repeatable), `--pinned`, `--context-window`, `--compaction-margin`, `--recent-turns`, `--tool-result-max-bytes`, `--max-steps`, `--verify-argv '<json array>'`, `--jj-snapshot`, `--rollback-on-verify-fail`, `--rollback-scope turn|mutation`, `--goal <text>`, `--json`. Anthropic requests send explicit `cache_control` breakpoints on the frozen system prefix and last tool (`CACHE_BREAKPOINTS`, 1h TTL) and round-trip thinking/tool_use blocks via `providerContent`. `chat` keeps one unsealed session across turns and seals on `/exit`, `/quit`, or EOF; `tui` does the same and seals on `/exit`, Ctrl+C (idle), Ctrl+D, or EOF.
 
 `run` and `chat` require an explicit `--provider` (use `--provider mock` for an offline stub), unknown options are a usage error (exit 2), and `openai`/`anthropic` without an API key exit 2 before any session file is created or request is sent.
 
@@ -305,7 +319,7 @@ demo jj workspace was used only for the read-only row.
 
 ## Notes / open items (from the guide)
 
-- Headless CLI is the only surface today (`run` plus a thin `chat` REPL); TUI/Web/SDK later against the same event stream (D4/D5).
+- Surfaces today: headless CLI (`run`), the `chat` REPL, and the `tui` full-screen UI, all over the same event stream (D4/D5); Web/SDK later.
 - Docker path is implemented behind the Process seam and verified against both a shim and a real `node:24-alpine` container (`JJH_DOCKER_TEST=1`).
 - Retention defaults are the hosted D1 values (7d / 30d / 1y, pin cap 90d). Override with `JJH_RETENTION_POLICY='{"toolResultDays":14}'` or `scrub --retention policy.json` / `sessions prune --retention policy.json`. Keys: `rawStreamDays`, `toolResultDays`, `skeletonDays`, `pinDays` (pin ≤ 90). An invalid env policy fails every command that loads `Config` (run, chat, replay, smoke, scrub and sessions prune without `--retention`), by design. `tools` and `validate` do not load it.
 - Week 4 smoke is mandatory before release: `npm run smoke` (requires `JJH_API_KEY` or `OPENAI_API_KEY`, optional `JJH_BASE_URL` / `JJH_MODEL`).

@@ -27,6 +27,29 @@ import {
   serializeFixture,
 } from '../llm/fixture.mjs';
 
+// Forwards every adapter method untouched, tapping `stream()` deltas for a UI observer.
+// A throwing observer must never break a run or a retry.
+function observingStream(llm, onDelta) {
+  return new Proxy(llm, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop);
+      if (prop === 'stream') {
+        return async function* observed(request) {
+          for await (const delta of value.call(target, request)) {
+            try {
+              onDelta(delta);
+            } catch {
+              /* observer errors are not run errors */
+            }
+            yield delta;
+          }
+        };
+      }
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
 export function createRuntime(options = {}) {
   const config = Config.load(options);
   const redactor = config.redactor;
@@ -107,6 +130,12 @@ export function createRuntime(options = {}) {
     inner = new MockLlmAdapter({ script: options.script ?? [{ kind: 'stream', text: 'ok' }] });
   } else {
     throw new Error(`unknown provider: ${config.provider}`);
+  }
+
+  // Live delta observers (the TUI) tap the raw adapter stream before RetryingLlmAdapter
+  // buffers text_delta events for retry safety, without deltas entering the session log.
+  if (typeof options.onStreamDelta === 'function') {
+    inner = observingStream(inner, options.onStreamDelta);
   }
 
   const retrying = new RetryingLlmAdapter({

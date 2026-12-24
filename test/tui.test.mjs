@@ -1,0 +1,430 @@
+// TUI tests: pure reducer/render/key parsing, plus an end-to-end run against a fake TTY and the mock provider.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { createServer } from 'node:http';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { makeTempDir } from './tmp-helper.mjs';
+import { main } from '../src/cli/main.mjs';
+import { createRuntime } from '../src/runtime/wire.mjs';
+import { validateReplay } from '../src/session/derive.mjs';
+import {
+  applyDelta,
+  approvalChoice,
+  createView,
+  describeApproval,
+  ingestEvent,
+  parseKeys,
+  renderBody,
+  renderScreen,
+  truncate,
+  wrapText,
+} from '../src/cli/tui.mjs';
+
+const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
+const plain = (text) => String(text).replace(ANSI, '');
+
+class FakeInput extends EventEmitter {
+  constructor() {
+    super();
+    this.isTTY = true;
+    this.raw = null;
+  }
+
+  setRawMode(value) {
+    this.raw = value;
+    return this;
+  }
+
+  setEncoding() {
+    return this;
+  }
+
+  resume() {
+    this.resumed = true;
+  }
+
+  pause() {
+    this.paused = true;
+  }
+
+  send(text) {
+    this.emit('data', text);
+  }
+}
+
+class FakeOutput extends EventEmitter {
+  constructor(columns = 110, rows = 30) {
+    super();
+    this.isTTY = true;
+    this.columns = columns;
+    this.rows = rows;
+    this.chunks = [];
+  }
+
+  write(chunk) {
+    this.chunks.push(String(chunk));
+    return true;
+  }
+
+  text() {
+    return plain(this.chunks.join(''));
+  }
+}
+
+async function waitFor(predicate, label, timeout = 5000) {
+  const start = Date.now();
+  for (;;) {
+    if (predicate()) return;
+    if (Date.now() - start > timeout) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+test('tui pure: wrap, truncate, parseKeys and approval keys', () => {
+  assert.deepEqual(wrapText('abcdef', 4), ['abcd', 'ef']);
+  assert.deepEqual(wrapText('a\n\nb', 10), ['a', '', 'b']);
+  assert.equal(truncate('abcdef', 4), 'abc…');
+  assert.equal(truncate('abc', 4), 'abc');
+
+  const keys = parseKeys('\x1b[A\x1b[5~\x03ab\r\x7f\x1b');
+  assert.deepEqual(
+    keys.map((k) => k.key),
+    ['up', 'pageup', 'ctrl-c', 'text', 'enter', 'backspace', 'escape'],
+  );
+  assert.equal(keys[3].text, 'ab');
+
+  const write = { tier: 'write', tool: 'fs_write', path: 'a.txt' };
+  assert.match(describeApproval(write), /\[y\] once/);
+  assert.match(describeApproval({ tier: 'process', tool: 'process_exec', argv: ['jj', 'status'] }), /jj status/);
+  assert.equal(approvalChoice({ key: 'text', text: 'y' }, write), 'allow_once');
+  assert.equal(approvalChoice({ key: 'text', text: 'a' }, write), 'allow_tool');
+  assert.equal(approvalChoice({ key: 'text', text: 'p' }, write), 'allow_path');
+  assert.equal(approvalChoice({ key: 'text', text: 'a' }, { tier: 'process' }), 'allow_once');
+  assert.equal(approvalChoice({ key: 'text', text: 'n' }, write), 'deny');
+  assert.equal(approvalChoice({ key: 'escape' }, write), 'deny');
+});
+
+test('tui reducer: events build transcript blocks and live deltas stay in the draft', () => {
+  const view = createView();
+  ingestEvent(view, { type: 'turn/begin', data: { turn: 1 } });
+  ingestEvent(view, { type: 'user/input', data: { text: 'hello' } });
+  ingestEvent(view, { type: 'step/begin', data: { step: 1 } });
+  applyDelta(view, { type: 'text_delta', text: 'live ' });
+  applyDelta(view, { type: 'text_delta', text: 'text' });
+  applyDelta(view, { type: 'tool_call_delta', index: 0, id: 'c1', name: 'fs_write' });
+  applyDelta(view, { type: 'tool_call_delta', index: 0, argsRawDelta: '{"path":"a"}' });
+  assert.equal(view.draft, 'live text');
+  assert.equal(view.draftTools[0].argsRaw, '{"path":"a"}');
+
+  ingestEvent(view, {
+    type: 'llm/stream',
+    data: { assistant: { text: 'final answer', toolCalls: [] } },
+  });
+  assert.equal(view.draft, '');
+  ingestEvent(view, { type: 'tool/call', data: { toolCallId: 'c1', name: 'fs_write', argsRaw: '{"path":"a.txt"}' } });
+  ingestEvent(view, {
+    type: 'tool/result',
+    data: { toolCallId: 'c1', name: 'fs_write', isError: false, denied: false, ui: { summary: 'wrote a.txt (2 bytes)' }, meta: {} },
+  });
+  ingestEvent(view, { type: 'tool/call', data: { toolCallId: 'c2', name: 'process_exec', argsRaw: '{"argv":["jj","status"]}' } });
+  ingestEvent(view, {
+    type: 'tool/result',
+    data: {
+      toolCallId: 'c2',
+      name: 'process_exec',
+      isError: true,
+      denied: false,
+      content: '<tool_result tool="process_exec" call="c2" ok="false">\n{"ok":false,"exitCode":2,"error":{"message":"bad args"}}\n</tool_result>',
+      meta: { command: { exitCode: 2, timedOut: false, aborted: false } },
+      ui: { summary: 'jj status' },
+    },
+  });
+  ingestEvent(view, { type: 'llm/retry', data: { attempt: 1, code: 'LLM_SERVER', delayMs: 120 } });
+  ingestEvent(view, { type: 'cache/usage', data: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2 } });
+  ingestEvent(view, { type: 'turn/end', data: { turn: 1, steps: 2, reason: 'completed', error: null } });
+
+  const roles = view.blocks.map((b) => b.role);
+  assert.deepEqual(roles, ['user', 'assistant', 'tool', 'tool', 'info']);
+  assert.equal(view.blocks[2].state, 'ok');
+  assert.equal(view.blocks[2].summary, 'wrote a.txt (2 bytes)');
+  assert.equal(view.blocks[3].state, 'failed');
+  assert.equal(view.blocks[3].detail, 'bad args');
+  assert.equal(view.usage.input, 10);
+  assert.equal(view.usage.output, 5);
+
+  const body = plain(renderBody(view, 80).join('\n'));
+  assert.match(body, /❯ hello/);
+  assert.match(body, /final answer/);
+  assert.match(body, /✓ fs_write/);
+  assert.match(body, /wrote a\.txt \(2 bytes\)/);
+  assert.match(body, /✗ process_exec/);
+  assert.match(body, /bad args/);
+  assert.match(body, /retry #1/);
+});
+
+test('tui renderScreen: header, transcript, input cursor, approval bar and status fit the frame', () => {
+  const view = createView();
+  ingestEvent(view, { type: 'user/input', data: { text: 'hi' } });
+  ingestEvent(view, { type: 'llm/stream', data: { assistant: { text: 'hello there' } } });
+  const screen = renderScreen({
+    view,
+    width: 60,
+    height: 14,
+    input: { text: 'next', cursor: 2 },
+    approval: { tier: 'write', tool: 'fs_write', path: 'a.txt' },
+    providerLabel: 'mock',
+    sessionLabel: 'ws · session abc',
+  });
+  assert.equal(screen.lines.length, 14);
+  for (const line of screen.lines) assert.ok(plain(line).length <= 60, `line too wide: ${plain(line)}`);
+  const screenText = plain(screen.lines.join('\n'));
+  assert.match(screenText, /jjh \d/);
+  assert.match(screenText, /mock/);
+  assert.match(screenText, /hello there/);
+  assert.match(screenText, /approve write a\.txt \(fs_write\)/);
+  assert.match(screenText, /❯ next/);
+  assert.match(screenText, /ready/);
+  assert.equal(screen.cursorRow, 13);
+  assert.equal(screen.cursorCol, 5);
+});
+
+test('jjh tui: runs mock turns on a fake TTY, streams text, seals on Ctrl+C', async () => {
+  const ws = makeTempDir('jjh-tui-');
+  const session = join(ws, 'tui.jsonl');
+  const script = join(ws, 'script.json');
+  writeFileSync(
+    script,
+    JSON.stringify([
+      { kind: 'stream', text: 'hello tui' },
+      { kind: 'stream', text: 'second reply' },
+    ]),
+  );
+  const input = new FakeInput();
+  const output = new FakeOutput(110, 30);
+  const stderr = [];
+  const running = main(
+    ['tui', '--provider', 'mock', '--script', script, '--workspace', ws, '--session', session],
+    { stdin: input, stdout: output, stderr: { write: (s) => stderr.push(s) } },
+  );
+
+  await waitFor(() => output.chunks.length > 0, 'first frame');
+  assert.equal(input.raw, true, 'raw mode is enabled');
+  assert.match(output.text(), /jjh \d+\.\d+/);
+  assert.match(output.text(), /\/help/);
+
+  input.send('hi there\r');
+  await waitFor(() => output.text().includes('hello tui'), 'first reply');
+
+  input.send('/help\r');
+  await waitFor(() => output.text().includes('commands: /help'), '/help output');
+
+  input.send('again\r');
+  await waitFor(() => output.text().includes('second reply'), 'second reply');
+
+  input.send('\x03');
+  const code = await running;
+  assert.equal(code, 0, stderr.join(''));
+  assert.equal(input.raw, false, 'raw mode restored');
+  assert.ok(output.chunks.join('').includes('\x1b[?1049h'), 'alt screen entered');
+  assert.ok(output.chunks.join('').includes('\x1b[?1049l'), 'alt screen left');
+  assert.match(output.text(), /validation OK/);
+
+  const entries = readFileSync(session, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(entries.filter((e) => e.type === 'user/input').length, 2);
+  assert.equal(entries.at(-1).type, 'session/seal');
+  assert.equal(validateReplay(entries).ok, true);
+});
+
+test('jjh tui: approval prompt gates a write, y approves, and the turn finishes', async () => {
+  const ws = makeTempDir('jjh-tui-approve-');
+  const session = join(ws, 'tui.jsonl');
+  const script = join(ws, 'script.json');
+  writeFileSync(
+    script,
+    JSON.stringify([
+      {
+        kind: 'stream',
+        toolCalls: [{ id: 'w1', name: 'fs_write', argsRaw: JSON.stringify({ path: 'a.txt', content: 'from tui\n' }) }],
+      },
+      { kind: 'stream', text: 'wrote it' },
+    ]),
+  );
+  const input = new FakeInput();
+  const output = new FakeOutput(110, 30);
+  const running = main(
+    ['tui', '--provider', 'mock', '--script', script, '--workspace', ws, '--session', session],
+    { stdin: input, stdout: output, stderr: { write() {} } },
+  );
+
+  await waitFor(() => output.chunks.length > 0, 'first frame');
+  input.send('write a file\r');
+  await waitFor(() => output.text().includes('approve write a.txt'), 'approval prompt');
+  assert.equal(existsSync(join(ws, 'a.txt')), false, 'write waits for approval');
+
+  input.send('y');
+  await waitFor(() => output.text().includes('wrote it'), 'turn completion');
+  assert.equal(readFileSync(join(ws, 'a.txt'), 'utf8'), 'from tui\n');
+  assert.match(output.text(), /✓ fs_write/);
+
+  input.send('/exit\r');
+  assert.equal(await running, 0);
+  const entries = readFileSync(session, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(validateReplay(entries).ok, true);
+});
+
+test('jjh tui: refuses non-TTY stdio and missing --provider with usage exit 2', async () => {
+  const err = [];
+  const io = {
+    stdin: { isTTY: false },
+    stdout: { isTTY: false, write() {} },
+    stderr: { write: (s) => err.push(s) },
+  };
+  assert.equal(await main(['tui', '--provider', 'mock'], io), 2);
+  assert.match(err.join(''), /interactive terminal/);
+
+  const err2 = [];
+  const errIo = {
+    stdin: new FakeInput(),
+    stdout: new FakeOutput(),
+    stderr: { write: (s) => err2.push(s) },
+  };
+  assert.equal(await main(['tui'], errIo), 2);
+  assert.match(err2.join(''), /missing --provider/);
+});
+
+test('tui reducer: llm/retry clears stale draft and turn/end deduplicates llm/error', () => {
+  const view = createView();
+  ingestEvent(view, { type: 'turn/begin', data: { turn: 1 } });
+  ingestEvent(view, { type: 'step/begin', data: { step: 1 } });
+  applyDelta(view, { type: 'text_delta', text: 'partial before drop' });
+  ingestEvent(view, { type: 'llm/retry', data: { attempt: 1, code: 'LLM_STREAM_DROP', delayMs: 50 } });
+  assert.equal(view.draft, '');
+  assert.deepEqual(view.draftTools, []);
+
+  ingestEvent(view, { type: 'llm/error', data: { code: 'LLM_RATE_LIMIT', message: 'rate limited (429)' } });
+  ingestEvent(view, {
+    type: 'turn/end',
+    data: { turn: 1, reason: 'llm_error', error: { code: 'LLM_RATE_LIMIT', message: 'rate limited (429)' } },
+  });
+  const errors = view.blocks.filter((b) => b.role === 'error');
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].text, /LLM_RATE_LIMIT/);
+});
+
+test('jjh tui: Ctrl+C during approval aborts cleanly, resize redraws, and PgUp clamps scroll', async () => {
+  const ws = makeTempDir('jjh-tui-ctrlc-');
+  const session = join(ws, 'tui.jsonl');
+  const script = join(ws, 'script.json');
+  const longText = Array.from({ length: 40 }, (_, i) => `row-${String(i + 1).padStart(2, '0')}`).join('\n');
+  writeFileSync(
+    script,
+    JSON.stringify([
+      { kind: 'stream', text: longText },
+      {
+        kind: 'stream',
+        toolCalls: [{ id: 'w1', name: 'fs_write', argsRaw: JSON.stringify({ path: 'blocked.txt', content: 'no\n' }) }],
+      },
+    ]),
+  );
+  const input = new FakeInput();
+  const output = new FakeOutput(90, 16);
+  const running = main(
+    ['tui', '--provider', 'mock', '--script', script, '--workspace', ws, '--session', session, '--no-seal'],
+    { stdin: input, stdout: output, stderr: { write() {} } },
+  );
+
+  await waitFor(() => output.chunks.length > 0, 'first frame');
+  input.send('dump rows\r');
+  await waitFor(() => output.text().includes('row-40'), 'long reply');
+
+  // Press PgUp many times (past top), then one PgDn must scroll back down immediately.
+  for (let i = 0; i < 8; i++) input.send('\x1b[5~');
+  const topFrame = plain(output.chunks.at(-1));
+  assert.match(topFrame, /row-01/);
+  input.send('\x1b[6~');
+  const downFrame = plain(output.chunks.at(-1));
+  assert.notEqual(downFrame, topFrame, 'single PgDn should move off top without stuck overshoot');
+
+  // Resize triggers a redraw at the new dimensions.
+  const beforeResize = output.chunks.length;
+  output.columns = 50;
+  output.rows = 12;
+  output.emit('resize');
+  await waitFor(() => output.chunks.length > beforeResize, 'resize redraw');
+  assert.ok(output.chunks.at(-1).includes('\x1b[12;1H'), 'resized frame draws 12 rows');
+
+  // Trigger approval bar, then press Ctrl+C: should deny & abort instead of hanging.
+  input.send('write blocked\r');
+  await waitFor(() => output.text().includes('approve write blocked.txt'), 'approval prompt');
+  input.send('\x03');
+  await waitFor(() => plain(output.chunks.at(-1)).includes(' ready'), 'return to ready after Ctrl+C abort');
+  assert.equal(existsSync(join(ws, 'blocked.txt')), false, 'write was denied on Ctrl+C');
+
+  input.send('/exit\r');
+  assert.equal(await running, 0);
+
+  // --no-seal leaves the session resumable, and --resume rehydrates the transcript.
+  const entries = readFileSync(session, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.notEqual(entries.at(-1).type, 'session/seal');
+
+  const input2 = new FakeInput();
+  const output2 = new FakeOutput(90, 20);
+  const resumed = main(
+    ['tui', '--provider', 'mock', '--script', script, '--workspace', ws, '--resume', session],
+    { stdin: input2, stdout: output2, stderr: { write() {} } },
+  );
+  await waitFor(() => output2.text().includes('row-40'), 'rehydrated transcript');
+  input2.send('\x04');
+  assert.equal(await resumed, 0);
+});
+
+test('wire onStreamDelta: streams OpenAI SSE deltas live before RetryingLlmAdapter finishes', async () => {
+  let releaseSecondChunk;
+  const secondGate = new Promise((resolve) => {
+    releaseSecondChunk = resolve;
+  });
+  const srv = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'first ' }, finish_reason: null }] })}\n\n`);
+    secondGate.then(() => {
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'second' }, finish_reason: null }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`);
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+  });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const { port } = srv.address();
+  const ws = makeTempDir('jjh-live-delta-');
+  const seen = [];
+  let sawFirstBeforeRelease = false;
+  try {
+    const rt = createRuntime({
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-test',
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      workspaceRoot: ws,
+      sessionPath: join(ws, 'live.jsonl'),
+      onStreamDelta: (delta) => {
+        if (delta.type === 'text_delta') {
+          seen.push(delta.text);
+          if (delta.text === 'first ') {
+            sawFirstBeforeRelease = true;
+            releaseSecondChunk();
+          }
+        }
+      },
+    });
+    const result = await rt.run({ text: 'stream live' });
+    assert.equal(result.ok, true);
+    assert.equal(sawFirstBeforeRelease, true, 'first delta must reach onStreamDelta before stream closes');
+    assert.deepEqual(seen, ['first ', 'second']);
+  } finally {
+    releaseSecondChunk();
+    srv.close();
+  }
+});
