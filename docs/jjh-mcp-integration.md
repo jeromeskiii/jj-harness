@@ -1,79 +1,44 @@
-# jj-harness local MCP integration
+# `jj-harness` local MCP integration
 
-> Implementation update: the adapter is now present and built with
-> `mcp-server/tsconfig.jjh.json`. The existing explorer's path handling and HTTP
-> defaults were also hardened. The plan below describes the original proposal;
-> no `mcp:start` package script was added. See `mcp-server/README.md` for the
-> actual build and client invocation.
+`mcp-server/src/jjh-adapter.ts` provides a read-only local Model Context Protocol (MCP) server over STDIO for inspecting this checkout of `jj-harness` (`jjh`). It is compiled to `mcp-server/dist/jjh-adapter.js` using `mcp-server/tsconfig.jjh.json` and reports server name `jj-harness-explorer` with the version from the root `package.json`.
 
-## Intent
+See [README.md](../README.md) for the parent CLI architecture (including the six-module boundary and `jjh tools`), and [mcp-server/README.md](../mcp-server/README.md) for the co-located legacy Claude Code Explorer HTTP/SSE server.
 
-The supplied `mcp-server/` is the Claude Code Explorer, designed to browse the separate Claude Code archive on the desktop. The user approved a local read-only integration for this repository, while preserving that upstream explorer.
+## Design rationale
 
-## Approach
-
-Keep the original explorer unchanged. Add a project-local STDIO adapter that exposes a narrow set of exploration tools using the installed MCP SDK and the actual source/tool definitions in this repository. Add a package script and a documented client configuration. Do not add an MCP client to jjh's agent runtime, execute agent tools through MCP, grant write/process permissions, change the existing six-module boundary, or register the server in an application automatically.
-
-The implementation uses the existing TypeScript/MCP packages rather than forking the explorer or translating the entire upstream API. Tool discovery and source reads come from the repository located relative to the adapter, independently of the client's working directory.
+- **Reuse installed MCP dependencies:** The adapter lives inside `mcp-server/` so it can use `@modelcontextprotocol/sdk` without adding dependencies to the zero-dependency `jj-harness` CLI.
+- **No agent-runtime coupling:** No MCP client is added to the harness runtime, no agent tools are executed through MCP, no write or Jujutsu (`jj`) mutation commands are exposed, and no client application is configured automatically.
+- **Co-located legacy explorer:** The existing Claude Code Explorer files remain in `mcp-server/` (package name `jj-harness-explorer-mcp`, `main`/`bin` set to `dist/jjh-adapter.js`, scripts `build:jjh` and `start:jjh` in `mcp-server/package.json`; no `mcp:start` script exists in the root `package.json`). Legacy explorer path handling and HTTP defaults were updated so the standalone HTTP server binds to loopback when `MCP_API_KEY` is unset (see [mcp-server/README.md](../mcp-server/README.md)).
 
 ## Tools
 
-- `read_source_file`: read a UTF-8 source file, with optional inclusive one-based line bounds.
-- `search_source`: search source file contents for a literal substring or a bounded regular expression, including the extension-filtered subset.
-- `list_directory`: inspect source directories without following directory symlinks.
-- `list_tools`: inspect actual built-in tool declarations and execution source, including tier and arguments. Declarations describe capabilities; they do not authorize execution.
-- `get_tool_source`: inspect one actual built-in tool's declaration and source implementation.
-- `get_repository_document`: read explicitly requested repository Markdown or JSON documentation, distinct from source contents.
+All six tool schemas set `additionalProperties: false`. Successful calls return `{ content: [{ type: "text", text: JSON.stringify(result) }] }`; failures return `{ isError: true, content: [{ type: "text", text: "Error: ..." }] }`.
 
-## Implementation plan
+| Tool | Allowed scope | Returned payload | Key limits and behavior |
+| --- | --- | --- | --- |
+| `read_source_file` | `src/` only (no dot segments or hidden dirs) | `{ content }` | Optional inclusive 1-based `startLine`/`endLine` (max `10000000`); rejects files over 512 KiB or containing NUL bytes. |
+| `search_source` | `src/` only (skips dotfiles and hidden dirs) | `{ matches: [{ path, line, text }], truncated }` | Case-insensitive literal or unquantified regex (rejects `/[+*?{}()\|\\]/`, max pattern length 256); optional `extension` suffix filter; `maxMatches` default 50 (max 200); lines clipped to 1000 chars. |
+| `list_directory` | Repository root (rejects hidden dirs, not dot-prefixed entries) | `{ entries: [{ name, type }] }` | Fails over 2000 entries. Follows a requested symlinked directory if it resolves inside `realRoot`; child symlinks are reported as `type: "symlink"` without recursing. |
+| `list_tools` | Built-in tool declarations | `{ tools: [{ name, description, tier, mutates, parameters }] }` | Metadata only; does not return execution source and does not execute tools. |
+| `get_tool_source` | One built-in tool by name | `{ name, description, tier, parameters, execute }` | Includes `tool.execute.toString()`. Omits `mutates`. Returns an error for unknown tool names. |
+| `get_repository_document` | Repository root, `.md`/`.json` only (no dot segments or hidden dirs) | `{ content }` | Rejects files over 512 KiB or containing NUL bytes. |
 
-### 1. Add a failing integration contract
+## Limits and operational risks
 
-Create `test/mcp-server.test.mjs` and `mcp-server/src/jjh-adapter.ts`. Start with tests for project-local resolution, actual built-in discovery, source search, inclusive ranges, bounded output, symlink escapes, and refusal of unknown tools. Exercise the real MCP client and compiled adapter in a child process from a different cwd.
+- **Path confinement and exclusions:** `mcp-server/src/jjh-adapter.ts` resolves the repository root relative to its own module path (`../..`), never `process.cwd()`, and validates targets with `realpath()` against `realRoot`. Excluded directory names (`hidden`) are `node_modules`, `dist`, `.git`, and `.jjh`. Relocating the compiled `dist/jjh-adapter.js` outside this checkout breaks root discovery.
+- **Search bounds:** Walk caps are `2000` visited files, `512 KiB` per file, and `8 MiB` total bytes read. Encountering a file over the size cap sets `truncated: true` and breaks out of the current directory loop rather than skipping only that file. Unreadable or binary files are skipped.
+- **Startup import of `src/tools/builtin.mjs`:** At startup, the adapter dynamically imports `src/tools/builtin.mjs` and calls `createBuiltinTools()` to inspect built-in declarations. Although it never calls `tool.execute()`, top-level side effects or breaking export changes in that module will affect adapter startup.
+- **Unquantified regex only:** Regex mode intentionally rejects repetition, alternation, grouping, and escapes to keep matching bounded without adding a native/WASM regex dependency.
 
-### 2. Implement the read-only adapter
+## Build, configuration, and verification
 
-Reuse the installed SDK Server and STDIO transport. Read source and tool definitions directly, without importing the harness loop or executing its tools. Add the `mcp:start` package script and a documented local configuration. Preserve the six-module source boundary.
-
-### 3. Verify the complete surface
-
-Run the focused tests, server build, parent harness suite and import checks. Probe MCP initialization, source reads and a search request through STDIO from outside the repository; inspect the exact Git diff and generated artifacts.
-
-## Constraints and boundaries
-
-- Resolve the project root relative to this module, never to process.cwd().
-- Exclude node_modules, .git, dist, dependency caches and binary files by default; inspect symlinks rather than following them out of the source root.
-- Bound response content and search work. Preserve source line information in search results and explicitly report truncation.
-- Read-only inspection only. Do not invoke the harness agent, provider, or jj mutation commands.
-- Do not invent Claude Code slash-command catalogs for this project.
-- The integration is available to clients only after they configure this server; an MCP configuration is not an agent permission grant.
-
-## Review focus
-
-| Condition | Expected behavior | Verification |
-| --- | --- | --- |
-| Client launches from another directory | The same jj-harness root is resolved; source outside that root is refused | Child process with cwd outside the repository |
-| Source read or directory traversal crosses the root | Refusal and no escape through symlinks or path segments | Fixture and actual repository checks |
-| Line selection or search limit is exceeded | Inclusive bounds and explicit truncation, with no silent complete-result claim | Offline adapter tests |
-| Built-in tools are listed | Names and tiers reflect current source; mutating operations are clearly not executed | Compare real built-in declarations |
-| MCP client initializes | Standard initialize, tool listing and read/search calls succeed over STDIO; stdout remains protocol-only | Real MCP client against compiled entrypoint |
-| Upstream explorer is preserved | Existing Claude Code-specific files remain unchanged | Git diff review |
-
-## Build and client configuration
-
-Build the adapter once from the repository root:
+Build from the repository root (`build:jjh` runs `tsc -p tsconfig.jjh.json` inside `mcp-server/`):
 
 ```bash
 npm --prefix mcp-server run build:jjh
 ```
 
-This compiles `mcp-server/src/jjh-adapter.ts` to `mcp-server/dist/jjh-adapter.js`
-using `mcp-server/tsconfig.jjh.json`. The adapter resolves the repository root
-from its own module location, so the client's working directory does not matter.
-
-Register it with any MCP client that speaks STDIO. For example, in Claude
-Desktop (`claude_desktop_config.json`), Claude Code, or Cursor
-(`mcp.json`):
+Register the compiled STDIO server in an MCP client configuration (for example, `claude_desktop_config.json` or `mcp.json`), replacing `/absolute/path/to/jj-harness` with this checkout's absolute path:
 
 ```json
 {
@@ -86,21 +51,12 @@ Desktop (`claude_desktop_config.json`), Claude Code, or Cursor
 }
 ```
 
-Replace `/absolute/path/to/jj-harness` with the checkout's absolute path. No
-environment variables or API keys are required; the server only reads local
-files. It exposes six read-only tools: `read_source_file`, `search_source`,
-`list_directory`, `list_tools`, `get_tool_source`, and
-`get_repository_document`. Registering the server does not grant the agent
-write or process permissions; those remain governed by the harness's own
-permission policy when the agent runs.
+No environment variables or API keys are required. Registering the server does not grant the agent write or process permissions; those remain governed by the harness permission policy when the agent runs.
 
-To confirm the build and wiring locally:
+Verify the adapter and parent repository checks:
 
 ```bash
-npm --prefix mcp-server run build:jjh
 node --test test/mcp-server.test.mjs
+npm test
+npm run lint:imports
 ```
-
-## Completion
-
-Run focused adapter tests, TypeScript build, complete harness suite and import-boundary checks, plus a real STDIO MCP probe from outside the repository. Report the exact commands and outcomes. Retain changes locally; do not commit or push.
