@@ -1,0 +1,18 @@
+# Secrets and local state
+.env
+.env.*
+!.env.example
+scrubbed.jsonl
+*.log
+.DS_Store
+
+# VCS and harness runtime state
+.git
+.jj
+.jjh
+
+# Installed deps and build outputs
+node_modules
+mcp-server/node_modules
+dist
+mcp-server/dist
