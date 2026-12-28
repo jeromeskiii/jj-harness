@@ -479,7 +479,7 @@ test('upstream explorer refuses sibling and symlink escapes', async () => {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [join(mcpDir, 'node_modules/tsx/dist/cli.mjs'), join(mcpDir, 'src/index.ts')],
-    env: { ...process.env, CLAUDE_CODE_SRC_ROOT: source },
+    env: { ...process.env, JJH_SRC_ROOT: source },
     stderr: 'pipe',
   });
   const client = new Client({ name: 'boundary-test', version: '1.0.0' }, { capabilities: {} });

@@ -14,8 +14,8 @@
   },
   "scripts": {
     "build": "tsc",
-    "start": "node dist/index.js",
-    "start:http": "node dist/http.js",
+    "start": "node dist/src/index.js",
+    "start:http": "node dist/src/http.js",
     "dev": "npx tsx src/index.ts",
     "build:jjh": "tsc -p tsconfig.jjh.json",
     "start:jjh": "node dist/jjh-adapter.js"

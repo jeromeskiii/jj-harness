@@ -5,6 +5,10 @@
 > defaults were also hardened. The plan below describes the original proposal;
 > no `mcp:start` package script was added. See `mcp-server/README.md` for the
 > actual build and client invocation.
+>
+> Follow-up: the legacy explorer was later renamed to `jj-harness-explorer`
+> with `JJH_SRC_ROOT` and `jj-harness://` resource URIs; `mcp-server/README.md`
+> documents the current state.
 
 ## Intent
 

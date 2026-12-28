@@ -17,6 +17,7 @@ COPY --from=build /app/mcp-server/dist /app/mcp-server/dist
 COPY --from=build /app/mcp-server/node_modules /app/mcp-server/node_modules
 COPY --from=build /app/mcp-server/package.json /app/mcp-server/package.json
 COPY --from=build /app/src /app/src
+COPY --from=build /app/package.json /app/package.json
 COPY --from=build /app/README.md /app/README.md
 
 ENV NODE_ENV=production
@@ -26,4 +27,4 @@ EXPOSE 3000
 
 WORKDIR /app/mcp-server
 USER node
-CMD ["node", "dist/http.js"]
+CMD ["node", "dist/src/http.js"]
