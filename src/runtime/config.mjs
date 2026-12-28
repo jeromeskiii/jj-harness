@@ -10,14 +10,14 @@ export const SECRET_PATTERNS = [
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g, '[REDACTED:private-key]'],
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*$/g, '[REDACTED:private-key]'],
   // Covers sk-ant-api03-... (Anthropic) via the hyphen/underscore character class.
-  [/sk-(?:proj-)?[A-Za-z0-9_-]{8,}/g, '[REDACTED:sk-key]'],
+  [/\bsk-(?:proj-)?[A-Za-z0-9_-]{8,}/g, '[REDACTED:sk-key]'],
   // Stripe-style sk_/pk_/rk_ keys and hyphenated pk-/rk- keys (e.g. Langfuse pk-lf-...).
   [/\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{8,}/g, '[REDACTED:api-key]'],
   [/\b(?:pk|rk)-[A-Za-z0-9_-]{16,}/g, '[REDACTED:api-key]'],
-  [/gh[pousr]_[A-Za-z0-9]{10,}/g, '[REDACTED:github-token]'],
-  [/AKIA[0-9A-Z]{16}/g, '[REDACTED:aws-key]'],
-  [/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [REDACTED]'],
-  [/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[REDACTED:jwt]'],
+  [/\bgh[pousr]_[A-Za-z0-9]{10,}/g, '[REDACTED:github-token]'],
+  [/\bAKIA[0-9A-Z]{16}/g, '[REDACTED:aws-key]'],
+  [/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [REDACTED]'],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[REDACTED:jwt]'],
   [/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED:email]'],
 ];
 
