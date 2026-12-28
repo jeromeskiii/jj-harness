@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -57,18 +58,131 @@ func sanitizeTerminalText(text string, singleLine bool) string {
 	}, out)
 }
 
+const tabWidth = 4
+
+func isWideRune(r rune) bool {
+	return (r >= 0x1100 && r <= 0x115f) ||
+		(r >= 0x2e80 && r <= 0x303e) ||
+		(r >= 0x3040 && r <= 0x309f) ||
+		(r >= 0x30a0 && r <= 0x30ff) ||
+		(r >= 0x3100 && r <= 0xa4cf) ||
+		(r >= 0xac00 && r <= 0xd7a3) ||
+		(r >= 0xf900 && r <= 0xfaff) ||
+		(r >= 0xfe10 && r <= 0xfe19) ||
+		(r >= 0xfe30 && r <= 0xfe6f) ||
+		(r >= 0xff00 && r <= 0xff60) ||
+		(r >= 0xffe0 && r <= 0xffe6) ||
+		(r >= 0x1f000 && r <= 0x1faff) ||
+		(r >= 0x20000 && r <= 0x2fffd) ||
+		(r >= 0x30000 && r <= 0x3fffd) ||
+		(r >= 0x231a && r <= 0x231b) ||
+		(r >= 0x23e9 && r <= 0x23f3) ||
+		(r >= 0x25fd && r <= 0x25fe) ||
+		(r >= 0x2614 && r <= 0x2615) ||
+		(r >= 0x2648 && r <= 0x2653) ||
+		r == 0x267f || r == 0x2693 || r == 0x26a1 ||
+		(r >= 0x26aa && r <= 0x26ab) ||
+		(r >= 0x26bd && r <= 0x26be) ||
+		(r >= 0x26c4 && r <= 0x26c5) ||
+		r == 0x26ce || r == 0x26d4 || r == 0x26ea ||
+		(r >= 0x26f2 && r <= 0x26f3) ||
+		r == 0x26f5 || r == 0x26fa || r == 0x26fd ||
+		r == 0x2705 || (r >= 0x270a && r <= 0x270b) ||
+		r == 0x2728 || r == 0x274c || r == 0x274e ||
+		(r >= 0x2753 && r <= 0x2755) || r == 0x2757 ||
+		(r >= 0x2795 && r <= 0x2797) || r == 0x27b0 || r == 0x27bf ||
+		(r >= 0x2b1b && r <= 0x2b1c) || r == 0x2b50 || r == 0x2b55
+}
+
+func runeWidth(r rune) int {
+	if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
+		return 0
+	}
+	if r >= 0x1160 && r <= 0x11ff {
+		return 0
+	}
+	if (r >= 0xfe00 && r <= 0xfe0f) || (r >= 0xe0100 && r <= 0xe01ef) {
+		return 0
+	}
+	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
+		return 0
+	}
+	if isWideRune(r) {
+		return 2
+	}
+	return 1
+}
+
+func expandTabs(text string, width int) string {
+	step := width
+	if step < 1 {
+		step = 1
+	}
+	var b strings.Builder
+	col := 0
+	for _, r := range text {
+		switch r {
+		case '\n':
+			b.WriteRune(r)
+			col = 0
+		case '\t':
+			spaces := step - (col % step)
+			b.WriteString(strings.Repeat(" ", spaces))
+			col += spaces
+		default:
+			b.WriteRune(r)
+			col += runeWidth(r)
+		}
+	}
+	return b.String()
+}
+
+func displayWidth(text string) int {
+	w := 0
+	maxW := 0
+	for _, r := range text {
+		switch r {
+		case '\n':
+			if w > maxW {
+				maxW = w
+			}
+			w = 0
+		case '\t':
+			w += tabWidth - (w % tabWidth)
+		default:
+			w += runeWidth(r)
+		}
+	}
+	if w > maxW {
+		return w
+	}
+	return maxW
+}
+
 func truncateText(text string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	runes := []rune(text)
-	if len(runes) <= width {
-		return text
+	expanded := expandTabs(text, tabWidth)
+	if displayWidth(expanded) <= width {
+		return expanded
 	}
 	if width == 1 {
 		return "…"
 	}
-	return string(runes[:width-1]) + "…"
+	limit := width - 1
+	var b strings.Builder
+	col := 0
+	for _, r := range expanded {
+		rw := runeWidth(r)
+		if col+rw > limit {
+			break
+		}
+		b.WriteRune(r)
+		col += rw
+	}
+	b.WriteRune('…')
+	return b.String()
 }
 
 func wrapText(text string, width int) []string {
@@ -78,26 +192,34 @@ func wrapText(text string, width int) []string {
 	}
 	normalized := strings.ReplaceAll(text, "\r\n", "\n")
 	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	normalized = expandTabs(normalized, tabWidth)
 	var lines []string
 	for _, raw := range strings.Split(normalized, "\n") {
-		runes := []rune(raw)
-		if len(runes) == 0 {
+		if raw == "" {
 			lines = append(lines, "")
 			continue
 		}
-		for i := 0; i < len(runes); i += maxWidth {
-			end := i + maxWidth
-			if end > len(runes) {
-				end = len(runes)
+		var b strings.Builder
+		col := 0
+		for _, r := range raw {
+			rw := runeWidth(r)
+			if rw > 0 && col > 0 && col+rw > maxWidth {
+				lines = append(lines, b.String())
+				b.Reset()
+				b.WriteRune(r)
+				col = rw
+			} else {
+				b.WriteRune(r)
+				col += rw
 			}
-			lines = append(lines, string(runes[i:end]))
 		}
+		lines = append(lines, b.String())
 	}
 	return lines
 }
 
 func padRight(text string, width int) string {
-	n := len([]rune(text))
+	n := displayWidth(text)
 	if n >= width {
 		return text
 	}
@@ -143,7 +265,7 @@ func renderBody(view *viewState, width int) []string {
 			icon, color := toolIcon(b.State)
 			name := sanitizeTerminalText(b.Name, true)
 			argsRaw := strings.TrimSpace(spaceRe.ReplaceAllString(sanitizeTerminalText(b.ArgsRaw, true), " "))
-			args := truncateText(argsRaw, max(8, W-16-len([]rune(name))))
+			args := truncateText(argsRaw, max(8, W-16-displayWidth(name)))
 			head := "  " + icon + " " + name
 			if args != "" {
 				head += " " + args
@@ -255,14 +377,33 @@ func renderScreen(p screenParams) ([]string, int, int) {
 
 	available := W - 2
 	cursor := min(max(0, p.cursor), len(p.input))
-	windowStart := 0
-	if cursor > available {
-		windowStart = cursor - available
+	runes := make([]rune, len(p.input))
+	widths := make([]int, len(p.input))
+	for i, r := range p.input {
+		if r == '\t' {
+			r = ' '
+		}
+		runes[i] = r
+		widths[i] = runeWidth(r)
 	}
-	windowEnd := min(len(p.input), windowStart+available)
-	visibleInput := sanitizeTerminalText(string(p.input[windowStart:windowEnd]), true)
+	windowStart := 0
+	beforeCursor := 0
+	for i := 0; i < cursor; i++ {
+		beforeCursor += widths[i]
+	}
+	for windowStart < cursor && beforeCursor > available {
+		beforeCursor -= widths[windowStart]
+		windowStart++
+	}
+	windowEnd := windowStart
+	used := 0
+	for windowEnd < len(runes) && used+widths[windowEnd] <= available {
+		used += widths[windowEnd]
+		windowEnd++
+	}
+	visibleInput := sanitizeTerminalText(string(runes[windowStart:windowEnd]), true)
 	lines[H-2] = paint(bold+";"+magenta, "❯ ") + visibleInput
-	cursorCol := min(W-1, 2+(cursor-windowStart))
+	cursorCol := min(W-1, 2+beforeCursor)
 
 	u := p.view.Usage
 	left := " ready"
@@ -274,7 +415,7 @@ func renderScreen(p screenParams) ([]string, int, int) {
 		right += fmt.Sprintf(" cache %d", u.CacheRead)
 	}
 	right += " · /help "
-	gap := max(1, W-len([]rune(left))-len([]rune(right)))
+	gap := max(1, W-displayWidth(left)-displayWidth(right))
 	statusText := padRight(truncateText(left+strings.Repeat(" ", gap)+right, W), W)
 	lines[H-1] = paint(inverse+";"+dim, statusText)
 

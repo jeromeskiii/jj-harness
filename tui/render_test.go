@@ -128,3 +128,44 @@ func TestRenderScreenScrollClamps(t *testing.T) {
 		t.Fatalf("scrolled-to-top frame should show the first row")
 	}
 }
+
+func TestUnicodeAndTabWidth(t *testing.T) {
+	if got := expandTabs("a\tb", 4); got != "a   b" {
+		t.Fatalf("expandTabs = %q", got)
+	}
+	if got := expandTabs("中文\tx", 4); got != "中文    x" {
+		t.Fatalf("expandTabs CJK = %q", got)
+	}
+	if got := displayWidth("中文"); got != 4 {
+		t.Fatalf("displayWidth CJK = %d", got)
+	}
+	if got := displayWidth("e\u0301"); got != 1 {
+		t.Fatalf("displayWidth combining = %d", got)
+	}
+	if got := displayWidth("🎉"); got != 2 {
+		t.Fatalf("displayWidth emoji = %d", got)
+	}
+	if got := truncateText("中文测试", 5); got != "中文…" {
+		t.Fatalf("truncateText CJK = %q", got)
+	}
+	if got := strings.Join(wrapText("a\tb", 4), "|"); got != "a   |b" {
+		t.Fatalf("wrapText tab = %q", got)
+	}
+	if got := strings.Join(wrapText("中文测试", 4), "|"); got != "中文|测试" {
+		t.Fatalf("wrapText CJK = %q", got)
+	}
+	if got := strings.Join(wrapText("ae\u0301b", 2), "|"); got != "ae\u0301|b" {
+		t.Fatalf("wrapText combining = %q", got)
+	}
+	_, _, cursorCol := renderScreen(screenParams{
+		view:   &viewState{},
+		width:  30,
+		height: 10,
+		input:  []rune("中文x"),
+		cursor: 2,
+	})
+	// "❯ " occupies cols 0..1; "中文" occupies cols 2..5, so cursor is at col 6 (0-indexed).
+	if cursorCol != 6 {
+		t.Fatalf("cursorCol = %d, want 6", cursorCol)
+	}
+}

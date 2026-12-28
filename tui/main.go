@@ -11,10 +11,17 @@ import (
 
 func main() {
 	addr := flag.String("protocol-addr", "", "TCP address of the jjh protocol bridge")
-	token := flag.String("protocol-token", "", "token for the protocol handshake")
+	token := flag.String("protocol-token", "", "token for the protocol handshake (prefer JJH_PROTOCOL_TOKEN)")
 	flag.Parse()
 	if *addr == "" {
 		fmt.Fprintln(os.Stderr, "jjh-tui: missing --protocol-addr; run `jjh tui`")
+		os.Exit(2)
+	}
+	if *token == "" {
+		*token = os.Getenv("JJH_PROTOCOL_TOKEN")
+	}
+	if *token == "" {
+		fmt.Fprintln(os.Stderr, "jjh-tui: missing JJH_PROTOCOL_TOKEN; run `jjh tui`")
 		os.Exit(2)
 	}
 	conn, err := dialProtocol(*addr, *token)

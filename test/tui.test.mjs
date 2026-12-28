@@ -15,6 +15,8 @@ import {
   approvalChoice,
   createView,
   describeApproval,
+  displayWidth,
+  expandTabs,
   ingestEvent,
   parseKeys,
   renderBody,
@@ -493,6 +495,210 @@ test('wire onStreamDelta: streams OpenAI SSE deltas live before RetryingLlmAdapt
     assert.deepEqual(seen, ['first ', 'second']);
   } finally {
     releaseSecondChunk();
+    srv.close();
+  }
+});
+
+test('tui shutdown waits for in-flight turn before sealing and never renders after finish', async () => {
+  const ws = makeTempDir('jjh-tui-shutdown-race-');
+  const sessionPath = join(ws, 'race.jsonl');
+  const baseRuntime = createRuntime({ provider: 'mock', workspaceRoot: ws, sessionPath });
+  let releaseRun;
+  let runAborted = false;
+  let postAbortAppended = false;
+  const runGate = new Promise((resolve) => {
+    releaseRun = resolve;
+  });
+  const runtime = {
+    session: baseRuntime.session,
+    async run({ signal }) {
+      signal.addEventListener('abort', () => {
+        runAborted = true;
+      });
+      await runGate;
+      baseRuntime.session.append('turn/end', { turn: 1, step: 0, stopReason: 'aborted' });
+      postAbortAppended = true;
+      return { ok: false, stopReason: 'aborted' };
+    },
+  };
+
+  const input = new FakeInput();
+  const output = new FakeOutput(80, 20);
+  const proc = new EventEmitter();
+  const running = runTui({
+    options: { provider: 'mock', workspaceRoot: ws, sessionPath },
+    io: { stdin: input, stdout: output, process: proc },
+    runtime,
+  });
+
+  await waitFor(() => output.chunks.length > 0, 'first frame');
+  input.send('long turn\r');
+  await waitFor(() => output.text().includes('working'), 'turn started');
+
+  proc.emit('SIGTERM');
+  assert.equal(runAborted, true, 'SIGTERM aborts the in-flight run');
+  assert.equal(baseRuntime.session.sealed, false, 'session must not seal while run is still draining');
+
+  releaseRun();
+  const code = await running;
+  assert.equal(code, 143);
+  assert.equal(postAbortAppended, true, 'in-flight run appended after SIGTERM without hitting sealed log');
+  assert.equal(baseRuntime.session.sealed, true, 'session sealed after run settled');
+  const events = baseRuntime.session.events;
+  const turnEndIdx = events.findIndex((e) => e.type === 'turn/end');
+  const sealIdx = events.findIndex((e) => e.type === 'session/seal');
+  assert.ok(turnEndIdx >= 0 && sealIdx === events.length - 1 && turnEndIdx < sealIdx, 'turn/end must precede session/seal');
+  assert.equal(validateReplay(baseRuntime.session.entries()).ok, true, 'validateReplay must pass');
+  assert.equal(output.text().includes('session log is sealed'), false, 'must not report sealed-log error');
+
+  const full = output.chunks.join('');
+  const leaveIdx = full.lastIndexOf('\x1b[?1049l');
+  assert.ok(leaveIdx >= 0, 'alt screen left on exit');
+  assert.equal(full.slice(leaveIdx).includes('\x1b[H'), false, 'no frame rendered after leaveScreen');
+});
+
+test('tui Unicode and tab display width: expandTabs, wrap, truncate, and input cursor', () => {
+  assert.equal(expandTabs('a\tb'), 'a   b');
+  assert.equal(expandTabs('中文\tx'), '中文    x');
+  assert.equal(displayWidth('中文'), 4);
+  assert.equal(displayWidth('e\u0301'), 1);
+  assert.equal(displayWidth('🎉'), 2);
+  assert.equal(truncate('中文测试', 5), '中文…');
+  assert.equal(truncate('中文测试', 6), '中文…');
+  assert.deepEqual(wrapText('a\tb', 4), ['a   ', 'b']);
+  assert.deepEqual(wrapText('中文测试', 4), ['中文', '测试']);
+  assert.deepEqual(wrapText('ae\u0301b', 2), ['ae\u0301', 'b']);
+
+  const view = createView();
+  const screen = renderScreen({
+    view,
+    width: 30,
+    height: 10,
+    input: { text: '中文x', cursor: 2 },
+    providerLabel: 'mock',
+  });
+  // '❯ ' is columns 1..2; '中文' is width 4 so cursor sits at column 7.
+  assert.equal(screen.cursorCol, 7);
+});
+
+test('tui footer sanitizes escape sequences and newlines in session path', async () => {
+  const ws = makeTempDir('jjh-tui-footer-');
+  const base = createRuntime({ provider: 'mock', workspaceRoot: ws, sessionPath: join(ws, 's.jsonl') });
+  const fakeSession = Object.create(base.session);
+  Object.defineProperty(fakeSession, 'path', { value: 'bad\x1b[2J\x1b]0;pwn\x07\npath.jsonl' });
+  const input = new FakeInput();
+  const output = new FakeOutput(80, 20);
+  const proc = new EventEmitter();
+  const running = runTui({
+    options: { provider: 'mock', workspaceRoot: ws },
+    io: { stdin: input, stdout: output, process: proc },
+    runtime: { session: fakeSession, run: base.run },
+  });
+  await waitFor(() => output.chunks.length > 0, 'first frame');
+  proc.emit('SIGTERM');
+  assert.equal(await running, 143);
+  const full = output.chunks.join('');
+  const afterLeave = full.slice(full.lastIndexOf('\x1b[?1049l'));
+  assert.equal(afterLeave.includes('\x1b[2J'), false, 'footer must strip CSI');
+  assert.equal(afterLeave.includes('\x1b]0;'), false, 'footer must strip OSC');
+  assert.ok(afterLeave.includes('jjh session bad path.jsonl'), `unexpected footer: ${JSON.stringify(afterLeave)}`);
+});
+
+test('tui shutdown waits for active run before sealing on SIGTERM', async () => {
+  let release = () => {};
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+
+  let requestSeen = () => {};
+  const requestGate = new Promise((resolve) => {
+    requestSeen = resolve;
+  });
+
+  const srv = createServer((req, res) => {
+    res.writeHead(200, {
+      'content-type': 'text/event-stream',
+      'cache-control': 'no-cache',
+    });
+    res.write(
+      `data: ${JSON.stringify({
+        choices: [{ delta: { content: 'partial' }, finish_reason: null }],
+      })}\n\n`,
+    );
+    requestSeen();
+    gate.then(() => {
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: {}, finish_reason: 'stop' }],
+        })}\n\n`,
+      );
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+  });
+
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const { port } = srv.address();
+
+  const ws = makeTempDir('jjh-tui-shutdown-race-');
+  const session = join(ws, 'race.jsonl');
+  const input = new FakeInput();
+  const output = new FakeOutput(90, 20);
+  const proc = new EventEmitter();
+  const stderr = [];
+
+  const runtime = createRuntime({
+    provider: 'openai',
+    model: 'gpt-4o-mini',
+    apiKey: 'sk-test',
+    baseUrl: `http://127.0.0.1:${port}/v1`,
+    workspaceRoot: ws,
+    sessionPath: session,
+  });
+
+  const running = runTui({
+    options: { provider: 'openai', model: 'gpt-4o-mini' },
+    opts: {},
+    io: {
+      stdin: input,
+      stdout: output,
+      stderr: { write: (s) => stderr.push(s) },
+      process: proc,
+    },
+    runtime,
+  });
+
+  try {
+    await waitFor(() => output.chunks.length > 0, 'first frame');
+    input.send('hi\r');
+
+    await Promise.race([
+      requestGate,
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('timed out waiting for LLM request')), 5000),
+      ),
+    ]);
+
+    proc.emit('SIGTERM');
+    release();
+
+    const code = await running;
+    assert.equal(code, 143);
+    assert.doesNotMatch(stderr.join(''), /session log is sealed/);
+
+    const entries = readFileSync(session, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+
+    const turnEnd = entries.findIndex((e) => e.type === 'turn/end');
+    const seal = entries.findIndex((e) => e.type === 'session/seal');
+
+    assert.ok(turnEnd >= 0, 'turn/end must be recorded before sealing');
+    assert.ok(seal > turnEnd, 'session/seal must come after turn/end');
+    assert.equal(validateReplay(entries).ok, true);
+  } finally {
+    release();
     srv.close();
   }
 });

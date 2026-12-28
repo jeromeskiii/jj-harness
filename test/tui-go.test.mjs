@@ -3,12 +3,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { createServer } from 'node:http';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { makeTempDir } from './tmp-helper.mjs';
 import { main } from '../src/cli/main.mjs';
-import { bundledTuiBinaryName, goTuiAvailable, goTuiBinaryPath } from '../src/cli/tui-go.mjs';
+import { createRuntime } from '../src/runtime/wire.mjs';
+import {
+  bundledTuiBinaryName,
+  goTuiAvailable,
+  goTuiBinaryPath,
+  MAX_SNAPSHOT_ARGS,
+  MAX_SNAPSHOT_BLOCKS,
+  MAX_SNAPSHOT_DRAFT,
+  MAX_SNAPSHOT_DRAFT_TOOLS,
+  MAX_SNAPSHOT_TEXT,
+  runGoTui,
+  tokensMatch,
+  viewSnapshot,
+} from '../src/cli/tui-go.mjs';
 import { validateReplay } from '../src/session/derive.mjs';
 
 const HAS_GO_TUI = goTuiAvailable();
@@ -257,3 +271,232 @@ test('jjh tui: rejects an unknown --tui-engine value with usage exit 2', async (
   assert.equal(await main(['tui', '--provider', 'mock', '--tui-engine', 'rust'], io), 2);
   assert.match(err.join(''), /unknown --tui-engine/);
 });
+
+test('tui-go: viewSnapshot bounds blocks, text, draft, and draftTools', () => {
+  const huge = 'x'.repeat(MAX_SNAPSHOT_TEXT + 500);
+  const hugeArgs = 'a'.repeat(MAX_SNAPSHOT_ARGS + 500);
+  const blocks = Array.from({ length: MAX_SNAPSHOT_BLOCKS + 25 }, (_, i) => ({
+    role: 'assistant',
+    text: i === MAX_SNAPSHOT_BLOCKS + 24 ? huge : `row-${i}`,
+    summary: huge,
+    detail: huge,
+    argsRaw: hugeArgs,
+  }));
+  const draftTools = Array.from({ length: MAX_SNAPSHOT_DRAFT_TOOLS + 10 }, (_, i) => ({
+    name: `t${i}`,
+    argsRaw: hugeArgs,
+  }));
+  const snap = viewSnapshot({
+    blocks,
+    draft: 'd'.repeat(MAX_SNAPSHOT_DRAFT + 100),
+    draftTools,
+    running: true,
+    turn: 1,
+    step: 2,
+    stopReason: null,
+    usage: { input: 1, output: 2, cacheRead: 0 },
+  });
+  assert.equal(snap.blocks.length, MAX_SNAPSHOT_BLOCKS);
+  assert.equal(snap.blocks[0].role, 'info');
+  assert.match(snap.blocks[0].text, /26 earlier blocks omitted/);
+  const last = snap.blocks.at(-1);
+  assert.ok(last.text.length < huge.length && last.text.endsWith('chars]'));
+  assert.ok(last.summary.length < huge.length && last.summary.endsWith('chars]'));
+  assert.ok(last.detail.length < huge.length && last.detail.endsWith('chars]'));
+  assert.ok(last.argsRaw.length < hugeArgs.length && last.argsRaw.endsWith('chars]'));
+  assert.ok(snap.draft.length < MAX_SNAPSHOT_DRAFT + 100 && snap.draft.endsWith('chars]'));
+  assert.equal(snap.draftTools.length, MAX_SNAPSHOT_DRAFT_TOOLS);
+  assert.equal(snap.draftTools.at(-1).name, `t${MAX_SNAPSHOT_DRAFT_TOOLS + 9}`);
+  assert.ok(snap.draftTools.at(-1).argsRaw.endsWith('chars]'));
+});
+
+test('tui-go: tokensMatch checks exact UTF-8 equality and rejects wrong types/lengths', () => {
+  assert.equal(tokensMatch('abc123', 'abc123'), true);
+  assert.equal(tokensMatch('abc123', 'abc124'), false);
+  assert.equal(tokensMatch('abc123', 'abc12'), false);
+  assert.equal(tokensMatch('abc123', null), false);
+  assert.equal(tokensMatch('abc123', 123), false);
+});
+
+test('tui-go: rejects cleanly when Go binary exits before handshake', async () => {
+  const ws = makeTempDir('jjh-tui-go-startup-fail-');
+  const fakeChild = Object.assign(new EventEmitter(), {
+    stdio: [new EventEmitter(), new EventEmitter(), new EventEmitter()],
+    kill() {},
+  });
+  const spawn = () => {
+    setImmediate(() => {
+      fakeChild.emit('spawn');
+      setImmediate(() => fakeChild.emit('close', 2, null));
+    });
+    return fakeChild;
+  };
+  await assert.rejects(
+    runGoTui({
+      options: { provider: 'mock', workspaceRoot: ws, sessionPath: join(ws, 'fail.jsonl') },
+      io: { stdin: new FakeInput(), stdout: new FakeOutput(), stderr: { write() {} }, process: new EventEmitter() },
+      binary: '/nonexistent/jjh-tui',
+      spawn,
+    }),
+    /exited before protocol handshake \(code=2/,
+  );
+});
+
+test('tui-go: shutdown during active turn waits before sealing', { skip: SKIP }, async () => {
+  const ws = makeTempDir('jjh-tui-go-shutdown-race-');
+  const sessionPath = join(ws, 'race.jsonl');
+  const baseRuntime = createRuntime({ provider: 'mock', workspaceRoot: ws, sessionPath });
+  let releaseRun;
+  let runAborted = false;
+  let postAbortAppended = false;
+  const runGate = new Promise((resolve) => {
+    releaseRun = resolve;
+  });
+  const runtime = {
+    session: baseRuntime.session,
+    async run({ signal }) {
+      signal.addEventListener('abort', () => {
+        runAborted = true;
+      });
+      await runGate;
+      baseRuntime.session.append('turn/end', { turn: 1, step: 0, stopReason: 'aborted' });
+      postAbortAppended = true;
+      return { ok: false, stopReason: 'aborted' };
+    },
+  };
+  const input = new FakeInput();
+  const output = new FakeOutput(110, 30);
+  const proc = new EventEmitter();
+  const running = runGoTui({
+    options: { provider: 'mock', workspaceRoot: ws, sessionPath },
+    io: { stdin: input, stdout: output, stderr: { write() {} }, process: proc },
+    runtime,
+  });
+  try {
+    await waitFor(() => output.chunks.length > 0, 'first frame');
+    input.send('long turn\r');
+    await waitFor(() => output.text().includes('working'), 'turn started');
+
+    proc.emit('SIGTERM');
+    assert.equal(runAborted, true, 'SIGTERM aborts the in-flight run');
+    assert.equal(baseRuntime.session.sealed, false, 'session must not seal while run is still draining');
+
+    releaseRun();
+    const code = await running;
+    assert.equal(code, 143);
+    assert.equal(postAbortAppended, true, 'in-flight run appended after SIGTERM without hitting sealed log');
+    assert.equal(baseRuntime.session.sealed, true, 'session sealed after run settled');
+    const events = baseRuntime.session.events;
+    const turnEndIdx = events.findIndex((e) => e.type === 'turn/end');
+    const sealIdx = events.findIndex((e) => e.type === 'session/seal');
+    assert.ok(turnEndIdx >= 0 && sealIdx === events.length - 1 && turnEndIdx < sealIdx, 'turn/end must precede session/seal');
+    assert.equal(validateReplay(baseRuntime.session.entries()).ok, true, 'validateReplay must pass');
+    assert.equal(output.text().includes('session log is sealed'), false, 'must not report sealed-log error');
+  } finally {
+    releaseRun?.();
+    await settleChild(running, proc);
+  }
+});
+
+test(
+  'jjh tui --tui-engine go: SIGTERM waits for active run before sealing',
+  { skip: SKIP },
+  async () => {
+    let release = () => {};
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+
+    let requestSeen = () => {};
+    const requestGate = new Promise((resolve) => {
+      requestSeen = resolve;
+    });
+
+    const srv = createServer((req, res) => {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+      });
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { content: 'partial' }, finish_reason: null }],
+        })}\n\n`,
+      );
+      requestSeen();
+      gate.then(() => {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [{ delta: {}, finish_reason: 'stop' }],
+          })}\n\n`,
+        );
+        res.write('data: [DONE]\n\n');
+        res.end();
+      });
+    });
+
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const { port } = srv.address();
+
+    const ws = makeTempDir('jjh-tui-go-shutdown-race-');
+    const session = join(ws, 'race.jsonl');
+    const input = new FakeInput();
+    const output = new FakeOutput(90, 20);
+    const proc = new EventEmitter();
+    const stderr = [];
+
+    const runtime = createRuntime({
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-test',
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      workspaceRoot: ws,
+      sessionPath: session,
+    });
+
+    const running = runGoTui({
+      options: { provider: 'openai', model: 'gpt-4o-mini' },
+      opts: {},
+      io: {
+        stdin: input,
+        stdout: output,
+        stderr: { write: (s) => stderr.push(s) },
+        process: proc,
+      },
+      runtime,
+    });
+
+    try {
+      await waitFor(() => output.text().includes('/help'), 'first frame');
+      input.send('hi\r');
+
+      await Promise.race([
+        requestGate,
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('timed out waiting for LLM request')), 5000),
+        ),
+      ]);
+
+      proc.emit('SIGTERM');
+      release();
+
+      const code = await running;
+      assert.equal(code, 143);
+      assert.doesNotMatch(stderr.join(''), /session log is sealed/);
+
+      const entries = readFileSync(session, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+
+      const turnEnd = entries.findIndex((e) => e.type === 'turn/end');
+      const seal = entries.findIndex((e) => e.type === 'session/seal');
+
+      assert.ok(turnEnd >= 0, 'turn/end must be recorded before sealing');
+      assert.ok(seal > turnEnd, 'session/seal must come after turn/end');
+      assert.equal(validateReplay(entries).ok, true);
+    } finally {
+      release();
+      srv.close();
+    }
+  },
+);

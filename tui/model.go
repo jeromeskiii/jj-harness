@@ -25,6 +25,7 @@ type model struct {
 	histDraft string
 	scroll    int
 	spinner   int
+	ticking   bool
 	width     int
 	height    int
 	exiting   bool
@@ -88,7 +89,11 @@ func (m *model) clampScroll() {
 }
 
 func (m *model) Init() tea.Cmd {
-	return tickCmd()
+	if m.viewState().Running {
+		m.ticking = true
+		return tickCmd()
+	}
+	return nil
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -99,13 +104,19 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.snap.View = &viewState{}
 		}
 		m.clampScroll()
+		if m.viewState().Running && !m.ticking {
+			m.ticking = true
+			return m, tickCmd()
+		}
 		return m, nil
 	case quitMsg:
 		return m, tea.Quit
 	case tickMsg:
-		if m.viewState().Running {
-			m.spinner++
+		if !m.viewState().Running {
+			m.ticking = false
+			return m, nil
 		}
+		m.spinner++
 		return m, tickCmd()
 	case tea.WindowSizeMsg:
 		if msg.Width > 0 {
