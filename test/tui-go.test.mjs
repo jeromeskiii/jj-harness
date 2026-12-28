@@ -204,7 +204,9 @@ test('tui-go: bundled binary names map Node platform/arch to Go targets', () => 
   assert.equal(bundledTuiBinaryName('darwin', 'x64'), 'jjh-tui-darwin-amd64');
   assert.equal(bundledTuiBinaryName('linux', 'x64'), 'jjh-tui-linux-amd64');
   assert.equal(bundledTuiBinaryName('linux', 'arm64'), 'jjh-tui-linux-arm64');
-  assert.equal(bundledTuiBinaryName('win32', 'x64'), null);
+  assert.equal(bundledTuiBinaryName('win32', 'x64'), 'jjh-tui-windows-amd64.exe');
+  assert.equal(bundledTuiBinaryName('win32', 'arm64'), 'jjh-tui-windows-arm64.exe');
+  assert.equal(bundledTuiBinaryName('aix', 'x64'), null);
   assert.equal(bundledTuiBinaryName('darwin', 'ia32'), null);
 });
 

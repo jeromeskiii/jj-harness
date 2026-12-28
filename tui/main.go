@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"flag"
 	"fmt"
 	"os"
 
@@ -9,13 +10,20 @@ import (
 )
 
 func main() {
-	inFile := os.NewFile(3, "protocol-in")
-	outFile := os.NewFile(4, "protocol-out")
-	if inFile == nil || outFile == nil {
-		fmt.Fprintln(os.Stderr, "jjh-tui: protocol fds unavailable; run `jjh tui`")
+	addr := flag.String("protocol-addr", "", "TCP address of the jjh protocol bridge")
+	token := flag.String("protocol-token", "", "token for the protocol handshake")
+	flag.Parse()
+	if *addr == "" {
+		fmt.Fprintln(os.Stderr, "jjh-tui: missing --protocol-addr; run `jjh tui`")
 		os.Exit(2)
 	}
-	reader := bufio.NewReaderSize(inFile, 64*1024)
+	conn, err := dialProtocol(*addr, *token)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "jjh-tui:", err)
+		os.Exit(2)
+	}
+	defer conn.Close()
+	reader := bufio.NewReaderSize(conn, 64*1024)
 	first, ok := readMessage(reader)
 	if !ok {
 		fmt.Fprintln(os.Stderr, "jjh-tui: no initial snapshot on protocol channel")
@@ -26,7 +34,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "jjh-tui: expected an initial snapshot")
 		os.Exit(2)
 	}
-	m := newModel(snap, &protoWriter{w: outFile})
+	m := newModel(snap, &protoWriter{w: conn})
 	opts := []tea.ProgramOption{tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout)}
 	if snap.Width > 0 && snap.Height > 0 {
 		opts = append(opts, tea.WithWindowSize(snap.Width, snap.Height))

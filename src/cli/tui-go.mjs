@@ -1,8 +1,11 @@
 // Bridge between the Node runtime/session and the Go Bubble Tea frontend (tui/).
 // Node owns the session log, turns, commands, approvals and sealing; the Go binary owns the terminal
-// (Bubble Tea rendering, key parsing, input editing, scroll/history) and talks JSON lines over fd 3/4.
+// (Bubble Tea rendering, key parsing, input editing, scroll/history) and talks JSON lines to Node
+// over a token-authenticated loopback TCP socket, which works on Linux, macOS and Windows.
 import { spawn as nodeSpawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { createRuntime } from '../runtime/wire.mjs';
 import { validateReplay } from '../session/derive.mjs';
@@ -15,12 +18,13 @@ const HELP_LINES = [
 ];
 
 const GO_ARCH = { x64: 'amd64', arm64: 'arm64' };
-const BUNDLED_GOOS = new Set(['darwin', 'linux']);
+const GO_PLATFORM = { darwin: 'darwin', linux: 'linux', win32: 'windows' };
 
 export function bundledTuiBinaryName(platform = process.platform, arch = process.arch) {
+  const goos = GO_PLATFORM[platform];
   const goarch = GO_ARCH[arch];
-  if (!goarch || !BUNDLED_GOOS.has(platform)) return null;
-  return `jjh-tui-${platform}-${goarch}`;
+  if (!goos || !goarch) return null;
+  return `jjh-tui-${goos}-${goarch}${goos === 'windows' ? '.exe' : ''}`;
 }
 
 export function goTuiBinaryPath() {
@@ -29,7 +33,12 @@ export function goTuiBinaryPath() {
     const bundled = fileURLToPath(new URL(`../../tui/bin/${name}`, import.meta.url));
     if (existsSync(bundled)) return bundled;
   }
-  return fileURLToPath(new URL('../../tui/jjh-tui', import.meta.url));
+  const devNames = process.platform === 'win32' ? ['jjh-tui.exe', 'jjh-tui'] : ['jjh-tui'];
+  for (const devName of devNames) {
+    const dev = fileURLToPath(new URL(`../../tui/${devName}`, import.meta.url));
+    if (existsSync(dev)) return dev;
+  }
+  return fileURLToPath(new URL(`../../tui/${devNames[0]}`, import.meta.url));
 }
 
 export function goTuiAvailable(binary = goTuiBinaryPath()) {
@@ -59,17 +68,101 @@ export async function runGoTui({
 }) {
   const realTty = io.stdin === process.stdin && io.stdout === process.stdout;
   const proc = io.process ?? process;
-  const stdio = realTty
-    ? ['inherit', 'inherit', 'pipe', 'pipe', 'pipe']
-    : ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'];
-  const child = spawn(binary, [], { stdio });
+  const token = randomBytes(16).toString('hex');
+  const server = createServer();
   await new Promise((resolve, reject) => {
-    child.once('spawn', resolve);
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const port = server.address().port;
+  const stdio = realTty ? ['inherit', 'inherit', 'pipe'] : ['pipe', 'pipe', 'pipe'];
+  const child = spawn(binary, ['--protocol-addr', `127.0.0.1:${port}`, '--protocol-token', token], { stdio });
+  try {
+    await new Promise((resolve, reject) => {
+      child.once('spawn', resolve);
+      child.once('error', reject);
+    });
+  } catch (err) {
+    server.close();
+    throw err;
+  }
+
+  let socket = null;
+  let protoBuf = '';
+  let onGoMessage = null;
+  const queued = [];
+  const handleSocketChunk = (chunk) => {
+    protoBuf += chunk;
+    let idx;
+    while ((idx = protoBuf.indexOf('\n')) >= 0) {
+      const line = protoBuf.slice(0, idx).trim();
+      protoBuf = protoBuf.slice(idx + 1);
+      if (!line) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (onGoMessage) onGoMessage(msg);
+      else queued.push(msg);
+    }
+  };
+
+  const handshake = new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.on('connection', (conn) => {
+      if (socket) {
+        conn.destroy();
+        return;
+      }
+      let helloBuf = '';
+      conn.setEncoding?.('utf8');
+      conn.on('error', () => {});
+      const onHello = (chunk) => {
+        helloBuf += chunk;
+        const idx = helloBuf.indexOf('\n');
+        if (idx < 0) return;
+        const line = helloBuf.slice(0, idx).trim();
+        const rest = helloBuf.slice(idx + 1);
+        let msg = null;
+        try {
+          msg = JSON.parse(line);
+        } catch {
+          /* malformed hello */
+        }
+        if (!msg || msg.type !== 'hello' || msg.token !== token) {
+          conn.destroy();
+          return;
+        }
+        conn.removeListener('data', onHello);
+        socket = conn;
+        conn.on('data', handleSocketChunk);
+        if (rest) handleSocketChunk(rest);
+        resolve();
+      };
+      conn.on('data', onHello);
+    });
+  });
+  const exitedEarly = new Promise((_, reject) => {
+    child.once('close', (code, signal) => {
+      reject(new Error(`Go TUI exited before protocol handshake (code=${code ?? 'null'}, signal=${signal ?? 'null'})`));
+    });
     child.once('error', reject);
   });
+  try {
+    await Promise.race([handshake, exitedEarly]);
+  } catch (err) {
+    server.close();
+    socket?.destroy();
+    try {
+      child.kill();
+    } catch {
+      /* already gone */
+    }
+    throw err;
+  }
 
-  const toGo = child.stdio[3];
-  const fromGo = child.stdio[4];
   const view = createView();
   let pendingApproval = null;
   let controller = null;
@@ -78,16 +171,15 @@ export async function runGoTui({
   let snapshotTimer = null;
   let finalCode = 0;
   let footer = '';
-  let protoBuf = '';
   let resolveExit;
   const exited = new Promise((resolve) => {
     resolveExit = resolve;
   });
 
   const send = (msg) => {
-    if (toGo.destroyed || toGo.writableEnded) return;
+    if (!socket || socket.destroyed || socket.writableEnded) return;
     try {
-      toGo.write(`${JSON.stringify(msg)}\n`);
+      socket.write(`${JSON.stringify(msg)}\n`);
     } catch {
       /* the child is gone; the close handler resolves the exit */
     }
@@ -159,6 +251,8 @@ export async function runGoTui({
       } catch {
         /* already gone */
       }
+      server.close();
+      socket?.destroy();
       throw err;
     }
   }
@@ -209,6 +303,18 @@ export async function runGoTui({
   };
 
   let settled = false;
+  const closeTransport = () => {
+    try {
+      socket?.destroy();
+    } catch {
+      /* already closed */
+    }
+    try {
+      server.close();
+    } catch {
+      /* already closed */
+    }
+  };
   const finish = () => {
     if (settled) return;
     settled = true;
@@ -217,6 +323,7 @@ export async function runGoTui({
       io.stdin.pause?.();
     }
     io.stdout.write(footer);
+    closeTransport();
     resolveExit(finalCode);
   };
 
@@ -280,7 +387,7 @@ export async function runGoTui({
     flushSnapshot();
   };
 
-  const onGoMessage = (msg) => {
+  onGoMessage = (msg) => {
     switch (msg?.type) {
       case 'submit':
         submit(String(msg.text ?? ''));
@@ -298,22 +405,7 @@ export async function runGoTui({
         break;
     }
   };
-
-  fromGo.setEncoding?.('utf8');
-  fromGo.on('data', (chunk) => {
-    protoBuf += chunk;
-    let idx;
-    while ((idx = protoBuf.indexOf('\n')) >= 0) {
-      const line = protoBuf.slice(0, idx).trim();
-      protoBuf = protoBuf.slice(idx + 1);
-      if (!line) continue;
-      try {
-        onGoMessage(JSON.parse(line));
-      } catch {
-        /* ignore malformed protocol lines */
-      }
-    }
-  });
+  for (const msg of queued.splice(0)) onGoMessage(msg);
 
   const onInputData = (chunk) => {
     try {
@@ -374,6 +466,7 @@ export async function runGoTui({
         io.stdin.setRawMode?.(false);
         io.stdin.pause?.();
       }
+      closeTransport();
     }
   }
 }

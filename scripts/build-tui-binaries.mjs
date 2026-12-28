@@ -13,13 +13,16 @@ const targets = [
   { goos: 'linux', goarch: 'arm64' },
   { goos: 'darwin', goarch: 'amd64' },
   { goos: 'darwin', goarch: 'arm64' },
+  { goos: 'windows', goarch: 'amd64' },
+  { goos: 'windows', goarch: 'arm64' },
 ];
 
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(outDir, { recursive: true });
 
 for (const { goos, goarch } of targets) {
-  const out = join(outDir, `jjh-tui-${goos}-${goarch}`);
+  const ext = goos === 'windows' ? '.exe' : '';
+  const out = join(outDir, `jjh-tui-${goos}-${goarch}${ext}`);
   const res = spawnSync('go', ['build', '-trimpath', '-ldflags', '-s -w', '-o', out, '.'], {
     cwd: tuiDir,
     stdio: ['ignore', 'pipe', 'inherit'],

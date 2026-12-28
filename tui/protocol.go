@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net"
 	"sync"
 )
 
@@ -66,6 +67,24 @@ type outbound struct {
 	Type     string `json:"type"`
 	Text     string `json:"text,omitempty"`
 	Decision string `json:"decision,omitempty"`
+	Token    string `json:"token,omitempty"`
+}
+
+func dialProtocol(addr, token string) (net.Conn, error) {
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	hello, err := json.Marshal(outbound{Type: "hello", Token: token})
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	if _, err := conn.Write(append(hello, '\n')); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
 }
 
 type protoWriter struct {

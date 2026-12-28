@@ -62,9 +62,9 @@ A full-screen terminal UI over the same session event stream. `jjh tui` uses the
 
 A Bubble Tea v2 frontend lives in `tui/` and requires `charm.land/bubbletea/v2 v2.4.1` (fetched from the Go module proxy; Go 1.26+ is needed to build it).
 
-The Go binary owns the terminal (rendering, key parsing, input editing, history, scroll) and speaks JSON lines with the Node process on fd 3 (in) / fd 4 (out). Node keeps the session log, runtime turns, commands, approvals and sealing, sending view snapshots and receiving `submit`, `approval`, `abort` and `exit` actions. With `--tui-engine auto` (default) the Go binary is used on a real terminal when built; `go` requires it, `js` forces the built-in renderer.
+The Go binary owns the terminal (rendering, key parsing, input editing, history, scroll) and speaks JSON lines to the Node process over a token-authenticated loopback TCP socket (`127.0.0.1`, ephemeral port; works on Linux, macOS and Windows). Node keeps the session log, runtime turns, commands, approvals and sealing, sending view snapshots and receiving `submit`, `approval`, `abort` and `exit` actions. With `--tui-engine auto` (default) the Go binary is used on a real terminal when available; `go` requires it, `js` forces the built-in renderer.
 
-The npm package ships prebuilt binaries for linux and macOS (`amd64`/`arm64`) under `tui/bin/`, plus the Go sources under `tui/`. `jjh tui` picks the matching bundled binary on a real terminal; if no binary matches the platform (or in a source checkout before building), it falls back to the JS renderer. Building from source requires Go 1.26+.
+The npm package ships prebuilt binaries for Linux, macOS and Windows (`amd64`/`arm64`) under `tui/bin/`, plus the Go sources under `tui/`. `jjh tui` picks the matching bundled binary on a real terminal; if no binary matches the platform (or in a source checkout before building), it falls back to the JS renderer. Building from source requires Go 1.26+.
 
 ```sh
 npm run tui:build             # builds tui/jjh-tui for this platform
