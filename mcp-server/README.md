@@ -1,176 +1,114 @@
-# Claude Code Explorer — MCP Server
+# jj-harness Explorer MCP
 
-## jj-harness local adapter
+Read-only [Model Context Protocol](https://modelcontextprotocol.io/) servers for exploring this repository, published as `jj-harness-explorer-mcp` (`io.github.jeromeskiii/jj-harness-explorer`).
 
-The separate `jj-harness-explorer` adapter provides read-only STDIO access to
-this checkout's source and built-in tool declarations. From the repository root:
+The package contains two servers:
 
-```bash
-./mcp-server/node_modules/.bin/tsc -p mcp-server/tsconfig.jjh.json
-node mcp-server/dist/jjh-adapter.js
-```
+| Server | Entry point | Transport | Purpose |
+|--------|-------------|-----------|---------|
+| **jj-harness STDIO adapter** (`main`, `bin`) | `dist/jjh-adapter.js` | STDIO | Explore the adjacent jj-harness checkout and its built-in tool declarations. |
+| **Legacy source-tree explorer** | `dist/src/http.js`, `dist/src/index.js` | HTTP/SSE, STDIO | Generic explorer over a configured `src/` root (`tools/` and `commands/` layouts). |
 
-Configure an MCP client to run `node` with the absolute path to
-`mcp-server/dist/jjh-adapter.js` as its argument. The adapter resolves the
-repository relative to its own location. Search is bounded; regular expressions
-support unquantified patterns only. It never executes the tools it describes.
+Both servers only read files; neither executes the tools it describes.
 
-A standalone [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server that lets any MCP-compatible client explore the Claude Code source code. Supports **STDIO**, **Streamable HTTP**, and **SSE** transports.
+## jj-harness STDIO adapter
 
-## What It Does
-
-Exposes 8 tools, 3 resources, and 5 prompts for navigating the ~1,900-file, 512K+ line Claude Code codebase:
-
-### Transports
-
-| Transport | Endpoint | Best For |
-|-----------|----------|----------|
-| **STDIO** | `node dist/index.js` | Claude Desktop, local Claude Code, VS Code |
-| **Streamable HTTP** | `POST/GET /mcp` | Modern MCP clients, remote hosting |
-| **Legacy SSE** | `GET /sse` + `POST /messages` | Older MCP clients |
+The adapter resolves the repository root relative to its own location (`mcp-server/dist` → repo root) and imports `src/tools/builtin.mjs` to describe the real built-in tools.
 
 ### Tools
 
 | Tool | Description |
 |------|-------------|
-| `list_tools` | List all 40+ agent tools (BashTool, FileEditTool, etc.) |
-| `list_commands` | List all 50+ slash commands (/commit, /review, etc.) |
-| `get_tool_source` | Read a specific tool's implementation |
-| `get_command_source` | Read a specific command's implementation |
-| `read_source_file` | Read any file from `src/` by relative path |
-| `search_source` | Regex search across the entire source tree |
-| `list_directory` | List contents of any directory under `src/` |
-| `get_architecture` | Get a full architecture overview |
+| `list_tools` | List built-in tool declarations (`name`, `description`, `tier`, `mutates`, `parameters`) without executing them. |
+| `get_tool_source` | Return one built-in tool's declaration and `execute` implementation as source text. |
+| `read_source_file` | Read a file under `src/` with optional inclusive `startLine`/`endLine` bounds. |
+| `search_source` | Bounded literal or regex search over `src/` (regex supports unquantified patterns only). |
+| `list_directory` | List a repository directory without following directory symlinks. |
+| `get_repository_document` | Read an explicit Markdown or JSON repository document. |
 
-### Resources
+Paths are confined to the real repository root (symlink escapes and `..` traversal are refused); hidden paths and `node_modules`, `dist`, `.git`, `.jjh` are rejected.
 
-| URI | Description |
-|-----|-------------|
-| `claude-code://architecture` | README / architecture overview |
-| `claude-code://tools` | Tool registry (JSON) |
-| `claude-code://commands` | Command registry (JSON) |
-| `claude-code://source/{path}` | Any source file (template) |
-
-### Prompts
-
-| Prompt | Description |
-|--------|-------------|
-| `explain_tool` | Deep-dive explanation of a specific tool's purpose, schema, permissions, and flow |
-| `explain_command` | Explanation of a specific slash command's behavior and implementation |
-| `architecture_overview` | Guided tour of the full Claude Code architecture |
-| `how_does_it_work` | Explain a feature/subsystem (permissions, MCP, bridge, etc.) |
-| `compare_tools` | Side-by-side comparison of two tools |
-
-## Setup
+### Build and run
 
 ```bash
 cd mcp-server
-npm install
-npm run build
+npm ci
+npm run build       # legacy explorer + HTTP/SSE app (tsc)
+npm run build:jjh   # jj-harness STDIO adapter (tsc -p tsconfig.jjh.json)
+node dist/jjh-adapter.js
 ```
 
-### Run Locally (STDIO)
+From the repository root, CI builds the adapter with:
 
 ```bash
-npm start
-# or with custom source path:
-CLAUDE_CODE_SRC_ROOT=/path/to/src npm start
+./mcp-server/node_modules/.bin/tsc -p mcp-server/tsconfig.jjh.json
 ```
 
-### Run Locally (HTTP)
+### Client configuration
 
-Without `MCP_API_KEY` the standalone HTTP server listens only on loopback.
-When a key is configured it listens on all interfaces and requires the bearer
-token. The Vercel app requires `MCP_API_KEY` for MCP endpoints.
-
-```bash
-npm run start:http
-# Streamable HTTP at http://localhost:3000/mcp
-# Legacy SSE at http://localhost:3000/sse
-# Health check at http://localhost:3000/health
-```
-
-### With Authentication
-
-```bash
-MCP_API_KEY=your-secret-token npm run start:http
-# Clients must include: Authorization: Bearer your-secret-token
-```
-
-## Configuration
-
-### Claude Desktop
-
-Add to `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows):
+Use the absolute path to `mcp-server/dist/jjh-adapter.js`:
 
 ```json
 {
   "mcpServers": {
-    "claude-code-explorer": {
+    "jj-harness-explorer": {
       "command": "node",
-      "args": ["/absolute/path/to/claude-code/mcp-server/dist/index.js"],
-      "env": {
-        "CLAUDE_CODE_SRC_ROOT": "/absolute/path/to/claude-code/src"
-      }
+      "args": ["/absolute/path/to/jj-harness/mcp-server/dist/jjh-adapter.js"]
     }
   }
 }
 ```
 
-### VS Code (GitHub Copilot)
-
-Add to `.vscode/mcp.json` in your workspace:
+For VS Code (`.vscode/mcp.json`):
 
 ```json
 {
   "servers": {
-    "claude-code-explorer": {
+    "jj-harness-explorer": {
       "type": "stdio",
       "command": "node",
-      "args": ["${workspaceFolder}/mcp-server/dist/index.js"],
-      "env": {
-        "CLAUDE_CODE_SRC_ROOT": "${workspaceFolder}/src"
-      }
+      "args": ["${workspaceFolder}/mcp-server/dist/jjh-adapter.js"]
     }
   }
 }
 ```
 
-### Cursor
+## Legacy source-tree explorer
 
-Add to `~/.cursor/mcp.json`:
+`src/server.ts` is the original generic source-tree explorer, shared by the STDIO (`dist/src/index.js`) and HTTP/SSE (`dist/src/http.js`) entrypoints. It serves `JJH_SRC_ROOT` (default: the repository `src/` directory, resolved from `dist/src/../../src`).
 
-```json
-{
-  "mcpServers": {
-    "claude-code-explorer": {
-      "command": "node",
-      "args": ["/absolute/path/to/claude-code/mcp-server/dist/index.js"],
-      "env": {
-        "CLAUDE_CODE_SRC_ROOT": "/absolute/path/to/claude-code/src"
-      }
-    }
-  }
-}
+- **Tools:** `list_tools`, `list_commands`, `get_tool_source`, `get_command_source`, `read_source_file`, `search_source`, `list_directory`, `get_architecture`. Tool/command listings expect `tools/<name>/` and `commands/` entries under the source root.
+- **Resources:** `jj-harness://architecture`, `jj-harness://tools`, `jj-harness://commands`, `jj-harness://source/{path}`.
+- **Prompts:** `explain_tool`, `explain_command`, `architecture_overview`, `how_does_it_work`, `compare_tools`.
+
+For jj-harness itself, prefer the STDIO adapter above: its `src/` is a flat Node module tree, not the `tools/<dir>` layout the legacy explorer lists.
+
+### STDIO
+
+```bash
+npm start
+# or with a custom source root:
+JJH_SRC_ROOT=/path/to/src npm start
 ```
 
-## Environment Variables
+### HTTP + SSE
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `CLAUDE_CODE_SRC_ROOT` | `../src` (relative to dist/) | Path to the Claude Code `src/` directory |
-| `PORT` | `3000` | HTTP server port (HTTP mode only) |
-| `MCP_API_KEY` | _(none)_ | Bearer token for HTTP auth (optional) |
+```bash
+npm run start:http
+# Streamable HTTP: POST/GET http://localhost:3000/mcp
+# Legacy SSE:      GET http://localhost:3000/sse  (POST /messages)
+# Health:          GET http://localhost:3000/health
+```
 
-## Remote HTTP Client Configuration
+Without `MCP_API_KEY` the HTTP server listens on loopback only. With a key it listens on all interfaces and requires `Authorization: Bearer <key>` on MCP endpoints (health stays open). The `/health` response reports the server name and package version from `mcp-server/package.json`.
 
-For Claude Desktop connecting to a remote server:
+Remote client configuration:
 
 ```json
 {
   "mcpServers": {
-    "claude-code-explorer": {
-      "url": "https://your-deployment.railway.app/mcp",
+    "jj-harness-explorer": {
+      "url": "https://your-deployment.example/mcp",
       "headers": {
         "Authorization": "Bearer your-secret-key"
       }
@@ -179,120 +117,57 @@ For Claude Desktop connecting to a remote server:
 }
 ```
 
+## Environment variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `JJH_SRC_ROOT` | repository `src/` (`../../src` from `dist/src/`) | Source root for the legacy explorer. |
+| `PORT` | `3000` | HTTP server port (`dist/src/http.js`). |
+| `MCP_API_KEY` | _(none)_ | Optional bearer token; enables non-loopback binding for the HTTP server. |
+
 ## Deployment
-
-### Railway
-
-1. Connect your GitHub repo to [Railway](https://railway.app)
-2. Railway automatically detects the `mcp-server/Dockerfile`
-3. Set environment variables in the Railway dashboard:
-   - `MCP_API_KEY` — a secret bearer token
-   - `PORT` is set automatically by Railway
-4. Deploy — available at `your-app.railway.app`
-
-Or via CLI:
-
-```bash
-railway init
-railway up
-```
-
-### Vercel
-
-```bash
-npx vercel
-```
-
-Set environment variables in the Vercel dashboard:
-- `CLAUDE_CODE_SRC_ROOT` — path where src/ files are bundled
-- `MCP_API_KEY` — bearer token
-
-> **Note**: Vercel functions are stateless with execution time limits (10s hobby / 60s pro). Best for simple tool calls. For persistent SSE streams, use Railway or Docker.
 
 ### Docker
 
 ```bash
-# From repo root
-docker build -f mcp-server/Dockerfile -t claude-code-mcp .
-docker run -p 3000:3000 -e MCP_API_KEY=your-secret claude-code-mcp
+# From the repository root
+docker build -f mcp-server/Dockerfile -t jj-harness-explorer-mcp .
+docker run -p 3000:3000 -e MCP_API_KEY=your-secret jj-harness-explorer-mcp
 ```
 
-Works on any Docker host: Fly.io, Render, AWS ECS, Google Cloud Run, etc.
+The image builds both the HTTP explorer and the jjh STDIO adapter on Node 24, prunes devDependencies for the runtime layer, and runs as the non-root `node` user (`CMD ["node", "dist/src/http.js"]`, port 3000).
 
-## Prompts
+### Railway
 
-The server also exposes prompt templates for guided exploration:
+Connect the repository; Railway detects `mcp-server/Dockerfile`. Set `MCP_API_KEY` (and optionally `JJH_SRC_ROOT`); `PORT` is injected by Railway.
 
-| Prompt | Description |
-|--------|-------------|
-| `explain_tool` | Deep-dive explanation of a specific tool (input schema, permissions, execution flow) |
-| `explain_command` | Explain how a slash command works |
-| `architecture_overview` | Guided tour of the entire Claude Code architecture |
-| `how_does_it_work` | Explain a feature or subsystem (e.g. "permission system", "MCP client", "query engine") |
-| `compare_tools` | Side-by-side comparison of two tools |
+### Vercel
 
-## Example Usage
+The `api/` folder exports the same Express app as a serverless handler. Set `MCP_API_KEY` and `JJH_SRC_ROOT` in the dashboard. Serverless functions are stateless, so use Railway/Docker for session-persistent Streamable HTTP.
 
-Once connected, you can ask your AI assistant things like:
+## Tests
 
-- "List all Claude Code tools"
-- "Show me the BashTool implementation"
-- "Search for how permissions are checked"
-- "What files are in the bridge directory?"
-- "Read the QueryEngine.ts file, lines 1-100"
-- "How does the MCP client connection work?"
-- Use the `explain_tool` prompt with "FileEditTool" to get a full breakdown
-- Use `how_does_it_work` with "bridge" to understand IDE integration
-
-## Publishing to MCP Registry
-
-This server is published to the [MCP Registry](https://registry.modelcontextprotocol.io) via GitHub Actions. On a tagged release (`v*`), the workflow:
-
-1. Publishes the npm package to npmjs.org
-2. Authenticates with the MCP Registry using GitHub OIDC
-3. Publishes the `server.json` metadata to the registry
-
-To publish manually:
+From the repository root (requires `mcp-server` dependencies and `mcp-server/dist/jjh-adapter.js` built):
 
 ```bash
-# Install the MCP Publisher CLI
-curl -L "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
-
-# Authenticate (GitHub OAuth)
-./mcp-publisher login github
-
-# Publish
-cd mcp-server
-../mcp-publisher publish
+node --test test/mcp-server.test.mjs
 ```
 
-Registry name: `io.github.nirholas/claude-code-explorer-mcp`
-
-## Development
-
-```bash
-npm install
-npm run dev    # Watch mode TypeScript compilation
-npm run build  # Compile TypeScript to dist/
-npm start      # Run STDIO server
-npm run start:http  # Run HTTP server
-```
-
-## Architecture
+## Layout
 
 ```
 mcp-server/
 ├── src/
-│   ├── server.ts    — Shared MCP server (tools, resources, prompts) — transport-agnostic
-│   ├── index.ts     — STDIO entrypoint (local)
-│   └── http.ts      — HTTP + SSE entrypoint (remote)
+│   ├── jjh-adapter.ts  — jj-harness STDIO adapter (main / bin)
+│   ├── server.ts       — legacy source-tree explorer (transport-agnostic)
+│   ├── index.ts        — STDIO entrypoint for the legacy explorer
+│   └── http.ts         — HTTP + SSE entrypoint
 ├── api/
-│   ├── index.ts     — Vercel serverless function
-│   └── vercelApp.ts — Express app for Vercel
-├── Dockerfile       — Docker build (Railway, Fly.io, etc.)
-├── railway.json     — Railway deployment config
-├── package.json
-└── tsconfig.json
+│   ├── index.ts        — Vercel serverless entry
+│   └── vercelApp.ts    — Express app for Vercel
+├── server.json         — MCP Registry manifest
+├── Dockerfile          — production image (Node 24, non-root)
+├── railway.json        — Railway deployment config
+├── tsconfig.jjh.json   — build config for the STDIO adapter
+└── package.json
 ```
-
-

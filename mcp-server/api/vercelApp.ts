@@ -7,7 +7,7 @@ import express from "express";
 import { randomUUID } from "node:crypto";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
-import { createServer, SRC_ROOT } from "../src/server.js";
+import { createServer, SRC_ROOT, SERVER_NAME, SERVER_VERSION } from "../src/server.js";
 
 const API_KEY = process.env.MCP_API_KEY;
 
@@ -31,10 +31,10 @@ app.use((req, res, next) => {
 
 // Health
 app.get("/health", (_req, res) => {
-  res.json({ status: "ok", server: "claude-code-explorer", version: "1.1.0", srcRoot: SRC_ROOT });
+  res.json({ status: "ok", server: SERVER_NAME, version: SERVER_VERSION, srcRoot: SRC_ROOT });
 });
 app.get("/api", (_req, res) => {
-  res.json({ status: "ok", server: "claude-code-explorer", version: "1.1.0", srcRoot: SRC_ROOT });
+  res.json({ status: "ok", server: SERVER_NAME, version: SERVER_VERSION, srcRoot: SRC_ROOT });
 });
 
 // Streamable HTTP

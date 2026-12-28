@@ -8,7 +8,7 @@
  *
  * Environment:
  *   PORT                  — HTTP port (default: 3000)
- *   CLAUDE_CODE_SRC_ROOT  — Path to Claude Code src/ directory
+ *   JJH_SRC_ROOT          — Path to the source root directory
  *   MCP_API_KEY           — Optional bearer token for authentication
  */
 
@@ -17,7 +17,13 @@ import { randomUUID } from "node:crypto";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
-import { createServer, validateSrcRoot, SRC_ROOT } from "./server.js";
+import {
+  createServer,
+  validateSrcRoot,
+  SRC_ROOT,
+  SERVER_NAME,
+  SERVER_VERSION,
+} from "./server.js";
 
 const PORT = parseInt(process.env.PORT ?? "3000", 10);
 const API_KEY = process.env.MCP_API_KEY;
@@ -146,8 +152,8 @@ async function main(): Promise<void> {
   app.get("/health", (_req, res) => {
     res.json({
       status: "ok",
-      server: "claude-code-explorer",
-      version: "1.1.0",
+      server: SERVER_NAME,
+      version: SERVER_VERSION,
       srcRoot: SRC_ROOT,
     });
   });
@@ -158,7 +164,7 @@ async function main(): Promise<void> {
 
   const host = API_KEY ? "0.0.0.0" : "127.0.0.1";
   app.listen(PORT, host, () => {
-    console.log(`Claude Code Explorer MCP (HTTP) listening on port ${PORT}`);
+    console.log(`jj-harness Explorer MCP (HTTP) listening on port ${PORT}`);
     console.log(`  Streamable HTTP: POST/GET http://localhost:${PORT}/mcp`);
     console.log(`  Legacy SSE:      GET http://localhost:${PORT}/sse`);
     console.log(`  Health:          GET http://localhost:${PORT}/health`);

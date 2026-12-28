@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * STDIO entrypoint — for local use with Claude Desktop, Claude Code, etc.
+ * STDIO entrypoint — for local use with MCP clients.
  *
  * Usage:
  *   node dist/index.js
- *   CLAUDE_CODE_SRC_ROOT=/path/to/src node dist/index.js
+ *   JJH_SRC_ROOT=/path/to/src node dist/index.js
  */
 
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -15,7 +15,7 @@ async function main() {
   const server = createServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  console.error(`Claude Code Explorer MCP (stdio) started — src: ${SRC_ROOT}`);
+  console.error(`jj-harness Explorer MCP (stdio) started — src: ${SRC_ROOT}`);
 }
 
 main().catch((err) => {
