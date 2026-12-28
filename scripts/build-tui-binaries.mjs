@@ -22,13 +22,15 @@ for (const { goos, goarch } of targets) {
   const out = join(outDir, `jjh-tui-${goos}-${goarch}`);
   const res = spawnSync('go', ['build', '-trimpath', '-ldflags', '-s -w', '-o', out, '.'], {
     cwd: tuiDir,
-    stdio: 'inherit',
+    stdio: ['ignore', 'pipe', 'inherit'],
+    encoding: 'utf8',
     env: { ...process.env, GOOS: goos, GOARCH: goarch, CGO_ENABLED: '0' },
   });
   if (res.error || res.status !== 0) {
+    if (res.stdout) process.stderr.write(res.stdout);
     console.error(`build-tui-binaries: go build failed for ${goos}/${goarch}`);
     process.exit(res.status ?? 1);
   }
 }
 
-console.log(`build-tui-binaries: built ${targets.length} binaries -> tui/bin/`);
+console.error(`build-tui-binaries: built ${targets.length} binaries -> tui/bin/`);
