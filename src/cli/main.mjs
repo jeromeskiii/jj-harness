@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { createRuntime } from '../runtime/wire.mjs';
 import { runTui } from './tui.mjs';
+import { goTuiAvailable, goTuiBinaryPath, runGoTui } from './tui-go.mjs';
 import { boundEvent } from '../session/log.mjs';
 import { validateReplay } from '../session/derive.mjs';
 import { applyRetention, resolveRetentionPolicy } from '../session/retention.mjs';
@@ -64,7 +65,7 @@ const VALUE = new Set([
   'max-attempts', 'base-delay-ms', 'context-window', 'compaction-margin', 'recent-turns',
   'tool-result-max-bytes', 'max-steps', 'max-continuations', 'goal', 'sandbox', 'docker-image',
   'docker-bin', 'jj-bin', 'rollback-scope', 'session-dir', 'script', 'exec-allowlist', 'verify-argv',
-  'verifyArgv', 'prompt', 'retention', 'now', 'out', 'older-than',
+  'verifyArgv', 'prompt', 'retention', 'now', 'out', 'older-than', 'tui-engine',
 ]);
 const EMPTY_UNSAFE = ['verify-argv', 'verifyArgv', 'exec-allowlist', 'script'];
 const PROVIDERS = new Set(['mock', 'replay', 'openai', 'anthropic']);
@@ -677,8 +678,24 @@ async function tuiCommand(opts, io) {
     throw new CliError('tui needs an interactive terminal (stdin and stdout TTYs); use jjh chat for pipes');
   }
   if (opts.resume) assertResumable(opts.resume);
+  const engine = opts['tui-engine'] ?? 'auto';
+  if (!['auto', 'go', 'js'].includes(engine)) {
+    throw new CliError(`unknown --tui-engine ${engine} (expected auto|go|js)`);
+  }
   const { options } = buildRuntimeOptions({ ...opts, 'no-seal': true }, { io, provider: opts.provider ?? 'mock' });
   options.seal = false;
+  const isRealTerminal = io.stdin === process.stdin && io.stdout === process.stdout;
+  const useGo = engine === 'go' || (engine === 'auto' && isRealTerminal && goTuiAvailable());
+  if (useGo) {
+    if (!goTuiAvailable()) {
+      throw new CliError(`Go TUI binary not built (${goTuiBinaryPath()}); run npm run tui:build`);
+    }
+    try {
+      return await runGoTui({ options, opts, io });
+    } catch (err) {
+      if (engine === 'go') throw err;
+    }
+  }
   return await runTui({ options, opts, io });
 }
 
@@ -751,6 +768,7 @@ Run options:
   --rollback-on-verify-fail Restore pre-mutation jj op if verification fails or run aborts
   --rollback-scope <s>     turn (default): restore the turn baseline; mutation: undo newest edits one by one until verify passes
   --goal <text>            Goal metadata
+  --tui-engine auto|go|js  Full-screen UI engine (auto uses the Go Bubble Tea binary when built)
   --json                   Stream bounded NDJSON events + final record
 
 Exit codes: 0 ok, 1 run error, 2 usage/misconfiguration (missing --provider or API key, unknown option,

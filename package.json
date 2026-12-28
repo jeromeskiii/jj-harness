@@ -25,7 +25,9 @@
     "smoke": "node src/cli/main.mjs smoke",
     "record:fixtures": "node scripts/record-fixtures.mjs",
     "build": "node scripts/build-dist.mjs",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "tui:build": "cd tui && go build -o ./jjh-tui .",
+    "tui:test": "cd tui && go test ./..."
   },
   "devDependencies": {
     "bla-agents": "3.10.15"
