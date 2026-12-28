@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
+import { connect as netConnect } from 'node:net';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -19,6 +20,7 @@ import {
   MAX_SNAPSHOT_DRAFT,
   MAX_SNAPSHOT_DRAFT_TOOLS,
   MAX_SNAPSHOT_TEXT,
+  RESTORE_TERMINAL_SEQ,
   runGoTui,
   tokensMatch,
   viewSnapshot,
@@ -500,3 +502,45 @@ test(
     }
   },
 );
+
+test('tui-go: restores terminal modes when Go child exits via SIGKILL', async () => {
+  const ws = makeTempDir('jjh-tui-go-sigkill-');
+  const sessionPath = join(ws, 'sigkill.jsonl');
+  const fakeChild = Object.assign(new EventEmitter(), {
+    stdio: [new EventEmitter(), new EventEmitter(), new EventEmitter()],
+    kill() {},
+  });
+  let client = null;
+  const spawn = (_binary, args, spawnOpts) => {
+    const addrIdx = args.indexOf('--protocol-addr');
+    const [host, port] = args[addrIdx + 1].split(':');
+    const token = spawnOpts.env.JJH_PROTOCOL_TOKEN;
+    setImmediate(() => {
+      fakeChild.emit('spawn');
+      client = netConnect(Number(port), host, () => {
+        client.write(`${JSON.stringify({ type: 'hello', token })}\n`);
+      });
+      client.once('data', () => {
+        client.destroy();
+        fakeChild.emit('close', null, 'SIGKILL');
+      });
+      client.on('error', () => {});
+    });
+    return fakeChild;
+  };
+  const input = new FakeInput();
+  const output = new FakeOutput(90, 20);
+  const code = await runGoTui({
+    options: { provider: 'mock', workspaceRoot: ws, sessionPath },
+    io: { stdin: input, stdout: output, stderr: { write() {} }, process: new EventEmitter() },
+    binary: '/fake/jjh-tui',
+    spawn,
+  });
+  assert.equal(code, 1);
+  assert.equal(input.raw, false, 'raw mode must be disabled after SIGKILL');
+  const rawOut = output.chunks.join('');
+  const restoreIdx = rawOut.indexOf(RESTORE_TERMINAL_SEQ);
+  const footerIdx = rawOut.indexOf('jjh session ');
+  assert.ok(restoreIdx >= 0, 'terminal restore sequence must be emitted on SIGKILL');
+  assert.ok(footerIdx > restoreIdx, 'terminal must be restored before printing exit footer');
+});
