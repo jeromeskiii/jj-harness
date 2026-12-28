@@ -263,3 +263,36 @@ func TestReadMessageParsesSnapshotAndQuit(t *testing.T) {
 		t.Fatal("expected EOF")
 	}
 }
+
+func TestIdleTicksStopAndResumeOnRunning(t *testing.T) {
+	m, _ := testModel(baseSnap())
+	if cmd := m.Init(); cmd != nil {
+		t.Fatal("expected nil Init cmd when idle")
+	}
+	if m.ticking {
+		t.Fatal("should not be ticking when idle")
+	}
+
+	running := baseSnap()
+	running.View.Running = true
+	_, cmd := m.Update(running)
+	if cmd == nil || !m.ticking {
+		t.Fatal("expected ticking to start when Running snapshot arrives")
+	}
+	// Duplicate running snapshot must not start a second tick chain.
+	_, cmd = m.Update(running)
+	if cmd != nil {
+		t.Fatal("expected no duplicate tick cmd while already ticking")
+	}
+
+	_, cmd = m.Update(tickMsg{})
+	if cmd == nil || m.spinner != 1 {
+		t.Fatalf("expected spinner=1 and continued tick, got spinner=%d cmd=%v", m.spinner, cmd)
+	}
+
+	m.Update(baseSnap())
+	_, cmd = m.Update(tickMsg{})
+	if cmd != nil || m.ticking || m.spinner != 1 {
+		t.Fatalf("expected tick to stop when idle, got ticking=%v spinner=%d cmd=%v", m.ticking, m.spinner, cmd)
+	}
+}

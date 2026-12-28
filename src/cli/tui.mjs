@@ -60,25 +60,136 @@ export function sanitizeTerminalText(text, { singleLine = false } = {}) {
   return out;
 }
 
-export function truncate(text, width) {
-  const chars = [...String(text ?? '')];
-  if (width <= 0) return '';
-  if (chars.length <= width) return chars.join('');
-  if (width === 1) return '…';
-  return chars.slice(0, width - 1).join('') + '…';
+const ZERO_WIDTH_RE = /[\p{Mn}\p{Me}\p{Cf}]/u;
+const TAB_WIDTH = 4;
+
+function isWideCodePoint(cp) {
+  return (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x2e80 && cp <= 0x303e) ||
+    (cp >= 0x3040 && cp <= 0x309f) ||
+    (cp >= 0x30a0 && cp <= 0x30ff) ||
+    (cp >= 0x3100 && cp <= 0xa4cf) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe19) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f000 && cp <= 0x1faff) ||
+    (cp >= 0x20000 && cp <= 0x2fffd) ||
+    (cp >= 0x30000 && cp <= 0x3fffd) ||
+    (cp >= 0x231a && cp <= 0x231b) ||
+    (cp >= 0x23e9 && cp <= 0x23f3) ||
+    (cp >= 0x25fd && cp <= 0x25fe) ||
+    (cp >= 0x2614 && cp <= 0x2615) ||
+    (cp >= 0x2648 && cp <= 0x2653) ||
+    cp === 0x267f || cp === 0x2693 || cp === 0x26a1 ||
+    (cp >= 0x26aa && cp <= 0x26ab) ||
+    (cp >= 0x26bd && cp <= 0x26be) ||
+    (cp >= 0x26c4 && cp <= 0x26c5) ||
+    cp === 0x26ce || cp === 0x26d4 || cp === 0x26ea ||
+    (cp >= 0x26f2 && cp <= 0x26f3) ||
+    cp === 0x26f5 || cp === 0x26fa || cp === 0x26fd ||
+    cp === 0x2705 || (cp >= 0x270a && cp <= 0x270b) ||
+    cp === 0x2728 || cp === 0x274c || cp === 0x274e ||
+    (cp >= 0x2753 && cp <= 0x2755) || cp === 0x2757 ||
+    (cp >= 0x2795 && cp <= 0x2797) || cp === 0x27b0 || cp === 0x27bf ||
+    (cp >= 0x2b1b && cp <= 0x2b1c) || cp === 0x2b50 || cp === 0x2b55
+  );
 }
 
-// Hard character wrap: outputs and code keep their columns, and nothing is re-flowed mid-word.
+export function charWidth(ch) {
+  if (!ch) return 0;
+  const cp = ch.codePointAt(0);
+  if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) return 0;
+  if (cp >= 0x1160 && cp <= 0x11ff) return 0;
+  if ((cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0xe0100 && cp <= 0xe01ef)) return 0;
+  if (ZERO_WIDTH_RE.test(ch)) return 0;
+  return isWideCodePoint(cp) ? 2 : 1;
+}
+
+export function expandTabs(text, tabWidth = TAB_WIDTH) {
+  const step = Math.max(1, tabWidth);
+  let out = '';
+  let col = 0;
+  for (const ch of String(text ?? '')) {
+    if (ch === '\n') {
+      out += ch;
+      col = 0;
+    } else if (ch === '\t') {
+      const spaces = step - (col % step);
+      out += ' '.repeat(spaces);
+      col += spaces;
+    } else {
+      out += ch;
+      col += charWidth(ch);
+    }
+  }
+  return out;
+}
+
+export function displayWidth(text) {
+  let width = 0;
+  let max = 0;
+  for (const ch of String(text ?? '')) {
+    if (ch === '\n') {
+      if (width > max) max = width;
+      width = 0;
+    } else if (ch === '\t') {
+      width += TAB_WIDTH - (width % TAB_WIDTH);
+    } else {
+      width += charWidth(ch);
+    }
+  }
+  return Math.max(max, width);
+}
+
+function padEndWidth(text, width) {
+  const pad = width - displayWidth(text);
+  return pad > 0 ? text + ' '.repeat(pad) : text;
+}
+
+export function truncate(text, width) {
+  const expanded = expandTabs(String(text ?? ''));
+  if (width <= 0) return '';
+  if (displayWidth(expanded) <= width) return expanded;
+  if (width === 1) return '…';
+  const limit = width - 1;
+  let out = '';
+  let col = 0;
+  for (const ch of expanded) {
+    const cw = charWidth(ch);
+    if (col + cw > limit) break;
+    out += ch;
+    col += cw;
+  }
+  return out + '…';
+}
+
+// Hard display-width wrap: outputs and code keep their columns, and nothing is re-flowed mid-word.
 export function wrapText(text, width) {
   const max = Math.max(1, Math.floor(width));
   const lines = [];
-  for (const raw of String(text ?? '').replace(/\r\n?/g, '\n').split('\n')) {
-    const chars = [...raw];
-    if (chars.length === 0) {
+  for (const raw of expandTabs(String(text ?? '').replace(/\r\n?/g, '\n')).split('\n')) {
+    if (raw.length === 0) {
       lines.push('');
       continue;
     }
-    for (let i = 0; i < chars.length; i += max) lines.push(chars.slice(i, i + max).join(''));
+    let line = '';
+    let col = 0;
+    for (const ch of raw) {
+      const cw = charWidth(ch);
+      if (cw > 0 && col > 0 && col + cw > max) {
+        lines.push(line);
+        line = ch;
+        col = cw;
+      } else {
+        line += ch;
+        col += cw;
+      }
+    }
+    lines.push(line);
   }
   return lines;
 }
@@ -347,7 +458,7 @@ export function renderBody(view, width) {
       const [icon, color] = toolIcon(block.state);
       const name = sanitizeTerminalText(block.name, { singleLine: true });
       const argsRaw = sanitizeTerminalText(block.argsRaw ?? '', { singleLine: true }).replace(/\s+/g, ' ').trim();
-      const args = truncate(argsRaw, Math.max(8, W - 16 - name.length));
+      const args = truncate(argsRaw, Math.max(8, W - 16 - displayWidth(name)));
       const head = `  ${icon} ${name}${args ? ` ${args}` : ''}`;
       lines.push(paint(color, truncate(head, W)));
       if (block.summary) lines.push(paint(DIM, truncate(`    ${sanitizeTerminalText(block.summary, { singleLine: true })}`, W)));
@@ -395,7 +506,7 @@ export function renderScreen({
   const cleanProvider = sanitizeTerminalText(providerLabel, { singleLine: true });
   const cleanSession = sanitizeTerminalText(sessionLabel, { singleLine: true });
   const headerText = ` jjh ${cleanVersion}${cleanProvider ? `  ·  ${cleanProvider}` : ''}${cleanSession ? `  ·  ${cleanSession}` : ''}`;
-  lines[0] = paint(`${INVERSE};${BOLD}`, truncate(headerText, W).padEnd(W));
+  lines[0] = paint(`${INVERSE};${BOLD}`, padEndWidth(truncate(headerText, W), W));
 
   const bodyBottom = approval ? H - 4 : H - 3; // rows 1..bodyBottom-1 hold the transcript
   const bodyHeight = Math.max(1, bodyBottom - 1);
@@ -408,23 +519,36 @@ export function renderScreen({
   for (let i = 0; i < visible.length; i++) lines[1 + i] = visible[i];
 
   if (approval) {
-    lines[H - 4] = paint(`${BOLD};${YELLOW}`, ' ' + truncate(describeApproval(approval), W - 1).padEnd(W - 1));
+    lines[H - 4] = paint(`${BOLD};${YELLOW}`, ' ' + padEndWidth(truncate(describeApproval(approval), W - 1), W - 1));
   }
 
-  // Input row: keep the cursor in view, scrolling horizontally when the line is longer than the screen.
+  // Input row: keep the cursor in view by display width, scrolling horizontally when needed.
   const available = W - 2;
-  const chars = [...input.text];
-  const cursor = Math.min(input.cursor, chars.length);
-  const windowStart = cursor > available ? cursor - available : 0;
-  const visibleInput = sanitizeTerminalText(chars.slice(windowStart, windowStart + available).join(''), { singleLine: true });
+  const chars = [...input.text].map((ch) => (ch === '\t' ? ' ' : ch));
+  const cursor = Math.min(Math.max(0, input.cursor), chars.length);
+  const widths = chars.map((ch) => charWidth(ch));
+  let windowStart = 0;
+  let beforeCursor = 0;
+  for (let i = 0; i < cursor; i++) beforeCursor += widths[i];
+  while (windowStart < cursor && beforeCursor > available) {
+    beforeCursor -= widths[windowStart];
+    windowStart += 1;
+  }
+  let windowEnd = windowStart;
+  let used = 0;
+  while (windowEnd < chars.length && used + widths[windowEnd] <= available) {
+    used += widths[windowEnd];
+    windowEnd += 1;
+  }
+  const visibleInput = sanitizeTerminalText(chars.slice(windowStart, windowEnd).join(''), { singleLine: true });
   lines[H - 2] = paint(`${BOLD};${MAGENTA}`, '❯ ') + visibleInput;
-  const cursorCol = Math.min(W, 3 + (cursor - windowStart));
+  const cursorCol = Math.min(W, 3 + beforeCursor);
 
   const usage = view.usage;
   const left = view.running ? `${SPINNER[Math.abs(spinner) % SPINNER.length]} working… (Ctrl+C abort)` : ' ready';
   const right = `turn ${view.turn} step ${view.step} · in ${usage.input} out ${usage.output}${usage.cacheRead ? ` cache ${usage.cacheRead}` : ''} · /help `;
-  const gap = Math.max(1, W - [...left].length - [...right].length);
-  const statusText = truncate(`${left}${' '.repeat(gap)}${right}`, W).padEnd(W);
+  const gap = Math.max(1, W - displayWidth(left) - displayWidth(right));
+  const statusText = padEndWidth(truncate(`${left}${' '.repeat(gap)}${right}`, W), W);
   lines[H - 1] = paint(`${INVERSE};${DIM}`, statusText);
 
   return { lines, cursorRow: H - 1, cursorCol, scroll: offset, maxScroll };
@@ -455,9 +579,11 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
   let spinner = 0;
   let pendingApproval = null; // { req, resolve }
   let controller = null;
+  let activeRun = null;
   let lastOk = true;
   let renderTimer = null;
   let finished = false;
+  let finalized = false;
   let resolveExit;
   const exited = new Promise((resolve) => {
     resolveExit = resolve;
@@ -487,6 +613,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
   };
 
   const render = () => {
+    if (finished || !screenEntered) return;
     const W = width();
     const H = height();
     const providerLabel = options.model && options.provider
@@ -547,20 +674,9 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     requestRender();
   });
 
-  const shutdown = (code) => {
-    if (finished) return;
-    finished = true;
-    if (pendingApproval) {
-      const pending = pendingApproval;
-      pendingApproval = null;
-      pending.resolve('deny');
-    }
-    if (timer) clearInterval(timer);
-    if (renderTimer) clearTimeout(renderTimer);
-    stdin.removeListener?.('data', onData);
-    stdin.removeListener?.('end', onEnd);
-    stdout.removeListener?.('resize', requestRender);
-    proc.removeListener?.('SIGTERM', onSigterm);
+  const completeShutdown = (code) => {
+    if (finalized) return;
+    finalized = true;
     const shouldSeal = !opts['no-seal'];
     if (shouldSeal) {
       try {
@@ -571,11 +687,39 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     }
     const validation = validateReplay(runtime.session.entries());
     leaveScreen();
+    const safePath = sanitizeTerminalText(runtime.session.path, { singleLine: true });
     stdout.write(
-      `\njjh session ${runtime.session.path}  ·  ${runtime.session.events.length} events  ·  validation ${validation.ok ? 'OK' : 'FAILED'}\n`,
+      `\njjh session ${safePath}  ·  ${runtime.session.events.length} events  ·  validation ${validation.ok ? 'OK' : 'FAILED'}\n`,
     );
     if (!validation.ok) lastOk = false;
     resolveExit(validation.ok ? code : 1);
+  };
+
+  const shutdown = (code) => {
+    if (finished) return;
+    finished = true;
+    if (pendingApproval) {
+      const pending = pendingApproval;
+      pendingApproval = null;
+      pending.resolve('deny');
+    }
+    controller?.abort();
+    if (timer) clearInterval(timer);
+    if (renderTimer) clearTimeout(renderTimer);
+    stdin.removeListener?.('data', onData);
+    stdin.removeListener?.('end', onEnd);
+    stdout.removeListener?.('resize', requestRender);
+    proc.removeListener?.('SIGTERM', onSigterm);
+    if (!activeRun) {
+      completeShutdown(code);
+      return;
+    }
+    const sealTimer = setTimeout(() => completeShutdown(code), 2000);
+    sealTimer.unref?.();
+    activeRun.finally(() => {
+      clearTimeout(sealTimer);
+      completeShutdown(code);
+    });
   };
 
   const executeCommand = (name) => {
@@ -594,7 +738,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
 
   const submit = (raw) => {
     const text = raw.trim();
-    if (view.running) return;
+    if (view.running || finished) return;
     if (!text) {
       render();
       return;
@@ -622,21 +766,25 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     view.stopReason = null;
     controller = new AbortController();
     render();
-    (async () => {
+    const runPromise = (async () => {
       try {
         const result = await runtime.run({ text, signal: controller.signal, seal: false });
         lastOk = classicClassify(result);
       } catch (err) {
-        lastOk = false;
-        view.blocks.push({ role: 'error', text: `error: ${err?.message ?? err}${err?.code ? ` (${err.code})` : ''}` });
+        if (!finished) {
+          lastOk = false;
+          view.blocks.push({ role: 'error', text: `error: ${err?.message ?? err}${err?.code ? ` (${err.code})` : ''}` });
+        }
       } finally {
         view.running = false;
         controller = null;
         view.draft = '';
         view.draftTools = [];
+        if (activeRun === runPromise) activeRun = null;
         render();
       }
     })();
+    activeRun = runPromise;
   };
 
   const chars = () => [...input.text];

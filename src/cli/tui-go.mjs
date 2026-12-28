@@ -3,13 +3,13 @@
 // (Bubble Tea rendering, key parsing, input editing, scroll/history) and talks JSON lines to Node
 // over a token-authenticated loopback TCP socket, which works on Linux, macOS and Windows.
 import { spawn as nodeSpawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { createRuntime } from '../runtime/wire.mjs';
 import { validateReplay } from '../session/derive.mjs';
-import { applyDelta, classicClassify, createView, ingestEvent } from './tui.mjs';
+import { applyDelta, classicClassify, createView, ingestEvent, sanitizeTerminalText } from './tui.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 const HELP_LINES = [
@@ -45,11 +45,56 @@ export function goTuiAvailable(binary = goTuiBinaryPath()) {
   return existsSync(binary);
 }
 
-function viewSnapshot(view) {
+export const MAX_SNAPSHOT_BLOCKS = 200;
+export const MAX_SNAPSHOT_TEXT = 16_000;
+export const MAX_SNAPSHOT_DRAFT = 16_000;
+export const MAX_SNAPSHOT_DRAFT_TOOLS = 32;
+export const MAX_SNAPSHOT_ARGS = 4_000;
+export const MAX_PROTOCOL_LINE_BYTES = 1_048_576;
+export const HANDSHAKE_TIMEOUT_MS = 10_000;
+
+export function tokensMatch(expected, actual) {
+  if (typeof expected !== 'string' || typeof actual !== 'string') return false;
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(actual, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+function boundText(value, max) {
+  if (typeof value !== 'string' || value.length <= max) return value;
+  return `${value.slice(0, max)}…[${value.length} chars]`;
+}
+
+function boundBlock(block) {
+  if (!block || typeof block !== 'object') return block;
+  const out = { ...block };
+  if ('text' in out) out.text = boundText(out.text, MAX_SNAPSHOT_TEXT);
+  if ('summary' in out) out.summary = boundText(out.summary, MAX_SNAPSHOT_TEXT);
+  if ('detail' in out) out.detail = boundText(out.detail, MAX_SNAPSHOT_TEXT);
+  if ('argsRaw' in out) out.argsRaw = boundText(out.argsRaw, MAX_SNAPSHOT_ARGS);
+  return out;
+}
+
+export function viewSnapshot(view) {
+  const allBlocks = Array.isArray(view.blocks) ? view.blocks : [];
+  let blocks;
+  if (allBlocks.length > MAX_SNAPSHOT_BLOCKS) {
+    const kept = MAX_SNAPSHOT_BLOCKS - 1;
+    const omitted = allBlocks.length - kept;
+    blocks = [{ role: 'info', text: `…[${omitted} earlier blocks omitted]` }, ...allBlocks.slice(-kept).map(boundBlock)];
+  } else {
+    blocks = allBlocks.map(boundBlock);
+  }
+  const allTools = Array.isArray(view.draftTools) ? view.draftTools.filter(Boolean) : [];
+  const draftTools = allTools.slice(-MAX_SNAPSHOT_DRAFT_TOOLS).map((tool) => ({
+    ...tool,
+    argsRaw: boundText(tool.argsRaw, MAX_SNAPSHOT_ARGS),
+  }));
   return {
-    blocks: view.blocks,
-    draft: view.draft,
-    draftTools: view.draftTools.filter(Boolean),
+    blocks,
+    draft: boundText(view.draft, MAX_SNAPSHOT_DRAFT),
+    draftTools,
     running: view.running,
     turn: view.turn,
     step: view.step,
@@ -76,7 +121,10 @@ export async function runGoTui({
   });
   const port = server.address().port;
   const stdio = realTty ? ['inherit', 'inherit', 'pipe'] : ['pipe', 'pipe', 'pipe'];
-  const child = spawn(binary, ['--protocol-addr', `127.0.0.1:${port}`, '--protocol-token', token], { stdio });
+  const child = spawn(binary, ['--protocol-addr', `127.0.0.1:${port}`], {
+    stdio,
+    env: { ...proc.env, JJH_PROTOCOL_TOKEN: token },
+  });
   try {
     await new Promise((resolve, reject) => {
       child.once('spawn', resolve);
@@ -89,15 +137,23 @@ export async function runGoTui({
 
   let socket = null;
   let protoBuf = '';
+  let droppingLine = false;
   let onGoMessage = null;
   const queued = [];
   const handleSocketChunk = (chunk) => {
-    protoBuf += chunk;
+    let data = String(chunk);
+    if (droppingLine) {
+      const nl = data.indexOf('\n');
+      if (nl < 0) return;
+      droppingLine = false;
+      data = data.slice(nl + 1);
+    }
+    protoBuf += data;
     let idx;
     while ((idx = protoBuf.indexOf('\n')) >= 0) {
       const line = protoBuf.slice(0, idx).trim();
       protoBuf = protoBuf.slice(idx + 1);
-      if (!line) continue;
+      if (!line || line.length > MAX_PROTOCOL_LINE_BYTES) continue;
       let msg;
       try {
         msg = JSON.parse(line);
@@ -106,6 +162,10 @@ export async function runGoTui({
       }
       if (onGoMessage) onGoMessage(msg);
       else queued.push(msg);
+    }
+    if (protoBuf.length > MAX_PROTOCOL_LINE_BYTES) {
+      protoBuf = '';
+      droppingLine = true;
     }
   };
 
@@ -118,25 +178,35 @@ export async function runGoTui({
       }
       let helloBuf = '';
       conn.setEncoding?.('utf8');
+      conn.setTimeout?.(5000, () => conn.destroy());
       conn.on('error', () => {});
       const onHello = (chunk) => {
         helloBuf += chunk;
         const idx = helloBuf.indexOf('\n');
-        if (idx < 0) return;
+        if (idx < 0) {
+          if (helloBuf.length > MAX_PROTOCOL_LINE_BYTES) conn.destroy();
+          return;
+        }
         const line = helloBuf.slice(0, idx).trim();
         const rest = helloBuf.slice(idx + 1);
+        if (line.length > MAX_PROTOCOL_LINE_BYTES) {
+          conn.destroy();
+          return;
+        }
         let msg = null;
         try {
           msg = JSON.parse(line);
         } catch {
           /* malformed hello */
         }
-        if (!msg || msg.type !== 'hello' || msg.token !== token) {
+        if (!msg || msg.type !== 'hello' || !tokensMatch(token, msg.token)) {
           conn.destroy();
           return;
         }
+        conn.setTimeout?.(0);
         conn.removeListener('data', onHello);
         socket = conn;
+        server.close();
         conn.on('data', handleSocketChunk);
         if (rest) handleSocketChunk(rest);
         resolve();
@@ -150,8 +220,15 @@ export async function runGoTui({
     });
     child.once('error', reject);
   });
+  let handshakeTimer;
+  const handshakeTimedOut = new Promise((_, reject) => {
+    handshakeTimer = setTimeout(() => {
+      reject(new Error(`Go TUI protocol handshake timed out after ${HANDSHAKE_TIMEOUT_MS}ms`));
+    }, HANDSHAKE_TIMEOUT_MS);
+    handshakeTimer.unref?.();
+  });
   try {
-    await Promise.race([handshake, exitedEarly]);
+    await Promise.race([handshake, exitedEarly, handshakeTimedOut]);
   } catch (err) {
     server.close();
     socket?.destroy();
@@ -161,14 +238,20 @@ export async function runGoTui({
       /* already gone */
     }
     throw err;
+  } finally {
+    clearTimeout(handshakeTimer);
   }
 
   const view = createView();
   let pendingApproval = null;
   let controller = null;
+  let activeRun = null;
   let lastOk = true;
   let finished = false;
+  let finalized = false;
+  let childClosed = false;
   let snapshotTimer = null;
+  let shutdownTimer = null;
   let finalCode = 0;
   let footer = '';
   let resolveExit;
@@ -276,19 +359,8 @@ export async function runGoTui({
   };
 
   const finalize = (requestedCode) => {
-    if (finished) return finalCode;
-    finished = true;
-    if (pendingApproval) {
-      const pending = pendingApproval;
-      pendingApproval = null;
-      pending.resolve('deny');
-    }
-    if (snapshotTimer) {
-      clearTimeout(snapshotTimer);
-      snapshotTimer = null;
-    }
-    detachInput();
-    proc.removeListener?.('SIGTERM', onSigterm);
+    if (finalized) return finalCode;
+    finalized = true;
     if (!opts['no-seal']) {
       try {
         runtime.session.seal();
@@ -297,9 +369,37 @@ export async function runGoTui({
       }
     }
     const validation = validateReplay(runtime.session.entries());
-    footer = `\njjh session ${runtime.session.path}  ·  ${runtime.session.events.length} events  ·  validation ${validation.ok ? 'OK' : 'FAILED'}\n`;
+    const safePath = sanitizeTerminalText(runtime.session.path, { singleLine: true });
+    footer = `\njjh session ${safePath}  ·  ${runtime.session.events.length} events  ·  validation ${validation.ok ? 'OK' : 'FAILED'}\n`;
     finalCode = validation.ok ? requestedCode : 1;
     return finalCode;
+  };
+
+  const beginShutdown = (requestedCode, onFinalized) => {
+    if (finished) return;
+    finished = true;
+    if (pendingApproval) {
+      const pending = pendingApproval;
+      pendingApproval = null;
+      pending.resolve('deny');
+    }
+    controller?.abort();
+    if (snapshotTimer) {
+      clearTimeout(snapshotTimer);
+      snapshotTimer = null;
+    }
+    detachInput();
+    proc.removeListener?.('SIGTERM', onSigterm);
+    if (!activeRun) {
+      onFinalized(finalize(requestedCode));
+      return;
+    }
+    const sealTimer = setTimeout(() => onFinalized(finalize(requestedCode)), 2000);
+    sealTimer.unref?.();
+    activeRun.finally(() => {
+      clearTimeout(sealTimer);
+      onFinalized(finalize(requestedCode));
+    });
   };
 
   let settled = false;
@@ -318,6 +418,10 @@ export async function runGoTui({
   const finish = () => {
     if (settled) return;
     settled = true;
+    if (shutdownTimer) {
+      clearTimeout(shutdownTimer);
+      shutdownTimer = null;
+    }
     if (!realTty) {
       io.stdin.setRawMode?.(false);
       io.stdin.pause?.();
@@ -328,23 +432,28 @@ export async function runGoTui({
   };
 
   const shutdown = (requestedCode) => {
-    if (finished) return;
-    const code = finalize(requestedCode);
-    send({ type: 'quit', code });
-    const timer = setTimeout(() => {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        /* already gone */
+    beginShutdown(requestedCode, (code) => {
+      if (childClosed) {
+        finish();
+        return;
       }
-      finish();
-    }, 2000);
-    timer.unref?.();
+      send({ type: 'quit', code });
+      shutdownTimer = setTimeout(() => {
+        shutdownTimer = null;
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          /* already gone */
+        }
+        finish();
+      }, 2000);
+      shutdownTimer.unref?.();
+    });
   };
 
   const submit = (raw) => {
     const text = raw.trim();
-    if (view.running) return;
+    if (view.running || finished) return;
     if (!text) {
       flushSnapshot();
       return;
@@ -362,21 +471,25 @@ export async function runGoTui({
     view.stopReason = null;
     controller = new AbortController();
     flushSnapshot();
-    (async () => {
+    const runPromise = (async () => {
       try {
         const result = await runtime.run({ text, signal: controller.signal, seal: false });
         lastOk = classicClassify(result);
       } catch (err) {
-        lastOk = false;
-        view.blocks.push({ role: 'error', text: `error: ${err?.message ?? err}${err?.code ? ` (${err.code})` : ''}` });
+        if (!finished) {
+          lastOk = false;
+          view.blocks.push({ role: 'error', text: `error: ${err?.message ?? err}${err?.code ? ` (${err.code})` : ''}` });
+        }
       } finally {
         view.running = false;
         controller = null;
         view.draft = '';
         view.draftTools = [];
+        if (activeRun === runPromise) activeRun = null;
         flushSnapshot();
       }
     })();
+    activeRun = runPromise;
   };
 
   const onApproval = (decision, abort = false) => {
@@ -444,14 +557,16 @@ export async function runGoTui({
     io.stdout.on?.('resize', onResize);
     child.stdio[1].on('data', (chunk) => io.stdout.write(chunk));
   }
-  child.stdio[2].on('data', (chunk) => io.stderr?.write?.(chunk));
+  child.stdio[2].on('data', (chunk) => io.stderr?.write?.(sanitizeTerminalText(chunk)));
   proc.on?.('SIGTERM', onSigterm);
   child.on('close', (code, signal) => {
+    childClosed = true;
     if (!finished) {
       const base = lastOk && !signal && (code === null || code === 0) ? 0 : 1;
-      finalize(base);
+      beginShutdown(base, () => finish());
+      return;
     }
-    finish();
+    if (finalized) finish();
   });
 
   flushSnapshot();

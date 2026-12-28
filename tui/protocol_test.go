@@ -53,3 +53,17 @@ func TestDialProtocolSendsHelloAndReadsSnapshot(t *testing.T) {
 		t.Fatalf("snapshot = %+v", msg)
 	}
 }
+
+func TestReadMessageSkipsOversizedLine(t *testing.T) {
+	oversized := strings.Repeat("a", maxProtocolLineBytes+128) + "\n"
+	valid := `{"type":"quit","code":7}` + "\n"
+	r := bufio.NewReader(strings.NewReader(oversized + valid))
+	msg, ok := readMessage(r)
+	if !ok {
+		t.Fatal("expected valid message after oversized line")
+	}
+	quit, ok := msg.(quitMsg)
+	if !ok || quit.Code != 7 {
+		t.Fatalf("quit = %+v", msg)
+	}
+}
