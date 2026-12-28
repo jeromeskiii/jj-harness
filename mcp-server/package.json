@@ -1,16 +1,16 @@
 {
-  "name": "claude-code-explorer-mcp",
-  "version": "1.1.0",
-  "mcpName": "io.github.nirholas/claude-code-explorer-mcp",
-  "description": "MCP server for exploring the Claude Code source code — STDIO, HTTP, and SSE transports",
+  "name": "jj-harness-explorer-mcp",
+  "version": "0.1.6",
+  "mcpName": "io.github.jeromeskiii/jj-harness-explorer",
+  "description": "Read-only MCP server for exploring jj-harness (STDIO adapter plus legacy HTTP/SSE explorer)",
   "repository": {
     "type": "git",
-    "url": "https://github.com/nirholas/claude-code.git"
+    "url": "git+https://github.com/jeromeskiii/jj-harness.git"
   },
   "type": "module",
-  "main": "dist/index.js",
+  "main": "dist/jjh-adapter.js",
   "bin": {
-    "claude-code-explorer-mcp": "dist/index.js"
+    "jj-harness-explorer-mcp": "dist/jjh-adapter.js"
   },
   "scripts": {
     "build": "tsc",
