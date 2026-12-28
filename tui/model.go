@@ -126,8 +126,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	if req := m.snap.Approval; req != nil {
 		if key == "ctrl+c" {
-			m.out.send(outbound{Type: "approval", Decision: "deny"})
-			m.out.send(outbound{Type: "abort"})
+			m.out.send(outbound{Type: "approval", Decision: "deny", Abort: true})
 			return m, nil
 		}
 		if decision, ok := approvalChoice(key, req); ok {

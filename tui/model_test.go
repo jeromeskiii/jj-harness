@@ -176,7 +176,7 @@ func TestApprovalCtrlCDeniesAndAborts(t *testing.T) {
 	m, buf := testModel(snap)
 	m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	msgs := decodeOutbound(t, buf)
-	if len(msgs) != 2 || msgs[0].Decision != "deny" || msgs[1].Type != "abort" {
+	if len(msgs) != 1 || msgs[0].Type != "approval" || msgs[0].Decision != "deny" || !msgs[0].Abort {
 		t.Fatalf("outbound = %+v", msgs)
 	}
 }

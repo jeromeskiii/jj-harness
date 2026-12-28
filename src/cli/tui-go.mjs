@@ -379,11 +379,12 @@ export async function runGoTui({
     })();
   };
 
-  const onApproval = (decision) => {
+  const onApproval = (decision, abort = false) => {
     if (!pendingApproval) return;
     const pending = pendingApproval;
     pendingApproval = null;
     pending.resolve(decision);
+    if (abort) controller?.abort();
     flushSnapshot();
   };
 
@@ -393,7 +394,7 @@ export async function runGoTui({
         submit(String(msg.text ?? ''));
         break;
       case 'approval':
-        onApproval(String(msg.decision ?? 'deny'));
+        onApproval(String(msg.decision ?? 'deny'), Boolean(msg.abort));
         break;
       case 'abort':
         controller?.abort();

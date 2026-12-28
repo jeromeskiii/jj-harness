@@ -67,6 +67,7 @@ type outbound struct {
 	Type     string `json:"type"`
 	Text     string `json:"text,omitempty"`
 	Decision string `json:"decision,omitempty"`
+	Abort    bool   `json:"abort,omitempty"`
 	Token    string `json:"token,omitempty"`
 }
 
