@@ -1,20 +1,20 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.nirholas/claude-code-explorer-mcp",
-  "title": "Claude Code Explorer MCP",
-  "description": "Explore the Claude Code CLI source — browse tools, commands, search code, and more.",
+  "name": "io.github.jeromeskiii/jj-harness-explorer",
+  "title": "jj-harness Explorer MCP",
+  "description": "Read-only MCP server for exploring jj-harness source files, built-in tools, and repository documents.",
   "repository": {
-    "url": "https://github.com/nirholas/claude-code",
+    "url": "https://github.com/jeromeskiii/jj-harness",
     "source": "github",
     "subfolder": "mcp-server"
   },
-  "version": "1.1.0",
+  "version": "0.1.6",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
-      "identifier": "claude-code-explorer-mcp",
-      "version": "1.1.0",
+      "identifier": "jj-harness-explorer-mcp",
+      "version": "0.1.6",
       "transport": {
         "type": "stdio"
       },
