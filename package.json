@@ -11,6 +11,9 @@
   "files": [
     "dist/",
     "fixtures/",
+    "tui/*.go",
+    "tui/go.mod",
+    "tui/go.sum",
     "Dockerfile",
     "README.md",
     "LICENSE"

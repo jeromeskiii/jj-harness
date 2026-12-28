@@ -60,9 +60,11 @@ A full-screen terminal UI over the same session event stream. `jjh tui` uses the
 
 ### Go TUI module (`tui/`)
 
-A Bubble Tea v2 frontend lives in `tui/` and depends on the local Bubble Tea clone via `replace charm.land/bubbletea/v2 => ../../../../cli/bubbletea`.
+A Bubble Tea v2 frontend lives in `tui/` and requires `charm.land/bubbletea/v2 v2.4.1` (fetched from the Go module proxy; Go 1.26+ is needed to build it).
 
 The Go binary owns the terminal (rendering, key parsing, input editing, history, scroll) and speaks JSON lines with the Node process on fd 3 (in) / fd 4 (out). Node keeps the session log, runtime turns, commands, approvals and sealing, sending view snapshots and receiving `submit`, `approval`, `abort` and `exit` actions. With `--tui-engine auto` (default) the Go binary is used on a real terminal when built; `go` requires it, `js` forces the built-in renderer.
+
+The npm package ships the Go sources under `tui/` (`*.go`, `go.mod`, `go.sum`) but not a prebuilt binary, since binaries are platform-specific. From an installed package, `jjh tui` uses the JS renderer until you build the binary in place (`npm run tui:build` inside the package, with Go 1.26+ available).
 
 ```sh
 npm run tui:build   # builds tui/jjh-tui
