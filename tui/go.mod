@@ -2,7 +2,10 @@ module github.com/jeromeskiii/jj-harness/tui
 
 go 1.26.0
 
-require charm.land/bubbletea/v2 v2.4.1
+require (
+	charm.land/bubbletea/v2 v2.4.1
+	golang.org/x/sys v0.47.0
+)
 
 require (
 	github.com/bits-and-blooms/bitset v1.24.6 // indirect
@@ -20,5 +23,4 @@ require (
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/xo/terminfo v1.0.0 // indirect
 	golang.org/x/sync v0.22.0 // indirect
-	golang.org/x/sys v0.47.0 // indirect
 )

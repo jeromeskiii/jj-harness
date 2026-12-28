@@ -35,7 +35,7 @@ func main() {
 		os.Exit(2)
 	}
 	m := newModel(snap, &protoWriter{w: conn})
-	opts := []tea.ProgramOption{tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout)}
+	opts := []tea.ProgramOption{tea.WithInput(tuiInput()), tea.WithOutput(os.Stdout)}
 	if snap.Width > 0 && snap.Height > 0 {
 		opts = append(opts, tea.WithWindowSize(snap.Width, snap.Height))
 	}
