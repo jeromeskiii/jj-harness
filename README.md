@@ -64,11 +64,12 @@ A Bubble Tea v2 frontend lives in `tui/` and requires `charm.land/bubbletea/v2 v
 
 The Go binary owns the terminal (rendering, key parsing, input editing, history, scroll) and speaks JSON lines with the Node process on fd 3 (in) / fd 4 (out). Node keeps the session log, runtime turns, commands, approvals and sealing, sending view snapshots and receiving `submit`, `approval`, `abort` and `exit` actions. With `--tui-engine auto` (default) the Go binary is used on a real terminal when built; `go` requires it, `js` forces the built-in renderer.
 
-The npm package ships the Go sources under `tui/` (`*.go`, `go.mod`, `go.sum`) but not a prebuilt binary, since binaries are platform-specific. From an installed package, `jjh tui` uses the JS renderer until you build the binary in place (`npm run tui:build` inside the package, with Go 1.26+ available).
+The npm package ships prebuilt binaries for linux and macOS (`amd64`/`arm64`) under `tui/bin/`, plus the Go sources under `tui/`. `jjh tui` picks the matching bundled binary on a real terminal; if no binary matches the platform (or in a source checkout before building), it falls back to the JS renderer. Building from source requires Go 1.26+.
 
 ```sh
-npm run tui:build   # builds tui/jjh-tui
-npm run tui:test    # go test ./...
+npm run tui:build             # builds tui/jjh-tui for this platform
+npm run tui:build:platforms   # cross-compiles linux/darwin amd64/arm64 into tui/bin/
+npm run tui:test              # go test ./...
 ```
 
 ## Layout — one codebase, six modules (D5)
@@ -87,7 +88,7 @@ src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes;
 tui/           Go Bubble Tea v2 frontend (`jjh-tui`) driven by the Node CLI over a JSON-line protocol
 fixtures/      K3 golden fixture (versioned against prompt template; secrets scrubbed at capture)
 scripts/       record-fixtures.mjs, smoke.mjs, build-dist.mjs
-test/          191 node:test cases (`npm test`) covering Week 1–4 acceptance, FIND-1, CLI option parsing, jj integration, TUI (both engines), hardening + static import/env gates
+test/          192 node:test cases (`npm test`) covering Week 1–4 acceptance, FIND-1, CLI option parsing, jj integration, TUI (both engines), hardening + static import/env gates
 ```
 
 Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/runtime/config.mjs` reads `process.env`.

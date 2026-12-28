@@ -14,7 +14,21 @@ const HELP_LINES = [
   'keys: Enter send  ·  PgUp/PgDn scroll  ·  Up/Down history  ·  Ctrl+C abort/exit  ·  Ctrl+D exit',
 ];
 
+const GO_ARCH = { x64: 'amd64', arm64: 'arm64' };
+const BUNDLED_GOOS = new Set(['darwin', 'linux']);
+
+export function bundledTuiBinaryName(platform = process.platform, arch = process.arch) {
+  const goarch = GO_ARCH[arch];
+  if (!goarch || !BUNDLED_GOOS.has(platform)) return null;
+  return `jjh-tui-${platform}-${goarch}`;
+}
+
 export function goTuiBinaryPath() {
+  const name = bundledTuiBinaryName();
+  if (name) {
+    const bundled = fileURLToPath(new URL(`../../tui/bin/${name}`, import.meta.url));
+    if (existsSync(bundled)) return bundled;
+  }
   return fileURLToPath(new URL('../../tui/jjh-tui', import.meta.url));
 }
 

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 
 import { makeTempDir } from './tmp-helper.mjs';
 import { main } from '../src/cli/main.mjs';
-import { goTuiAvailable, goTuiBinaryPath } from '../src/cli/tui-go.mjs';
+import { bundledTuiBinaryName, goTuiAvailable, goTuiBinaryPath } from '../src/cli/tui-go.mjs';
 import { validateReplay } from '../src/session/derive.mjs';
 
 const HAS_GO_TUI = goTuiAvailable();
@@ -197,6 +197,15 @@ test('jjh tui --tui-engine go: Ctrl+C during approval denies and aborts, resize 
 
   const entries = readFileSync(session, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.notEqual(entries.at(-1).type, 'session/seal');
+});
+
+test('tui-go: bundled binary names map Node platform/arch to Go targets', () => {
+  assert.equal(bundledTuiBinaryName('darwin', 'arm64'), 'jjh-tui-darwin-arm64');
+  assert.equal(bundledTuiBinaryName('darwin', 'x64'), 'jjh-tui-darwin-amd64');
+  assert.equal(bundledTuiBinaryName('linux', 'x64'), 'jjh-tui-linux-amd64');
+  assert.equal(bundledTuiBinaryName('linux', 'arm64'), 'jjh-tui-linux-arm64');
+  assert.equal(bundledTuiBinaryName('win32', 'x64'), null);
+  assert.equal(bundledTuiBinaryName('darwin', 'ia32'), null);
 });
 
 test('jjh tui: rejects an unknown --tui-engine value with usage exit 2', async () => {

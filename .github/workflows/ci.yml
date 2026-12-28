@@ -26,7 +26,7 @@ jobs:
           cache-dependency-path: tui/go.sum
       - name: Build and test Go TUI
         run: |
-          npm run tui:build
+          npm run tui:build:platforms
           npm run tui:test
       - name: Install jj (pinned, checksum-verified)
         run: scripts/install-jj.sh
@@ -66,7 +66,7 @@ jobs:
           cache-dependency-path: tui/go.sum
       - name: Build and test Go TUI
         run: |
-          npm run tui:build
+          npm run tui:build:platforms
           npm run tui:test
       - name: Install jj (pinned, checksum-verified)
         run: scripts/install-jj.sh
