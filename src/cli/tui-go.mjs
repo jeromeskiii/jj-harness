@@ -16,6 +16,8 @@ const HELP_LINES = [
   'commands: /help  /session  /clear  /exit  /quit',
   'keys: Enter send  ·  PgUp/PgDn scroll  ·  Up/Down history  ·  Ctrl+C abort/exit  ·  Ctrl+D exit',
 ];
+// Idempotent escape sequences to undo Bubble Tea's terminal modes if the child is killed without cleanup.
+export const RESTORE_TERMINAL_SEQ = '\x1b[0m\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?25h\x1b[?1049l';
 
 const GO_ARCH = { x64: 'amd64', arm64: 'arm64' };
 const GO_PLATFORM = { darwin: 'darwin', linux: 'linux', win32: 'windows' };
@@ -250,6 +252,8 @@ export async function runGoTui({
   let finished = false;
   let finalized = false;
   let childClosed = false;
+  let childSignal = null;
+  let forcedKill = false;
   let snapshotTimer = null;
   let shutdownTimer = null;
   let finalCode = 0;
@@ -422,7 +426,12 @@ export async function runGoTui({
       clearTimeout(shutdownTimer);
       shutdownTimer = null;
     }
-    if (!realTty) {
+    const abnormalExit = forcedKill || Boolean(childSignal);
+    if (abnormalExit) {
+      io.stdout.write(RESTORE_TERMINAL_SEQ);
+      io.stdin.setRawMode?.(false);
+      io.stdin.pause?.();
+    } else if (!realTty) {
       io.stdin.setRawMode?.(false);
       io.stdin.pause?.();
     }
@@ -440,6 +449,7 @@ export async function runGoTui({
       send({ type: 'quit', code });
       shutdownTimer = setTimeout(() => {
         shutdownTimer = null;
+        forcedKill = true;
         try {
           child.kill('SIGKILL');
         } catch {
@@ -561,6 +571,7 @@ export async function runGoTui({
   proc.on?.('SIGTERM', onSigterm);
   child.on('close', (code, signal) => {
     childClosed = true;
+    childSignal = signal ?? null;
     if (!finished) {
       const base = lastOk && !signal && (code === null || code === 0) ? 0 : 1;
       beginShutdown(base, () => finish());
