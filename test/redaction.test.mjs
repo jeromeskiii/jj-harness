@@ -34,6 +34,15 @@ test('redaction: public key blocks are not private key material', () => {
   assert.equal(redactString(pub), pub);
 });
 
+test('redaction: sk-/gh/AKIA/JWT prefixes inside ordinary words are left alone', () => {
+  const text = 'task-scheduler-v2 disk-cleanup-job ask-question-flow risk-assessment-2 high_ghp_0123456789 fooAKIAIOSFODNN7EXAMPLE fooeyJabcdefgh.abcdefgh.abcdefgh';
+  assert.equal(redactString(text), text);
+  assert.equal(redactString('sk-proj-AbCdEf012345'), '[REDACTED:sk-key]');
+  assert.equal(redactString('ghp_0123456789abcd'), '[REDACTED:github-token]');
+  assert.equal(redactString('AKIAIOSFODNN7EXAMPLE'), '[REDACTED:aws-key]');
+  assert.equal(redactString('eyJabcdefgh.abcdefgh.abcdefgh'), '[REDACTED:jwt]');
+});
+
 test('redaction: already-redacted text is stable', () => {
   const once = redactString('sk-ant-api03-AbCdEf012345 pk_live_abcdefgh12345678');
   assert.equal(redactString(once), once);

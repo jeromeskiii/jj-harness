@@ -37,6 +37,29 @@ const HELP_LINES = [
 
 // ---------- pure text helpers ----------
 
+const OSC_SEQ = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g;
+const STR_SEQ = /\x1b[P^_X][\s\S]*?(?:\x1b\\|$)/g;
+const CSI_SEQ = /\x1b\[[0-?]*[ -/]*[@-~]/g;
+const ESC_SEQ = /\x1b[@-Z\\-_]/g;
+const CTRL_MULTI = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
+const CTRL_SINGLE = /[\x00-\x1f\x7f-\x9f]/g;
+
+// Strip terminal escape sequences and unsafe control characters from untrusted text before drawing.
+export function sanitizeTerminalText(text, { singleLine = false } = {}) {
+  let out = String(text ?? '')
+    .replace(OSC_SEQ, '')
+    .replace(STR_SEQ, '')
+    .replace(CSI_SEQ, '')
+    .replace(ESC_SEQ, '')
+    .replace(/\x1b/g, '');
+  if (singleLine) {
+    out = out.replace(/[\r\n\t]+/g, ' ').replace(CTRL_SINGLE, '');
+  } else {
+    out = out.replace(/\r\n?/g, '\n').replace(CTRL_MULTI, '');
+  }
+  return out;
+}
+
 export function truncate(text, width) {
   const chars = [...String(text ?? '')];
   if (width <= 0) return '';
@@ -144,11 +167,13 @@ function errorPreview(data) {
   try {
     const parsed = JSON.parse(inner);
     const message = parsed?.error?.message ?? parsed?.message;
-    if (typeof message === 'string' && message) return truncate(message.replace(/\s+/g, ' '), 160);
+    if (typeof message === 'string' && message) {
+      return truncate(sanitizeTerminalText(message, { singleLine: true }).replace(/\s+/g, ' ').trim(), 160);
+    }
   } catch {
     /* not JSON: show the raw text */
   }
-  return truncate(inner.replace(/\s+/g, ' '), 160);
+  return truncate(sanitizeTerminalText(inner, { singleLine: true }).replace(/\s+/g, ' ').trim(), 160);
 }
 
 export function ingestEvent(view, event) {
@@ -273,11 +298,14 @@ export function applyDelta(view, delta) {
 // ---------- rendering ----------
 
 export function describeApproval(req) {
+  const tier = sanitizeTerminalText(req.tier, { singleLine: true });
+  const tool = sanitizeTerminalText(req.tool, { singleLine: true });
   if (req.tier === 'write') {
-    return `approve write ${req.path ?? req.tool} (${req.tool})  [y] once  [a] always  [p] path  [n] deny`;
+    const path = sanitizeTerminalText(req.path ?? req.tool, { singleLine: true });
+    return `approve write ${path} (${tool})  [y] once  [a] always  [p] path  [n] deny`;
   }
-  const target = (req.argv ?? [req.tool]).join(' ');
-  return `approve ${req.tier} ${target}  [y] once  [n] deny`;
+  const target = (req.argv ?? [req.tool]).map((part) => sanitizeTerminalText(part, { singleLine: true })).join(' ');
+  return `approve ${tier} ${target}  [y] once  [n] deny`;
 }
 
 export function approvalChoice(key, req) {
@@ -285,7 +313,7 @@ export function approvalChoice(key, req) {
     const ch = key.text[0]?.toLowerCase();
     if (ch === 'y') return 'allow_once';
     if (ch === 'a') return req.tier === 'write' ? 'allow_tool' : 'allow_once';
-    if (ch === 'p') return 'allow_path';
+    if (ch === 'p' && req.tier === 'write') return 'allow_path';
     if (ch === 'n') return 'deny';
   }
   if (key.key === 'enter' || key.key === 'escape') return 'deny';
@@ -308,36 +336,40 @@ export function renderBody(view, width) {
   for (const block of view.blocks) {
     if (block.role === 'user') {
       blank();
-      wrapText(block.text, W - 2).forEach((line, i) => {
+      wrapText(sanitizeTerminalText(block.text), W - 2).forEach((line, i) => {
         const prefix = i === 0 ? paint(`${BOLD};${CYAN}`, '❯ ') : '  ';
         lines.push(prefix + paint(BOLD, line));
       });
     } else if (block.role === 'assistant') {
       blank();
-      for (const line of wrapText(block.text, W)) lines.push(line);
+      for (const line of wrapText(sanitizeTerminalText(block.text), W)) lines.push(line);
     } else if (block.role === 'tool') {
       const [icon, color] = toolIcon(block.state);
-      const args = truncate(String(block.argsRaw ?? '').replace(/\s+/g, ' ').trim(), Math.max(8, W - 16 - block.name.length));
-      const head = `  ${icon} ${block.name}${args ? ` ${args}` : ''}`;
+      const name = sanitizeTerminalText(block.name, { singleLine: true });
+      const argsRaw = sanitizeTerminalText(block.argsRaw ?? '', { singleLine: true }).replace(/\s+/g, ' ').trim();
+      const args = truncate(argsRaw, Math.max(8, W - 16 - name.length));
+      const head = `  ${icon} ${name}${args ? ` ${args}` : ''}`;
       lines.push(paint(color, truncate(head, W)));
-      if (block.summary) lines.push(paint(DIM, truncate(`    ${block.summary}`, W)));
-      if (block.detail) lines.push(paint(RED, truncate(`    ${block.detail}`, W)));
+      if (block.summary) lines.push(paint(DIM, truncate(`    ${sanitizeTerminalText(block.summary, { singleLine: true })}`, W)));
+      if (block.detail) lines.push(paint(RED, truncate(`    ${sanitizeTerminalText(block.detail, { singleLine: true })}`, W)));
     } else if (block.role === 'info') {
-      lines.push(paint(DIM, truncate(`  · ${block.text}`, W)));
+      lines.push(paint(DIM, truncate(`  · ${sanitizeTerminalText(block.text, { singleLine: true })}`, W)));
     } else if (block.role === 'error') {
-      wrapText(block.text, W - 4).forEach((line, i) => {
+      wrapText(sanitizeTerminalText(block.text), W - 4).forEach((line, i) => {
         lines.push(paint(RED, (i === 0 ? '  ! ' : '    ') + line));
       });
     }
   }
   if (view.running && view.draft) {
     blank();
-    for (const line of wrapText(view.draft, W)) lines.push(line);
+    for (const line of wrapText(sanitizeTerminalText(view.draft), W)) lines.push(line);
   }
   if (view.running) {
     for (const call of view.draftTools) {
       if (!call) continue;
-      const preview = truncate(`${call.name} ${call.argsRaw ?? ''}`.trim(), Math.max(8, W - 6));
+      const callName = sanitizeTerminalText(call.name, { singleLine: true });
+      const callArgs = sanitizeTerminalText(call.argsRaw ?? '', { singleLine: true });
+      const preview = truncate(`${callName} ${callArgs}`.trim(), Math.max(8, W - 6));
       lines.push(paint(DIM, `  ⋯ ${preview}`));
     }
   }
@@ -359,7 +391,10 @@ export function renderScreen({
   const W = Math.max(24, Math.floor(width));
   const H = Math.max(6, Math.floor(height));
   const lines = new Array(H).fill('');
-  const headerText = ` jjh ${version}${providerLabel ? `  ·  ${providerLabel}` : ''}${sessionLabel ? `  ·  ${sessionLabel}` : ''}`;
+  const cleanVersion = sanitizeTerminalText(version, { singleLine: true });
+  const cleanProvider = sanitizeTerminalText(providerLabel, { singleLine: true });
+  const cleanSession = sanitizeTerminalText(sessionLabel, { singleLine: true });
+  const headerText = ` jjh ${cleanVersion}${cleanProvider ? `  ·  ${cleanProvider}` : ''}${cleanSession ? `  ·  ${cleanSession}` : ''}`;
   lines[0] = paint(`${INVERSE};${BOLD}`, truncate(headerText, W).padEnd(W));
 
   const bodyBottom = approval ? H - 4 : H - 3; // rows 1..bodyBottom-1 hold the transcript
@@ -381,7 +416,7 @@ export function renderScreen({
   const chars = [...input.text];
   const cursor = Math.min(input.cursor, chars.length);
   const windowStart = cursor > available ? cursor - available : 0;
-  const visibleInput = chars.slice(windowStart, windowStart + available).join('');
+  const visibleInput = sanitizeTerminalText(chars.slice(windowStart, windowStart + available).join(''), { singleLine: true });
   lines[H - 2] = paint(`${BOLD};${MAGENTA}`, '❯ ') + visibleInput;
   const cursorCol = Math.min(W, 3 + (cursor - windowStart));
 
@@ -406,6 +441,7 @@ export function classicClassify(result) {
 export async function runTui({ options, opts = {}, io, runtime: injected = null }) {
   const stdin = io.stdin;
   const stdout = io.stdout;
+  const proc = io.process ?? process;
   const width = () => Math.max(24, Math.min(240, Number(stdout.columns) || 100));
   const height = () => Math.max(8, Number(stdout.rows) || 30);
 
@@ -511,11 +547,6 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     requestRender();
   });
 
-  const pushInfo = (text) => {
-    view.blocks.push({ role: 'info', text });
-    render();
-  };
-
   const shutdown = (code) => {
     if (finished) return;
     finished = true;
@@ -529,6 +560,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     stdin.removeListener?.('data', onData);
     stdin.removeListener?.('end', onEnd);
     stdout.removeListener?.('resize', requestRender);
+    proc.removeListener?.('SIGTERM', onSigterm);
     const shouldSeal = !opts['no-seal'];
     if (shouldSeal) {
       try {
@@ -718,12 +750,17 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     }
   };
   const onEnd = () => shutdown(lastOk ? 0 : 1);
+  const onSigterm = () => {
+    controller?.abort();
+    shutdown(143);
+  };
 
   enterScreen();
   screenEntered = true;
   stdin.on('data', onData);
   stdin.on('end', onEnd);
   stdout.on?.('resize', requestRender);
+  proc.on?.('SIGTERM', onSigterm);
   timer = setInterval(() => {
     if (view.running && !finished) {
       spinner += 1;
@@ -743,6 +780,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
       stdin.removeListener?.('data', onData);
       stdin.removeListener?.('end', onEnd);
       stdout.removeListener?.('resize', requestRender);
+      proc.removeListener?.('SIGTERM', onSigterm);
       leaveScreen();
     }
   }
