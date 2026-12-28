@@ -19,6 +19,8 @@ import {
   parseKeys,
   renderBody,
   renderScreen,
+  runTui,
+  sanitizeTerminalText,
   truncate,
   wrapText,
 } from '../src/cli/tui.mjs';
@@ -103,6 +105,7 @@ test('tui pure: wrap, truncate, parseKeys and approval keys', () => {
   assert.equal(approvalChoice({ key: 'text', text: 'a' }, write), 'allow_tool');
   assert.equal(approvalChoice({ key: 'text', text: 'p' }, write), 'allow_path');
   assert.equal(approvalChoice({ key: 'text', text: 'a' }, { tier: 'process' }), 'allow_once');
+  assert.equal(approvalChoice({ key: 'text', text: 'p' }, { tier: 'process' }), undefined);
   assert.equal(approvalChoice({ key: 'text', text: 'n' }, write), 'deny');
   assert.equal(approvalChoice({ key: 'escape' }, write), 'deny');
 });
@@ -312,6 +315,71 @@ test('tui reducer: llm/retry clears stale draft and turn/end deduplicates llm/er
   const errors = view.blocks.filter((b) => b.role === 'error');
   assert.equal(errors.length, 1);
   assert.match(errors[0].text, /LLM_RATE_LIMIT/);
+});
+
+test('tui sanitizes ANSI/OSC/control sequences and restores terminal on SIGTERM', async () => {
+  assert.equal(
+    sanitizeTerminalText('ok\x1b[2J\x1b[31mred\x1b]0;title\x07\x1bP1;2\x1b\\done\r\nline2\x00'),
+    'okreddone\nline2',
+  );
+  assert.equal(
+    sanitizeTerminalText('a\nb\r\tc\x1b[1m', { singleLine: true }),
+    'a b c',
+  );
+
+  const view = createView();
+  view.running = true;
+  view.draft = 'hi\x1b[2J\x1b]52;c;ZXZpbA==\x07!';
+  ingestEvent(view, { type: 'llm/stream', data: { assistant: { text: 'safe\x1b[31m!\x1b]0;evil\x07' } } });
+  ingestEvent(view, { type: 'tool/call', data: { toolCallId: 'c1', name: 'fs_write', argsRaw: '{"path":"x\x1b[2Jy"}' } });
+  ingestEvent(view, {
+    type: 'tool/result',
+    data: {
+      toolCallId: 'c1',
+      name: 'fs_write',
+      isError: true,
+      denied: false,
+      content: '<tool_result tool="fs_write" call="c1" ok="false">\n{"ok":false,"error":{"message":"boom\x1b[2J"}}\n</tool_result>',
+      ui: { summary: 'sum\x1b[31m\nspoof' },
+    },
+  });
+  const body = renderBody(view, 80).join('\n');
+  assert.equal(body.includes('\x1b[2J'), false, 'CSI clear-screen must not leak from untrusted content');
+  assert.equal(body.includes('\x1b]0;'), false, 'OSC sequence must not leak');
+  assert.equal(body.includes('\x1b]52;'), false, 'OSC 52 clipboard sequence must not leak');
+  assert.equal(plain(body).includes('spoof'), true);
+  assert.equal(plain(body).includes('sum\nspoof'), false, 'tool summary must stay single-line');
+
+  const approval = describeApproval({ tier: 'write', tool: 'fs_write', path: 'a.txt\x1b[2J\r[y] spoof' });
+  assert.equal(approval.includes('\x1b'), false, 'approval bar must strip escapes');
+  assert.equal(approval.includes('\r'), false, 'approval bar must stay single-line');
+
+  const header = renderScreen({
+    view,
+    width: 80,
+    height: 12,
+    providerLabel: 'mock\x1b[2J',
+    sessionLabel: 'ws\x1b]0;bad\x07',
+  }).lines[0];
+  assert.equal(header.includes('\x1b[2J'), false, 'header must strip escapes');
+  assert.equal(header.includes('\x1b]0;'), false, 'header must strip OSC');
+
+  // SIGTERM restores raw mode and exits the alternate screen cleanly.
+  const ws = makeTempDir('jjh-tui-sigterm-');
+  const input = new FakeInput();
+  const output = new FakeOutput(80, 20);
+  const proc = new EventEmitter();
+  const running = runTui({
+    options: { provider: 'mock', workspaceRoot: ws, sessionPath: join(ws, 'sigterm.jsonl') },
+    io: { stdin: input, stdout: output, process: proc },
+  });
+  await waitFor(() => output.chunks.length > 0, 'first frame');
+  proc.emit('SIGTERM');
+  const code = await running;
+  assert.equal(code, 143);
+  assert.equal(input.raw, false, 'raw mode restored on SIGTERM');
+  assert.ok(output.chunks.join('').includes('\x1b[?1049l'), 'alt screen left on SIGTERM');
+  assert.equal(proc.listenerCount('SIGTERM'), 0, 'SIGTERM listener removed on exit');
 });
 
 test('jjh tui: Ctrl+C during approval aborts cleanly, resize redraws, and PgUp clamps scroll', async () => {
