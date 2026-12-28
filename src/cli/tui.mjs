@@ -397,7 +397,7 @@ export function renderScreen({
 
 // ---------- interactive driver ----------
 
-function classicClassify(result) {
+export function classicClassify(result) {
   if (!result) return false;
   if (FAILED_STOP_REASONS.has(result.stopReason)) return false;
   return Boolean(result.ok);

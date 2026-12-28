@@ -17,3 +17,7 @@ npm-debug.log*
 
 # hardened release build (scripts/build-dist.mjs)
 dist/
+
+# Go TUI binaries (npm run tui:build / npm run tui:build:platforms)
+tui/jjh-tui
+tui/bin/

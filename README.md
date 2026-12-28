@@ -49,7 +49,7 @@ JJH_API_KEY=... node src/cli/main.mjs tui --provider openai --workspace . --yes
 
 ### `jjh tui`
 
-A full-screen terminal UI over the same session event stream, with no added dependencies:
+A full-screen terminal UI over the same session event stream. `jjh tui` uses the Go Bubble Tea binary in `tui/` when it is built (`npm run tui:build`), and falls back to the built-in zero-dependency JS renderer otherwise; `--tui-engine auto|go|js` selects explicitly.
 
 - Live transcript: your prompt, streaming assistant text, tool calls (`✓` ok, `✗` failed, `⊘` denied) with their `ui.summary`, retries, errors, and token usage in the status row.
 - Inline approval bar for gated writes and process calls: `y` once, `a` always (write tier), `p` path, `n` deny.
@@ -57,6 +57,20 @@ A full-screen terminal UI over the same session event stream, with no added depe
 - Ctrl+C aborts the running turn (or exits when idle), Ctrl+D exits. The session is sealed and validated on exit, same as `chat`.
 - Commands: `/help`, `/session`, `/clear`, `/exit`.
 - Live token streaming comes from the runtime `onStreamDelta` observer; deltas are never written to the session log, so sessions stay deterministic and replayable.
+
+### Go TUI module (`tui/`)
+
+A Bubble Tea v2 frontend lives in `tui/` and requires `charm.land/bubbletea/v2 v2.4.1` (fetched from the Go module proxy; Go 1.26+ is needed to build it).
+
+The Go binary owns the terminal (rendering, key parsing, input editing, history, scroll) and speaks JSON lines to the Node process over a token-authenticated loopback TCP socket (`127.0.0.1`, ephemeral port; works on Linux, macOS and Windows). Node keeps the session log, runtime turns, commands, approvals and sealing, sending view snapshots and receiving `submit`, `approval`, `abort` and `exit` actions. With `--tui-engine auto` (default) the Go binary is used on a real terminal when available; `go` requires it, `js` forces the built-in renderer.
+
+The npm package ships prebuilt binaries for Linux, macOS and Windows (`amd64`/`arm64`) under `tui/bin/`, plus the Go sources under `tui/`. `jjh tui` picks the matching bundled binary on a real terminal; if no binary matches the platform (or in a source checkout before building), it falls back to the JS renderer. Building from source requires Go 1.26+.
+
+```sh
+npm run tui:build             # builds tui/jjh-tui for this platform
+npm run tui:build:platforms   # cross-compiles linux/darwin amd64/arm64 into tui/bin/
+npm run tui:test              # go test ./...
+```
 
 ## Layout — one codebase, six modules (D5)
 
@@ -70,10 +84,11 @@ src/loop/      D3 minimal Turn/Step loop (~299 lines), four hooks only, no featu
 src/runtime/   composition root + hooks: beforeStep (assembly/injection/compaction/cache checks),
                beforeTool (permission policy), afterTool (truncate/spill/redact/delimit/track mutations),
                beforeStop (continuation/verification/max steps); FS, Process, Docker sandbox, Config/Secrets
-src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes; `chat` REPL and zero-dependency `tui` full-screen UI over the same event stream
+src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes; `chat` REPL and `tui` full-screen UI over the same event stream (Go Bubble Tea bridge + JS fallback)
+tui/           Go Bubble Tea v2 frontend (`jjh-tui`) driven by the Node CLI over a JSON-line protocol
 fixtures/      K3 golden fixture (versioned against prompt template; secrets scrubbed at capture)
 scripts/       record-fixtures.mjs, smoke.mjs, build-dist.mjs
-test/          153 node:test cases (`npm test`) covering Week 1–4 acceptance, FIND-1, CLI option parsing, jj integration, hardening + static import/env gates
+test/          192 node:test cases (`npm test`) covering Week 1–4 acceptance, FIND-1, CLI option parsing, jj integration, TUI (both engines), hardening + static import/env gates
 ```
 
 Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/runtime/config.mjs` reads `process.env`.
