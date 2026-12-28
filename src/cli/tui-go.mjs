@@ -123,7 +123,7 @@ export async function runGoTui({
   const stdio = realTty ? ['inherit', 'inherit', 'pipe'] : ['pipe', 'pipe', 'pipe'];
   const child = spawn(binary, ['--protocol-addr', `127.0.0.1:${port}`], {
     stdio,
-    env: { ...process.env, JJH_PROTOCOL_TOKEN: token },
+    env: { ...proc.env, JJH_PROTOCOL_TOKEN: token },
   });
   try {
     await new Promise((resolve, reject) => {
