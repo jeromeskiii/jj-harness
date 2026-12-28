@@ -11,6 +11,9 @@ scrubbed.jsonl
 # sessions / workspaces (live runs)
 .jjh/
 
+# local agent tooling state
+.commandcode/
+
 # node
 node_modules/
 npm-debug.log*
