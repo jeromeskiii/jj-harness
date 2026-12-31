@@ -16,8 +16,8 @@ node src/cli/main.mjs replay --fixture fixtures/week1-hello.jsonl --workspace /t
 node src/cli/main.mjs validate ~/.jjh/sessions/<session-id>.jsonl
 node src/cli/main.mjs scrub ~/.jjh/sessions/<session-id>.jsonl --now 2027-12-18T00:00:00Z --out scrubbed.jsonl
 
-# Manage everything under ~/.jjh/sessions/ (prune is a dry run until --apply)
-node src/cli/main.mjs sessions list --older-than 30
+# Manage everything under ~/.jjh/sessions/ (list defaults to 20 newest; --limit 0 shows all; prune is a dry run until --apply)
+node src/cli/main.mjs sessions list --older-than 30 --limit 20
 node src/cli/main.mjs sessions inspect <session-id>
 node src/cli/main.mjs sessions validate
 node src/cli/main.mjs sessions prune --apply
@@ -38,6 +38,7 @@ JJH_API_KEY=... node src/cli/main.mjs run "Summarize README.md" --provider anthr
 # --auto-exec approves the allowlisted call.
 JJH_API_KEY=... node src/cli/main.mjs run "Check jj status and summarize what changed" --provider openai --workspace /path/to/jj-workspace --yes --json
 npm run smoke                             # mandatory pre-release live smoke (fails closed without a key)
+node src/cli/main.mjs smoke --provider venice --json   # same gate against Venice
 
 # Record a fixture, replay it (record to a scratch path: fixtures/ is tracked)
 node src/cli/main.mjs run "record me" --provider mock --script script.json --record /tmp/x-record.jsonl
