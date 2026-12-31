@@ -17,6 +17,7 @@ import { SYSTEM_PROMPT, PROMPT_TEMPLATE_VERSION } from './prompts.mjs';
 import { SessionLog } from '../session/log.mjs';
 import { repairToolPairing } from '../session/repair.mjs';
 import { deriveMessages, payloadFingerprint, toolsFingerprint } from '../session/derive.mjs';
+import { latestTodos, summarizeTodos } from '../session/todos.mjs';
 import { createToolRegistry } from '../tools/registry.mjs';
 import { createBuiltinTools } from '../tools/builtin.mjs';
 import { createLoop } from '../loop/loop.mjs';
@@ -205,6 +206,7 @@ export function createRuntime(options = {}) {
       path: options.forkFromPath,
       messages: deriveMessages(parentCopy.entries()),
       hasInstructions: parent.find('context/instructions').length > 0,
+      todos: latestTodos(parent.events),
     };
   }
 
@@ -323,6 +325,13 @@ export function createRuntime(options = {}) {
       postMessages: forkedParent.messages,
       postMessagesHash,
     });
+    if (forkedParent.todos.length > 0) {
+      session.append('todo/update', {
+        todos: forkedParent.todos,
+        counts: summarizeTodos(forkedParent.todos),
+        inheritedFrom: forkedParent.sessionId,
+      });
+    }
   }
 
   // Seams (D2) — all side effects go through these, and all are audited into the session log.

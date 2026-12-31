@@ -1,6 +1,14 @@
 // D2: Tools call seams only (ctx.fs / ctx.process); never providers or fs directly.
 import { ToolError, TOOL_CODES } from './registry.mjs';
 import { describeArgv, parseConflictHunks, readConflicts, resolveUndo, undoArgv } from './jj.mjs';
+import {
+  MAX_TODO_CONTENT,
+  MAX_TODO_ID,
+  MAX_TODO_ITEMS,
+  TODO_STATUSES,
+  formatTodoSummary,
+  normalizeTodos,
+} from '../session/todos.mjs';
 
 const obj = (properties, required = Object.keys(properties)) => ({
   type: 'object',
@@ -454,6 +462,51 @@ export function createBuiltinTools({ subagents = null } = {}) {
         const conflicts = result?.hasConflicts ? ` · ${result.conflicts?.length ?? 0} conflict(s)` : '';
         if (workers.length === 0) return { summary: result?.ok ? 'task ok' : `task failed: ${result?.error?.code ?? 'error'}` };
         return { summary: `task: ${passed}/${workers.length} ok${result?.merged?.length ? ` · merged ${result.merged.length}` : ''}${conflicts}` };
+      },
+    },
+    {
+      name: 'todo_write',
+      description:
+        'Update the session task checklist (replaces the full list). Use for multi-step work so progress stays visible in the TUI and session log; mark items in_progress while working and completed when done. Pass an empty array to clear.',
+      parameters: obj(
+        {
+          todos: {
+            type: 'array',
+            maxItems: MAX_TODO_ITEMS,
+            items: obj(
+              {
+                id: { type: 'string', minLength: 1, maxLength: MAX_TODO_ID },
+                content: { type: 'string', minLength: 1, maxLength: MAX_TODO_CONTENT },
+                status: { type: 'string', enum: [...TODO_STATUSES] },
+              },
+              ['content', 'status'],
+            ),
+          },
+        },
+        ['todos'],
+      ),
+      tier: 'readonly',
+      async execute(args, ctx) {
+        let normalized;
+        try {
+          normalized = normalizeTodos(args.todos);
+        } catch (err) {
+          throw new ToolError(TOOL_CODES.INVALID_ARGS, err?.message ?? String(err));
+        }
+        ctx.session?.append('todo/update', {
+          toolCallId: ctx.toolCallId ?? null,
+          todos: normalized.todos,
+          counts: normalized.counts,
+        });
+        return {
+          ok: true,
+          count: normalized.todos.length,
+          counts: normalized.counts,
+          todos: normalized.todos,
+        };
+      },
+      renderUi(result) {
+        return { summary: formatTodoSummary(result?.counts) };
       },
     },
   ];

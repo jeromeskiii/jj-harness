@@ -1205,7 +1205,7 @@ async function completionCommand(opts, io) {
   return EXIT.OK;
 }
 
-const CHAT_HELP = `chat commands: /help  /mcp  /session  /exit  /quit`;
+const CHAT_HELP = `chat commands: /help  /todos [clear]  /mcp  /session  /exit  /quit`;
 
 function isChatExit(line) {
   const cmd = line.trim().toLowerCase();
@@ -1214,11 +1214,12 @@ function isChatExit(line) {
 
 async function chatCommand(opts, io) {
   const continuation = await resolveSessionContinuation(opts, io);
-  const [{ createInterface }, { createRuntime }, { boundEvent }, { validateReplay }] = await Promise.all([
+  const [{ createInterface }, { createRuntime }, { boundEvent }, { validateReplay }, { formatTodoLines, formatTodoSummary, latestTodos, summarizeTodos }] = await Promise.all([
     import('node:readline/promises'),
     import('../runtime/wire.mjs'),
     import('../session/log.mjs'),
     import('../session/derive.mjs'),
+    import('../session/todos.mjs'),
   ]);
   const rl = createInterface({ input: io.stdin, output: io.stderr });
   const proc = io.process ?? process;
@@ -1293,6 +1294,27 @@ async function chatCommand(opts, io) {
           writeLine(io, JSON.stringify({ type: 'session', sessionId: runtime.session.header.sessionId, path: runtime.session.path }));
         } else {
           writeLine(io, runtime.session.path);
+        }
+        prompt();
+        continue;
+      }
+      if (text === '/todos' || text === '/todos clear') {
+        if (text === '/todos clear') {
+          const counts = summarizeTodos([]);
+          runtime.session.append('todo/update', { toolCallId: null, todos: [], counts, source: 'user' });
+          if (json) writeLine(io, JSON.stringify({ type: 'todos', counts, todos: [] }));
+          else writeLine(io, 'todos cleared');
+        } else {
+          const todos = latestTodos(runtime.session.events);
+          const counts = summarizeTodos(todos);
+          if (json) {
+            writeLine(io, JSON.stringify({ type: 'todos', counts, todos }));
+          } else if (todos.length === 0) {
+            writeLine(io, 'todos: empty');
+          } else {
+            writeLine(io, formatTodoSummary(counts));
+            for (const row of formatTodoLines(todos)) writeLine(io, `  ${row}`);
+          }
         }
         prompt();
         continue;
