@@ -18,6 +18,7 @@ const READONLY_TOOLS = [
   'jj_log',
   'jj_show',
   'jj_conflict_hunks',
+  'todo_write',
 ];
 
 const MAX_TASKS_PER_CALL = 8;

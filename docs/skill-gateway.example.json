@@ -35,6 +35,7 @@
     { "name": "jj_log", "baseline": true },
     { "name": "jj_show", "baseline": true },
     { "name": "jj_conflict_hunks", "baseline": true },
+    { "name": "todo_write", "baseline": true },
     { "name": "fs_write", "minRisk": "MEDIUM", "requireStringArgs": ["path"] },
     { "name": "fs_edit", "minRisk": "MEDIUM", "requireStringArgs": ["path"] },
     { "name": "jj_describe", "minRisk": "MEDIUM" },

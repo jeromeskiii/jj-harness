@@ -43,6 +43,7 @@ export function validateSchema(schema, value, path = '$') {
         return;
       }
       if (s.minItems !== undefined && v.length < s.minItems) errors.push({ path: p, message: `must have at least ${s.minItems} items` });
+      if (s.maxItems !== undefined && v.length > s.maxItems) errors.push({ path: p, message: `must have at most ${s.maxItems} items` });
       v.forEach((item, i) => walk(s.items, item, `${p}[${i}]`));
     } else if (s.type === 'string') {
       if (typeof v !== 'string') {

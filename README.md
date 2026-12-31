@@ -97,9 +97,10 @@ A built-in, zero-dependency full-screen terminal UI (raw ANSI on the alternate s
 - **Autocomplete**: type `/` for a fuzzy command palette and `@` for a fuzzy workspace file picker (skips `.git`, `.jj`, `node_modules`, `.jjh`, build dirs). Up/Down selects, Tab accepts, Esc dismisses.
 - **Context & cost meter**: the status row shows `ctx N%` of the context window (from the latest provider usage) plus session input/output tokens and an estimated `$` cost for known models (gpt-4o/gpt-4.1/Claude families).
 - **Queued steering**: press Enter while a turn is streaming to queue the next prompt; it runs automatically when the turn settles. A `↳ queued:` row shows what is waiting. `Ctrl+C` aborts the turn and clears the queue.
-- Editing keys: Enter send/queue, Shift+Enter / Alt+Enter / `\`+Enter newline (multiline composer), bracketed paste, Left/Right/Home/End, Backspace/Delete, Ctrl+U/K/W; Up/Down completion / composer lines / history; PgUp/PgDn & mouse wheel scroll; Ctrl+O toggle tool output.
+- **Session checklist (`todo_write`)**: multi-step plans written with `todo_write` persist in the event-sourced session log (`todo/update`, carried across `--resume` and `-c`/`--fork-session`) and render as a live pinned checklist panel (`☑ plan`) above the composer. Automatically collapses to a 1-line summary when an approval/autocomplete popup opens or terminal height is tight; press `Ctrl+T` to toggle or run `/todos [clear|toggle]`.
+- Editing keys: Enter send/queue, Shift+Enter / Alt+Enter / `\`+Enter newline (multiline composer), bracketed paste, Left/Right/Home/End, Backspace/Delete, Ctrl+U/K/W; Up/Down completion / composer lines / history; PgUp/PgDn & mouse wheel scroll; Ctrl+O toggle tool output; Ctrl+T toggle checklist.
 - Ctrl+C aborts the running turn (or exits when idle), Ctrl+D exits. The session is sealed and validated on exit, same as `chat`.
-- Commands: `/help`, `/status`, `/diff`, `/undo`, `/model [id]`, `/compact`, `/expand`, `/mcp`, `/session`, `/clear`, `/exit`.
+- Commands: `/help`, `/todos [clear|toggle]`, `/status`, `/diff`, `/undo`, `/model [id]`, `/compact`, `/expand`, `/mcp`, `/session`, `/clear`, `/exit`.
 - Live token streaming comes from the runtime `onStreamDelta` observer; deltas are never written to the session log, so sessions stay deterministic and replayable.
 
 ## Layout — one codebase, six modules (D5)
@@ -109,7 +110,7 @@ src/session/   D1 event-sourced JSONL log, versioned derive, replay validator, r
 src/llm/       D2 LLM seam: normalized streaming deltas + raw JSON arg strings + usage, retry wrapper,
                mock / OpenAI-compatible / Anthropic Messages / Venice / K3 replay-record adapters
 src/tools/     D2 Tools seam: schema validation, canonical JSON results, typed errors, frozen schemas,
-               builtin tools (fs_read, fs_write, fs_edit, fs_glob, fs_grep, process_exec, task, jj_status, jj_diff, jj_log, jj_show, jj_conflict_hunks, jj_describe, jj_checkpoint, jj_undo)
+               builtin tools (fs_read, fs_write, fs_edit, fs_glob, fs_grep, process_exec, task, todo_write, jj_status, jj_diff, jj_log, jj_show, jj_conflict_hunks, jj_describe, jj_checkpoint, jj_undo)
 src/loop/      D3 minimal Turn/Step loop (307 lines), four hooks only, no feature flags
 src/runtime/   composition root + hooks: beforeStep (assembly/injection/compaction/cache checks),
                beforeTool (permission policy), afterTool (truncate/spill/redact/delimit/track mutations),

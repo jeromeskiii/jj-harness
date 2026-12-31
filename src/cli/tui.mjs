@@ -5,6 +5,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRuntime } from '../runtime/wire.mjs';
 import { deriveMessages, validateReplay } from '../session/derive.mjs';
+import { formatTodoLines, formatTodoSummary, summarizeTodos } from '../session/todos.mjs';
 import { approvalPreview } from './approval-preview.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
@@ -33,12 +34,13 @@ const FAILED_STOP_REASONS = new Set([
 ]);
 
 const HELP_LINES = [
-  'commands: /help  /status  /diff  /undo  /model [id]  /compact  /expand  /mcp  /session  /clear  /exit',
-  'keys: Enter send/queue  ·  Shift/Alt+Enter newline  ·  Tab complete (@file, /cmds)  ·  Ctrl+O toggle tools  ·  PgUp/PgDn/Wheel scroll  ·  Up/Down history  ·  Ctrl+C abort/exit  ·  Ctrl+D exit',
+  'commands: /help  /todos [clear|toggle]  /status  /diff  /undo  /model [id]  /compact  /expand  /mcp  /session  /clear  /exit',
+  'keys: Enter send/queue  ·  Shift/Alt+Enter newline  ·  Tab complete (@file, /cmds)  ·  Ctrl+O toggle tools  ·  Ctrl+T toggle todos  ·  PgUp/PgDn/Wheel scroll  ·  Up/Down history  ·  Ctrl+C abort/exit  ·  Ctrl+D exit',
 ];
 
 export const SLASH_COMMANDS = [
   { name: '/help', desc: 'show commands and keys' },
+  { name: '/todos', desc: 'show, toggle, or clear checklist' },
   { name: '/status', desc: 'jj status' },
   { name: '/diff', desc: 'jj diff [args]' },
   { name: '/undo', desc: 'jj undo last operation' },
@@ -428,7 +430,7 @@ const SGR_MOUSE_RE = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/;
 const CONTROL = {
   '\r': 'enter', '\n': 'enter', '\x7f': 'backspace', '\b': 'backspace',
   '\x03': 'ctrl-c', '\x04': 'ctrl-d', '\x01': 'home', '\x05': 'end',
-  '\x0f': 'toggle-tools',
+  '\x0f': 'toggle-tools', '\x14': 'toggle-todos',
   '\x15': 'kill-start', '\x0b': 'kill-end', '\x17': 'kill-word', '\t': 'tab',
 };
 
@@ -545,6 +547,8 @@ export function createView() {
     usage: { input: 0, output: 0, cacheRead: 0 },
     contextTokens: 0,
     subagents: [],
+    todos: [],
+    todosCollapsed: false,
   };
 }
 
@@ -747,6 +751,15 @@ export function ingestEvent(view, event) {
       }
       break;
     }
+    case 'todo/update':
+      view.todos = Array.isArray(data.todos)
+        ? data.todos.map((item) => ({
+            id: String(item?.id ?? ''),
+            content: String(item?.content ?? ''),
+            status: String(item?.status ?? 'pending'),
+          }))
+        : [];
+      break;
     case 'turn/end':
       view.stopReason = data.reason ?? null;
       if (Array.isArray(view.subagents) && view.subagents.every((w) => w.state !== 'running')) {
@@ -1005,6 +1018,62 @@ function renderApprovalLines(req, W, maxPreview) {
   return out;
 }
 
+export function renderTodoLines(todos, W, { collapsed = false, maxRows = 7, running = false, spinner = 0 } = {}) {
+  if (!Array.isArray(todos) || todos.length === 0 || maxRows <= 0) return [];
+  const counts = summarizeTodos(todos);
+  const spin = SPINNER[Math.abs(spinner) % SPINNER.length];
+  const allDone = counts.completed + counts.cancelled === counts.total;
+  const activeItem = todos.find((item) => item.status === 'in_progress');
+  const nextPending = todos.find((item) => item.status === 'pending');
+
+  if (collapsed || maxRows < 3) {
+    if (activeItem) {
+      const glyph = running ? spin : '▸';
+      const label = sanitizeTerminalText(activeItem.content, { singleLine: true });
+      return [paint(CYAN, truncate(`  ☑ plan ${counts.completed}/${counts.total} · ${glyph} ${label}`, W))];
+    }
+    if (allDone) {
+      return [paint(GREEN, truncate(`  ☑ plan ${counts.completed}/${counts.total} done`, W))];
+    }
+    const nextText = nextPending ? ` · ☐ ${sanitizeTerminalText(nextPending.content, { singleLine: true })}` : '';
+    return [paint(DIM, truncate(`  ☑ plan ${counts.completed}/${counts.total}${nextText}`, W))];
+  }
+
+  const maxVisible = Math.min(6, maxRows - 1);
+  let start = 0;
+  if (todos.length > maxVisible) {
+    let focus = todos.findIndex((item) => item.status === 'in_progress');
+    if (focus === -1) focus = todos.findIndex((item) => item.status === 'pending');
+    if (focus === -1) focus = todos.length - 1;
+    start = Math.max(0, focus - 1);
+    if (start + maxVisible > todos.length) start = Math.max(0, todos.length - maxVisible);
+  }
+  const visible = todos.slice(start, start + maxVisible);
+  const hidden = todos.length - visible.length;
+
+  const headerParts = [`  ☑ plan  ${counts.completed}/${counts.total} done`];
+  if (counts.inProgress > 0) headerParts.push(`${counts.inProgress} active`);
+  if (hidden > 0) headerParts.push(`+${hidden} more`);
+  const headerColor = counts.inProgress > 0 ? `${BOLD};${CYAN}` : allDone ? GREEN : DIM;
+  const out = [paint(headerColor, truncate(`${headerParts.join('  ·  ')}  [Ctrl+T]`, W))];
+
+  const textWidth = Math.max(1, W - 6);
+  for (const item of visible) {
+    const content = truncate(sanitizeTerminalText(item.content, { singleLine: true }), textWidth);
+    if (item.status === 'in_progress') {
+      const glyph = running ? spin : '▸';
+      out.push(paint(`${BOLD};${CYAN}`, `    ${glyph} ${content}`));
+    } else if (item.status === 'completed') {
+      out.push(`    ${paint(GREEN, '✓')} ${paint(DIM, content)}`);
+    } else if (item.status === 'cancelled') {
+      out.push(paint(DIM, `    ⊘ ${content}`));
+    } else {
+      out.push(`    ☐ ${content}`);
+    }
+  }
+  return out;
+}
+
 export function renderScreen({
   view,
   width = 100,
@@ -1036,6 +1105,7 @@ export function renderScreen({
   const queueCount = queueItems.length ? 1 : 0;
   const subagentItems = Array.isArray(view.subagents) ? view.subagents : [];
   const workersCount = subagentItems.length ? 1 : 0;
+  const todoItems = Array.isArray(view.todos) ? view.todos : [];
 
   // Approval panel shows the actual change (diff lines / full command) before you answer.
   const maxPreview = approval ? Math.max(0, Math.min(6, H - 8)) : 0;
@@ -1058,6 +1128,18 @@ export function renderScreen({
   if (completionCount) cursor = completionTop;
   const approvalTop = approvalHeight ? cursor - approvalHeight : cursor;
   if (approvalHeight) cursor = approvalTop;
+  const remainingForTodos = Math.max(0, cursor - 3);
+  const todoLines = todoItems.length
+    ? renderTodoLines(todoItems, W, {
+        collapsed: Boolean(view.todosCollapsed) || approvalHeight > 0 || completionCount > 0,
+        maxRows: Math.min(7, remainingForTodos),
+        running: Boolean(view.running),
+        spinner,
+      })
+    : [];
+  const todoHeight = todoLines.length;
+  const todoTop = todoHeight ? cursor - todoHeight : cursor;
+  if (todoHeight) cursor = todoTop;
   const bodyBottom = cursor - 1;
   const bodyHeight = Math.max(1, bodyBottom - 1);
   const body = renderBody(view, W);
@@ -1067,6 +1149,12 @@ export function renderScreen({
   const start = Math.max(0, end - bodyHeight);
   const visible = body.slice(start, end);
   for (let i = 0; i < visible.length && 1 + i < H - 1; i++) lines[1 + i] = visible[i];
+
+  if (todoHeight) {
+    for (let i = 0; i < todoHeight && todoTop + i >= 1 && todoTop + i < H - 1; i++) {
+      lines[todoTop + i] = todoLines[i];
+    }
+  }
 
   if (approvalHeight) {
     for (let i = 0; i < approvalHeight && approvalTop + i >= 1 && approvalTop + i < H - 1; i++) {
@@ -1393,6 +1481,27 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     } else if (name === '/clear') {
       view.blocks = [];
       scroll = 0;
+    } else if (name === '/todos') {
+      const sub = (rest[0] ?? '').toLowerCase();
+      if (sub === 'clear') {
+        runtime.session.append('todo/update', {
+          toolCallId: null,
+          todos: [],
+          counts: summarizeTodos([]),
+          source: 'user',
+        });
+        view.blocks.push({ role: 'info', text: 'todos cleared' });
+      } else if (sub === 'toggle') {
+        view.todosCollapsed = !view.todosCollapsed;
+        view.blocks.push({ role: 'info', text: `checklist ${view.todosCollapsed ? 'collapsed' : 'expanded'}` });
+      } else if (view.todos.length === 0) {
+        view.blocks.push({ role: 'info', text: 'todos: empty' });
+      } else {
+        view.todosCollapsed = false;
+        const counts = summarizeTodos(view.todos);
+        view.blocks.push({ role: 'info', text: formatTodoSummary(counts) });
+        view.blocks.push({ role: 'code', text: formatTodoLines(view.todos).join('\n') });
+      }
     } else if (name === '/expand' || name === '/tools') {
       view.toolsExpanded = !view.toolsExpanded;
       view.blocks.push({ role: 'info', text: `tool output ${view.toolsExpanded ? 'expanded' : 'collapsed'}` });
@@ -1652,6 +1761,13 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     if (key.key === 'toggle-tools') {
       view.toolsExpanded = !view.toolsExpanded;
       render();
+      return;
+    }
+    if (key.key === 'toggle-todos') {
+      if (view.todos.length > 0) {
+        view.todosCollapsed = !view.todosCollapsed;
+        render();
+      }
       return;
     }
     if (key.key === 'wheel-up') {
