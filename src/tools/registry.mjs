@@ -70,17 +70,31 @@ export function validateSchema(schema, value, path = '$') {
 
 export function createToolRegistry(tools) {
   const map = new Map();
-  for (const tool of tools) {
+  const freezeDefinitions = () =>
+    Object.freeze(
+      JSON.parse(
+        canonicalJson(
+          [...map.values()]
+            .map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }))
+            .sort((a, b) => a.name.localeCompare(b.name)),
+        ),
+      ).map((d) => Object.freeze(d)),
+    );
+  // K1: freeze deterministic tool schema list for a request series. Tools may be added after
+  // construction (MCP servers connect asynchronously before the first step), so rebuild on add.
+  let frozenSchemas = freezeDefinitions();
+  const add = (tool) => {
+    if (!tool || typeof tool.name !== 'string' || !tool.name) throw new Error('tool requires a non-empty name');
     if (map.has(tool.name)) throw new Error(`duplicate tool ${tool.name}`);
     map.set(tool.name, tool);
-  }
-  // K1: freeze deterministic tool schema list for a request series.
-  const definitions = [...map.values()]
-    .map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }))
-    .sort((a, b) => a.name.localeCompare(b.name));
-  const frozenSchemas = Object.freeze(JSON.parse(canonicalJson(definitions)).map((d) => Object.freeze(d)));
+    frozenSchemas = freezeDefinitions();
+  };
+  for (const tool of tools) add(tool);
 
   return {
+    addTool(tool) {
+      add(tool);
+    },
     names() {
       return [...map.keys()].sort();
     },

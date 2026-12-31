@@ -143,7 +143,7 @@ export class PermissionPolicy {
       // Process / network: always gate, with a per-call allowlist. Grants never auto-approve.
       let argv = null;
       if (typeof toolDef?.command === 'function') argv = toolDef.command(args, this.config, this.session);
-      else if (Array.isArray(args?.argv)) argv = args.argv;
+      else if (!toolDef?.mcp && Array.isArray(args?.argv)) argv = args.argv;
       if (
         argv &&
         !isCommandAllowed(argv[0], this.config.allowlist, {

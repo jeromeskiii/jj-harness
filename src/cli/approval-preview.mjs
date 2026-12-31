@@ -55,6 +55,10 @@ export function approvalPreview(req, { maxLines = 6 } = {}) {
     if (Number.isFinite(args.timeoutMs)) {
       out.push({ kind: 'meta', text: `timeout: ${args.timeoutMs}ms` });
     }
+    if (out.length === 0 && Object.keys(args).length > 0) {
+      const formatted = splitLines(JSON.stringify(args, null, 2)).map((text) => ({ kind: 'meta', text }));
+      return capPreview(formatted, cap);
+    }
     return out.slice(0, cap);
   }
   return [];
