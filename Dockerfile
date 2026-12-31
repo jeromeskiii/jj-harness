@@ -1,13 +1,18 @@
-# Sandbox container for `jjh --sandbox docker` with Node 24, git, and Jujutsu (jj).
+# Sandbox container for `jjh --sandbox docker` with Node 24, git, Jujutsu (jj), and Blood (clang).
 # Build: docker build -t jj-harness-sandbox .
 # Use:   jjh run "..." --provider openai --sandbox docker --docker-image jj-harness-sandbox
-FROM node:24-alpine
+FROM node:24-trixie-slim
 
 ARG TARGETARCH
 # Keep JJ_VERSION and checksums in sync with scripts/install-jj.sh.
 ARG JJ_VERSION=0.48.0
+ARG BLOOD_VERSION=0.0.25
 
-RUN apk add --no-cache ca-certificates curl git \
+ENV PATH="/opt/blood/bin:${PATH}"
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates curl git clang lld tar \
+  && rm -rf /var/lib/apt/lists/* \
   && case "${TARGETARCH}" in \
        amd64) \
          JJ_TARGET="x86_64-unknown-linux-musl"; \
@@ -22,6 +27,10 @@ RUN apk add --no-cache ca-certificates curl git \
   && tar -xzf /tmp/jj.tar.gz -C /usr/local/bin ./jj \
   && rm -f /tmp/jj.tar.gz \
   && chmod +x /usr/local/bin/jj \
-  && jj --version
+  && curl -fsSL --retry 3 -o /tmp/blood-install.sh "https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh" \
+  && sh /tmp/blood-install.sh --version "${BLOOD_VERSION}" --root /opt/blood \
+  && rm -f /tmp/blood-install.sh \
+  && jj --version \
+  && blood --version
 
 WORKDIR /workspace

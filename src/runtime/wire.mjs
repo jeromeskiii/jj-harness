@@ -50,6 +50,33 @@ function observingStream(llm, onDelta) {
   });
 }
 
+function parseSkillSummary(content, skillPath) {
+  const lines = String(content ?? '').split(/\r?\n/);
+  let name = '';
+  let description = '';
+  let bodyStart = 0;
+  if (lines[0]?.trim() === '---') {
+    for (let i = 1; i < lines.length; i++) {
+      const line = lines[i];
+      if (line.trim() === '---') {
+        bodyStart = i + 1;
+        break;
+      }
+      const m = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
+      if (!m) continue;
+      const value = m[2].trim().replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1');
+      if (m[1] === 'name' && !name) name = value;
+      if (m[1] === 'description' && !description) description = value;
+    }
+  }
+  if (!name) name = skillPath.split('/').slice(-2, -1)[0] || skillPath;
+  if (!description) {
+    description = (lines.slice(bodyStart).find((l) => l.trim()) ?? '').trim();
+  }
+  if (description.length > 600) description = `${description.slice(0, 597)}...`;
+  return { name, description };
+}
+
 export function createRuntime(options = {}) {
   const config = Config.load(options);
   const redactor = config.redactor;
@@ -247,6 +274,44 @@ export function createRuntime(options = {}) {
       }
     } catch {
       /* no instructions file, or unreadable: run without it */
+    }
+  }
+
+  // Project skills (default `.agents/skills/*/SKILL.md`): injected as a compact index (name,
+  // description, path) after repo instructions; the model reads the matching SKILL.md on demand.
+  // One event per session; resume never duplicates it.
+  if (config.skills) {
+    const existing = new Set(session.find('context/instructions').map((e) => e.data?.path));
+    if (!existing.has(config.skills)) {
+      let skillPaths = [];
+      try {
+        skillPaths = fs.glob(config.skills);
+      } catch {
+        skillPaths = [];
+      }
+      const index = [];
+      for (const skillPath of skillPaths) {
+        try {
+          const file = fs.read(skillPath, { maxBytes: Math.min(config.maxReadBytes, 16384) });
+          if (!file.content.trim()) continue;
+          const { name, description } = parseSkillSummary(file.content, skillPath);
+          index.push({ name, description, path: skillPath });
+        } catch {
+          /* unreadable skill: skip it */
+        }
+      }
+      if (index.length > 0) {
+        const content = [
+          'Project skills (read a SKILL.md with fs_read when its description matches the task):',
+          ...index.map((s) => `- ${s.name}: ${s.description} [${s.path}]`),
+        ].join('\n');
+        session.append('context/instructions', {
+          path: config.skills,
+          content,
+          bytes: Buffer.byteLength(content),
+          truncated: false,
+        });
+      }
     }
   }
 

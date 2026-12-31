@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeTempDir } from './tmp-helper.mjs';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { createRuntime } from '../src/runtime/wire.mjs';
@@ -121,6 +121,62 @@ test('repo instructions: resume never duplicates the event; oversized files are 
   });
   await second.run({ text: 'two' });
   assert.equal(second.session.find('context/instructions').length, 1, 'resume must not append a second one');
+});
+
+test('repo skills: .agents/skills/*/SKILL.md inject a compact index after AGENTS.md, dedupe on resume, and honor none', async () => {
+  const ws = tempWs();
+  writeFileSync(join(ws, 'AGENTS.md'), 'ROOT RULES');
+  mkdirSync(join(ws, '.agents/skills/alpha'), { recursive: true });
+  mkdirSync(join(ws, '.agents/skills/beta'), { recursive: true });
+  writeFileSync(join(ws, '.agents/skills/alpha/SKILL.md'), '---\nname: alpha\ndescription: ALPHA SKILL\n---\n\nSKILL BODY');
+  writeFileSync(join(ws, '.agents/skills/beta/SKILL.md'), 'BETA SKILL\nSKILL BODY');
+  const sessionPath = join(ws, 's.jsonl');
+  const rt = createRuntime({
+    workspaceRoot: ws,
+    provider: 'mock',
+    script: script(),
+    sessionPath,
+    seal: false,
+  });
+  const res = await rt.run({ text: 'hello', seal: false });
+  assert.equal(res.ok, true);
+  const events = rt.session.find('context/instructions');
+  assert.deepEqual(
+    events.map((e) => e.data.path),
+    ['AGENTS.md', '.agents/skills/*/SKILL.md'],
+  );
+  assert.match(events[1].data.content, /- alpha: ALPHA SKILL \[\.agents\/skills\/alpha\/SKILL\.md\]/);
+  assert.match(events[1].data.content, /- beta: BETA SKILL \[\.agents\/skills\/beta\/SKILL\.md\]/);
+  assert.doesNotMatch(events[1].data.content, /SKILL BODY/);
+  assert.ok(events[1].data.bytes < 1000, 'index stays compact');
+  const messages = rt.inner.requests[0].messages;
+  assert.match(messages[1].content, /ROOT RULES/);
+  assert.match(messages[2].content, /^<repo_instructions path="\.agents\/skills\/\*\/SKILL\.md">/);
+  assert.match(messages[2].content, /ALPHA SKILL/);
+  assert.equal(validateReplay(rt.session.entries()).ok, true);
+
+  const resumed = createRuntime({
+    workspaceRoot: ws,
+    provider: 'mock',
+    script: script('two'),
+    resumePath: sessionPath,
+  });
+  await resumed.run({ text: 'two' });
+  assert.equal(resumed.session.find('context/instructions').length, 2, 'resume must not duplicate the skill index');
+
+  const off = tempWs();
+  writeFileSync(join(off, 'AGENTS.md'), 'RULES');
+  mkdirSync(join(off, '.agents/skills/alpha'), { recursive: true });
+  writeFileSync(join(off, '.agents/skills/alpha/SKILL.md'), 'SKILL');
+  const rtOff = createRuntime({
+    workspaceRoot: off,
+    provider: 'mock',
+    script: script(),
+    sessionPath: join(off, 'off.jsonl'),
+    skills: 'none',
+  });
+  await rtOff.run({ text: 'hi' });
+  assert.equal(rtOff.session.find('context/instructions').length, 1);
 });
 
 test('repo instructions: compaction retains the instructions message like a pinned file', async () => {

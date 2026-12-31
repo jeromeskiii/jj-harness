@@ -66,7 +66,7 @@ const VALUE = new Set([
   'max-attempts', 'base-delay-ms', 'context-window', 'compaction-margin', 'recent-turns',
   'tool-result-max-bytes', 'max-steps', 'max-continuations', 'goal', 'sandbox', 'docker-image',
   'docker-bin', 'jj-bin', 'rollback-scope', 'session-dir', 'script', 'exec-allowlist', 'verify-argv',
-  'verifyArgv', 'prompt', 'retention', 'now', 'out', 'older-than', 'tui-engine', 'instructions',
+  'verifyArgv', 'prompt', 'retention', 'now', 'out', 'older-than', 'tui-engine', 'instructions', 'skills',
 ]);
 const EMPTY_UNSAFE = ['verify-argv', 'verifyArgv', 'exec-allowlist', 'script'];
 const PROVIDERS = new Set(['mock', 'replay', 'openai', 'anthropic', 'venice']);
@@ -247,6 +247,7 @@ function buildRuntimeOptions(opts, extra = {}) {
     pinned: opts.pinned,
     pinnedFiles: opts.pin ?? [],
     instructions: opts.instructions,
+    skills: opts.skills,
     sandbox: opts.sandbox,
     dockerImage: opts['docker-image'],
     dockerBin: opts['docker-bin'],
@@ -759,6 +760,7 @@ Run options:
   --exec-allowlist a,b,c   Extra allowed commands (added to jj, git, node, rg, ls, cat)
   --pin <path>             Pin a file into context (repeatable)
   --instructions <file|none>  Repo instruction file to inject (default AGENTS.md)
+  --skills <glob|none>     Project skill files to inject (default .agents/skills/*/SKILL.md)
   --pinned                 Exempt this session's bodies from retention (pin cap, 90d hosted)
   --retention <file>       Retention windows JSON for scrub (overrides JJH_RETENTION_POLICY)
   --context-window <n>     Model effective context window (tokens)

@@ -55,7 +55,7 @@ export function createRedactor({ secrets = [] } = {}) {
   return { redactString, redact, secrets: known };
 }
 
-const DEFAULT_ALLOWLIST = ['jj', 'git', 'node', 'rg', 'ls', 'cat'];
+const DEFAULT_ALLOWLIST = ['jj', 'git', 'node', 'rg', 'ls', 'cat', 'blood', 'blood-dev'];
 
 // Policy overrides arrive as JSON in the env so hosted deployments can set windows without code changes.
 function parseRetentionEnv(raw) {
@@ -144,6 +144,9 @@ export class Config {
     // Repo instructions file injected into every session (relative to the workspace). `none` disables it.
     const rawInstructions = options.instructions ?? env.JJH_INSTRUCTIONS ?? 'AGENTS.md';
     const instructions = rawInstructions === null || /^(none|off)$/i.test(rawInstructions) ? null : rawInstructions;
+    // Project skills (`.agents/skills/*/SKILL.md`) are injected after the instructions file.
+    const rawSkills = options.skills ?? env.JJH_SKILLS ?? '.agents/skills/*/SKILL.md';
+    const skills = rawSkills === null || /^(none|off)$/i.test(rawSkills) ? null : String(rawSkills);
     // A user-supplied verification command is trusted config, not a model-generated tool call.
     // Add its argv[0] so the (model-facing) allowlist does not silently veto the verifier — which
     // would fail every verify and, with rollback enabled, could roll back otherwise-good edits.
@@ -182,6 +185,7 @@ export class Config {
       sessionDir: options.sessionDir ?? env.JJH_SESSION_DIR ?? join(homedir(), '.jjh', 'sessions'),
       spillDir: options.spillDir ?? join(workspaceRoot, '.jjh', 'spill'),
       instructions,
+      skills,
       contextWindow: options.contextWindow ?? (Number(env.JJH_CONTEXT_WINDOW) || 128000),
       compactionMargin: options.compactionMargin ?? 8192,
       recentTurns: options.recentTurns ?? 2,

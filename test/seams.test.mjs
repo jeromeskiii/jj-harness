@@ -557,6 +557,64 @@ test(
   },
 );
 
+test(
+  'Week 4: Docker sandbox image with Blood runs blood check inside container with zero tool changes',
+  { skip: !HAS_DOCKER_JJ },
+  async () => {
+    const ws = tempWorkspace('jjh-docker-blood-');
+    const sessDir = tempWorkspace('jjh-docker-blood-sess-');
+    const home = tempWorkspace('jjh-docker-blood-home-');
+    try {
+      writeFileSync(join(ws, 'package.blood'), 'Package { name: "hello" }\n');
+      mkdirSync(join(ws, 'src'), { recursive: true });
+      writeFileSync(
+        join(ws, 'src/main.blood'),
+        'namespace hello\npub fn add(a: u64, b: u64) -> u64 { a + b }\n\ntest "adds" {\n    assert add(1, 2) == 3\n}\n',
+      );
+      const rt = createRuntime({
+        workspaceRoot: ws,
+        provider: 'mock',
+        script: [
+          {
+            kind: 'stream',
+            toolCalls: [
+              {
+                id: 'b1',
+                name: 'process_exec',
+                argsRaw: JSON.stringify({ argv: ['blood', 'check'], cwd: '.' }),
+              },
+              {
+                id: 'b2',
+                name: 'process_exec',
+                argsRaw: JSON.stringify({ argv: ['blood', 'test'], cwd: '.' }),
+              },
+            ],
+          },
+          { kind: 'stream', text: 'blood in docker ok' },
+        ],
+        sessionPath: join(sessDir, 'session.jsonl'),
+        sandbox: 'docker',
+        dockerImage: DOCKER_JJ_IMAGE,
+        childEnv: { HOME: home },
+        approvalPrompt: async () => 'allow_once',
+      });
+      const res = await rt.run({ text: 'run blood in docker' });
+      assert.equal(res.ok, true);
+      const results = rt.session.find('tool/result');
+      assert.match(results[0].data.content, /ok: check/);
+      assert.match(results[1].data.content, /ok listed=0 picked=1 executed=1 passed=1/);
+      const execs = rt.session.find('process/exec');
+      assert.equal(execs.length, 2);
+      assert.ok(execs.every((e) => e.data.sandbox === 'docker' && e.data.image === DOCKER_JJ_IMAGE && e.data.exitCode === 0));
+      assert.equal(validateReplay(rt.session.entries()).ok, true);
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+      rmSync(sessDir, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
+
 test('D2 Config/Secrets seam: env read once, redaction of secrets and PII', () => {
   const ws = tempWorkspace('jjh-cfg-');
   try {
@@ -571,6 +629,8 @@ test('D2 Config/Secrets seam: env read once, redaction of secrets and PII', () =
     });
     assert.equal(cfg.allowlist.includes('node'), true);
     assert.equal(cfg.allowlist.includes('jj'), true);
+    assert.equal(cfg.allowlist.includes('blood'), true);
+    assert.equal(cfg.allowlist.includes('blood-dev'), true);
     // --exec-allowlist / JJH_EXEC_ALLOWLIST extend the defaults instead of replacing them.
     const extended = Config.load({
       workspaceRoot: ws,
