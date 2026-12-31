@@ -10,6 +10,7 @@ import { DockerProcess } from './sandbox-docker.mjs';
 import { PermissionPolicy, DEFAULT_PROMPT } from './permissions.mjs';
 import { CompactionSubsystem } from './compaction.mjs';
 import { createHooks } from './hooks.mjs';
+import { gatewayFromPolicy, parseRisk } from './skill-gateway.mjs';
 import { SYSTEM_PROMPT, PROMPT_TEMPLATE_VERSION } from './prompts.mjs';
 import { SessionLog } from '../session/log.mjs';
 import { repairToolPairing } from '../session/repair.mjs';
@@ -107,6 +108,26 @@ export function createRuntime(options = {}) {
 
   const tools = createToolRegistry(createBuiltinTools());
   const toolsHash = toolsFingerprint(tools.definitions());
+
+  // Skill gateway (opt-in via a skill policy): closed-registry exposure plus per-call
+  // authorization. Every registered tool needs a policy; risk has no default.
+  let skillGateway = null;
+  if (options.skillPolicy) {
+    if (options.risk === undefined || options.risk === null) {
+      throw Object.assign(new Error('--skill-policy requires --risk low|medium|high|critical (no implicit default)'), {
+        code: 'RISK_REQUIRED',
+      });
+    }
+    const { gateway, taskDefaults } = gatewayFromPolicy(options.skillPolicy);
+    const covered = new Set(gateway.policyNames());
+    const missing = tools.names().filter((name) => !covered.has(name));
+    if (missing.length > 0) {
+      throw Object.assign(new Error(`skill policy has no entry for tool(s): ${missing.join(', ')}`), {
+        code: 'SKILL_POLICY_INCOMPLETE',
+      });
+    }
+    skillGateway = { gateway, taskDefaults, risk: parseRisk(options.risk), confirmed: options.gatewayConfirmed === true };
+  }
 
   const sessionId = options.resumePath
     ? undefined
@@ -264,6 +285,7 @@ export function createRuntime(options = {}) {
     config,
     redactor,
     llm,
+    skillGateway,
   });
   const loop = createLoop({ session, llm, tools, hooks, config, fs, process: proc });
 

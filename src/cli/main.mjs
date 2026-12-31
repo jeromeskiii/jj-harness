@@ -67,6 +67,7 @@ const VALUE = new Set([
   'tool-result-max-bytes', 'max-steps', 'max-continuations', 'goal', 'sandbox', 'docker-image',
   'docker-bin', 'jj-bin', 'rollback-scope', 'session-dir', 'script', 'exec-allowlist', 'verify-argv',
   'verifyArgv', 'prompt', 'retention', 'now', 'out', 'older-than', 'tui-engine', 'instructions', 'skills',
+  'skill-policy', 'risk',
   'rtk', 'rtk-bin', 'rtk-timeout-ms',
 ]);
 const EMPTY_UNSAFE = ['verify-argv', 'verifyArgv', 'exec-allowlist', 'script'];
@@ -249,6 +250,8 @@ function buildRuntimeOptions(opts, extra = {}) {
     pinnedFiles: opts.pin ?? [],
     instructions: opts.instructions,
     skills: opts.skills,
+    risk: opts.risk,
+    gatewayConfirmed: Boolean(opts.yes ?? extra.yes),
     sandbox: opts.sandbox,
     rtk: opts.rtk,
     rtkBin: opts['rtk-bin'],
@@ -276,6 +279,9 @@ function buildRuntimeOptions(opts, extra = {}) {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
+  }
+  if (opts['skill-policy']) {
+    options.skillPolicy = JSON.parse(readFileSync(opts['skill-policy'], 'utf8'));
   }
   if (opts.script) {
     options.script = JSON.parse(readFileSync(opts.script, 'utf8'));
@@ -765,6 +771,8 @@ Run options:
   --pin <path>             Pin a file into context (repeatable)
   --instructions <file|none>  Repo instruction file to inject (default AGENTS.md)
   --skills <glob|none>     Project skill files to inject (default .agents/skills/*/SKILL.md)
+  --skill-policy <json>    Skill gateway policy: skill-gated tool exposure + per-call authorization (needs --risk)
+  --risk <level>           Task risk for the gateway: low|medium|high|critical (no default)
   --pinned                 Exempt this session's bodies from retention (pin cap, 90d hosted)
   --retention <file>       Retention windows JSON for scrub (overrides JJH_RETENTION_POLICY)
   --context-window <n>     Model effective context window (tokens)
