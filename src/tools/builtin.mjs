@@ -14,7 +14,7 @@ const jjOk = (ctx) => ctx?.config?.jjBin ?? 'jj';
 const IGNORE_WORKING_COPY_DOC =
   'ignoreWorkingCopy skips the working-copy snapshot: no snapshot churn, but @ may be stale. Use it only for revisions that do not depend on uncommitted edits.';
 
-export function createBuiltinTools() {
+export function createBuiltinTools({ subagents = null } = {}) {
   return [
     {
       name: 'fs_read',
@@ -402,6 +402,58 @@ export function createBuiltinTools() {
       },
       renderUi(result) {
         return { summary: `jj undo (${result.target ?? 'undo'}) exit ${result.exitCode}` };
+      },
+    },
+    {
+      name: 'task',
+      description:
+        'Spawn one or more parallel subagent workers in ephemeral Jujutsu (jj workspace add) checkouts. Each worker gets its own isolated working copy, session log, and verify/rollback gate; clean edit results merge into the parent working copy and any conflicts are returned with structured hunks.',
+      parameters: obj(
+        {
+          prompt: { type: 'string', minLength: 1 },
+          name: { type: 'string', minLength: 1 },
+          mode: { type: 'string', enum: ['edit', 'readonly'] },
+          baseRev: { type: 'string', minLength: 1 },
+          merge: { type: 'boolean' },
+          verify: { type: 'boolean' },
+          verifyArgv: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+          maxSteps: { type: 'integer', minimum: 1 },
+          maxConcurrency: { type: 'integer', minimum: 1, maximum: 8 },
+          model: { type: 'string', minLength: 1 },
+          tasks: {
+            type: 'array',
+            minItems: 1,
+            items: obj(
+              {
+                name: { type: 'string', minLength: 1 },
+                prompt: { type: 'string', minLength: 1 },
+                mode: { type: 'string', enum: ['edit', 'readonly'] },
+                baseRev: { type: 'string', minLength: 1 },
+                verify: { type: 'boolean' },
+                verifyArgv: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+                maxSteps: { type: 'integer', minimum: 1 },
+                model: { type: 'string', minLength: 1 },
+              },
+              ['prompt'],
+            ),
+          },
+        },
+        [],
+      ),
+      tier: 'process',
+      mutates: true,
+      async execute(args, ctx) {
+        if (!subagents?.run) {
+          throw new ToolError(TOOL_CODES.EXECUTION_FAILED, 'subagents are unavailable in this runtime');
+        }
+        return subagents.run(args, ctx);
+      },
+      renderUi(result) {
+        const workers = Array.isArray(result?.workers) ? result.workers : [];
+        const passed = workers.filter((w) => w.ok).length;
+        const conflicts = result?.hasConflicts ? ` · ${result.conflicts?.length ?? 0} conflict(s)` : '';
+        if (workers.length === 0) return { summary: result?.ok ? 'task ok' : `task failed: ${result?.error?.code ?? 'error'}` };
+        return { summary: `task: ${passed}/${workers.length} ok${result?.merged?.length ? ` · merged ${result.merged.length}` : ''}${conflicts}` };
       },
     },
   ];

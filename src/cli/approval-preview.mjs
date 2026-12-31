@@ -44,6 +44,17 @@ export function approvalPreview(req, { maxLines = 6 } = {}) {
   }
   if (req.tier === 'process' || req.tier === 'network') {
     const args = req.args ?? {};
+    if (req.tool === 'task') {
+      const items = Array.isArray(args.tasks) && args.tasks.length > 0 ? args.tasks : args.prompt ? [args] : [];
+      const lines = items.map((item, idx) => {
+        const mode = item.mode ?? args.mode ?? 'edit';
+        const name = item.name || `worker-${idx + 1}`;
+        const summary = String(item.prompt ?? '').replace(/\s+/g, ' ').trim();
+        return { kind: 'cmd', text: `[${mode}] ${name}: ${summary}` };
+      });
+      if (args.merge === false) lines.push({ kind: 'meta', text: 'merge: false (keep worker commits unmerged)' });
+      return capPreview(lines, cap);
+    }
     const argv = req.argv ?? args.argv;
     const out = [];
     if (Array.isArray(argv) && argv.length) {

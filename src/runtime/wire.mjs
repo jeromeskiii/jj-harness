@@ -11,6 +11,7 @@ import { PermissionPolicy, DEFAULT_PROMPT } from './permissions.mjs';
 import { CompactionSubsystem } from './compaction.mjs';
 import { createHooks } from './hooks.mjs';
 import { createMcpManager } from './mcp-client.mjs';
+import { createSubagentRunner } from './subagents.mjs';
 import { gatewayFromPolicy, parseRisk } from './skill-gateway.mjs';
 import { SYSTEM_PROMPT, PROMPT_TEMPLATE_VERSION } from './prompts.mjs';
 import { SessionLog } from '../session/log.mjs';
@@ -121,7 +122,17 @@ export function createRuntime(options = {}) {
   // (previously happened implicitly via the confined HOME that lived inside the workspace).
   mkdirSync(config.workspaceRoot, { recursive: true });
 
-  const builtinTools = createBuiltinTools();
+  const subagentRef = { current: null };
+  const builtinTools = createBuiltinTools({
+    subagents: {
+      run: (args, ctx) => {
+        if (!subagentRef.current) {
+          return { ok: false, error: { code: 'SUBAGENTS_DISABLED', message: 'subagents are disabled in this runtime' } };
+        }
+        return subagentRef.current.run(args, ctx);
+      },
+    },
+  });
   const knownToolNames = new Set(builtinTools.map((t) => t.name));
   const validateToolFilter = (list, flag) => {
     if (list === undefined || list === null) return null;
@@ -142,7 +153,9 @@ export function createRuntime(options = {}) {
   const allowedSet = validateToolFilter(options.allowedTools, '--allowed-tools');
   const disallowedSet = validateToolFilter(options.disallowedTools, '--disallowed-tools');
   // Disallowed always wins over allowed (fail-closed).
+  // Child subagent runtimes set `allowSubagents: false` so workers never recursively spawn subagents.
   const activeTools = builtinTools.filter((t) => {
+    if (options.allowSubagents === false && t.name === 'task') return false;
     if (allowedSet && !allowedSet.has(t.name)) return false;
     if (disallowedSet && disallowedSet.has(t.name)) return false;
     return true;
@@ -357,6 +370,20 @@ export function createRuntime(options = {}) {
     prompt: options.approvalPrompt ?? DEFAULT_PROMPT,
   });
   const compaction = new CompactionSubsystem({ config, session, llm });
+  const subagents =
+    options.allowSubagents === false
+      ? null
+      : createSubagentRunner({
+          config,
+          session,
+          process: proc,
+          fs,
+          runtimeFactory: createRuntime,
+          baseOptions: options,
+          allowedTools: allowedSet,
+          disallowedTools: disallowedSet,
+        });
+  subagentRef.current = subagents;
   const hasMcpServers = Object.values(config.mcpServers ?? {}).some((def) => def && !def.disabled);
   const mcp =
     options.mcpManager ??
@@ -483,8 +510,10 @@ export function createRuntime(options = {}) {
     hooks,
     loop,
     mcp,
+    subagents,
     run,
     async close() {
+      subagents?.abortAll?.();
       if (mcp) await mcp.close();
     },
     fixture: () => recorder?.toFixture(),
