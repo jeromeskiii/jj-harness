@@ -121,18 +121,18 @@ export class Config {
       envKey('JJH_API_KEY') ??
       envKey(providerKeyEnv) ??
       null;
-    const rawHeadroomUrl = options.headroomUrl ?? env.JJH_HEADROOM_URL ?? null;
-    const headroomUrl =
-      typeof rawHeadroomUrl === 'string' && rawHeadroomUrl.trim()
-        ? rawHeadroomUrl.trim().replace(/\/+$/, '')
-        : null;
-    const headroomBaseUrl = headroomUrl
-      ? anthropic || /\/v1$/.test(headroomUrl)
-        ? headroomUrl
-        : `${headroomUrl}/v1`
-      : null;
+    const normaliseHeadroom = (value) => {
+      const trimmed = typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '';
+      return trimmed || null;
+    };
+    const toHeadroomBase = (url) => (url ? (anthropic || /\/v1$/.test(url) ? url : `${url}/v1`) : null);
+    const explicitHeadroomUrl = normaliseHeadroom(options.headroomUrl);
+    const headroomUrl = explicitHeadroomUrl ?? normaliseHeadroom(env.JJH_HEADROOM_URL);
+    const explicitHeadroomBaseUrl = toHeadroomBase(explicitHeadroomUrl);
+    const headroomBaseUrl = toHeadroomBase(headroomUrl);
     const baseUrl =
       options.baseUrl ??
+      explicitHeadroomBaseUrl ??
       env.JJH_BASE_URL ??
       headroomBaseUrl ??
       (anthropic

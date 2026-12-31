@@ -756,6 +756,14 @@ test('D2 Config: optional Headroom proxy URL routes baseUrl without breaking exp
       provider: 'openai',
     });
     assert.equal(explicitBase.baseUrl, 'https://override.example/v1');
+
+    const explicitHeadroom = Config.load({
+      workspaceRoot: ws,
+      env: { PATH: '/usr/bin:/bin', HOME: '/tmp', JJH_BASE_URL: 'https://override.example/v1' },
+      provider: 'openai',
+      headroomUrl: 'http://127.0.0.1:9999/',
+    });
+    assert.equal(explicitHeadroom.baseUrl, 'http://127.0.0.1:9999/v1');
   } finally {
     rmSync(ws, { recursive: true, force: true });
   }
