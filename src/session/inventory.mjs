@@ -1,7 +1,7 @@
 // Session inventory: list, inspect and retention-prune session logs in a directory.
 // Pure file operations over the same JSONL logs the runtime writes; nothing here starts a run.
 import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { basename, isAbsolute, join } from 'node:path';
+import { basename, isAbsolute, join, resolve } from 'node:path';
 import { validateReplay } from './derive.mjs';
 import { DAY_MS, applyRetention } from './retention.mjs';
 
@@ -66,7 +66,7 @@ export function listSessions(dir, { olderThanDays, workspaceRoot, now = Date.now
     .sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')));
 }
 
-/** Resolve a session reference: an existing path, or a session id / file name inside `dir`. */
+/** Resolve a session reference: an existing path, exact session id/file, or unique id prefix inside `dir`. */
 export function resolveSessionPath(ref, dir) {
   if (!ref) throw new SessionInventoryError('missing session id or path');
   if (isAbsolute(ref) || ref.includes('/') || ref.includes('\\')) {
@@ -75,8 +75,31 @@ export function resolveSessionPath(ref, dir) {
   }
   const candidates = [join(dir, ref), join(dir, `${ref}.jsonl`)];
   const hit = candidates.find((p) => existsSync(p));
-  if (!hit) throw new SessionInventoryError(`session not found in ${dir}: ${ref}`);
-  return hit;
+  if (hit) return hit;
+  if (existsSync(dir)) {
+    const matches = readdirSync(dir)
+      .filter((name) => name.endsWith('.jsonl') && name.startsWith(ref))
+      .sort();
+    if (matches.length === 1) return join(dir, matches[0]);
+    if (matches.length > 1) {
+      throw new SessionInventoryError(
+        `ambiguous session prefix "${ref}" in ${dir} (${matches.length} matches: ${matches.slice(0, 5).map((m) => m.replace(/\.jsonl$/, '')).join(', ')})`,
+      );
+    }
+  }
+  throw new SessionInventoryError(`session not found in ${dir}: ${ref}`);
+}
+
+/** Find the most recent readable session in `dir`, optionally scoped to a workspace root. */
+export function findLatestSession(dir, { workspaceRoot } = {}) {
+  const targetWs = workspaceRoot ? resolve(workspaceRoot) : undefined;
+  const rows = listSessions(dir);
+  for (const row of rows) {
+    if (row.error) continue;
+    if (targetWs !== undefined && resolve(String(row.workspaceRoot ?? '')) !== targetWs) continue;
+    return row;
+  }
+  return null;
 }
 
 /** One session in detail: header summary, event-type counts, tool usage and replay validation. */

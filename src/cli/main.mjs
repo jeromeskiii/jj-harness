@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // D4: Headless CLI with --json NDJSON streaming and strict exit codes. Thin surface over the event stream.
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { fstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
@@ -13,10 +13,22 @@ import { applyRetention, resolveRetentionPolicy } from '../session/retention.mjs
 import { loadFixture } from '../llm/fixture.mjs';
 import { createToolRegistry } from '../tools/registry.mjs';
 import { createBuiltinTools } from '../tools/builtin.mjs';
-import { Config, createRedactor } from '../runtime/config.mjs';
+import {
+  Config,
+  ConfigError,
+  OUTPUT_FORMATS,
+  PERMISSION_MODES,
+  USER_CONFIG_KEYS,
+  createRedactor,
+  loadUserConfig,
+  resolveConfigPath,
+  resolveDefaultProvider,
+  saveUserConfig,
+} from '../runtime/config.mjs';
 import { runDoctor } from '../runtime/doctor.mjs';
 import {
   SessionInventoryError,
+  findLatestSession,
   inspectSession,
   listSessions,
   pruneSessions,
@@ -44,9 +56,16 @@ function classifyRunExit(result) {
 // One catalog feeds the parser and --help so a new flag cannot land undocumented.
 const CLI_OPTIONS = [
   { name: 'help', alias: 'h', kind: 'boolean', help: 'Show this help' },
-  { name: 'version', kind: 'boolean' },
+  { name: 'version', alias: 'v', kind: 'boolean', help: 'Show version' },
+  { name: 'print', alias: 'p', kind: 'boolean', help: 'Print response and exit (headless one-shot; reads piped stdin)' },
+  { name: 'continue', alias: 'c', kind: 'boolean', help: 'Continue the most recent session for this workspace' },
+  { name: 'resume', alias: 'r', kind: 'value', arg: '<id|file>', help: 'Resume a session by id, prefix, or path (add --fork-session for sealed logs)' },
+  { name: 'fork-session', kind: 'boolean', help: 'Continue from --resume/--continue in a new linked session log' },
+  { name: 'output-format', kind: 'value', arg: 'text|json|stream-json', help: 'Output format for run/-p (default text; --json aliases stream-json)' },
+  { name: 'permission-mode', kind: 'value', arg: 'default|acceptEdits|plan|bypass', help: 'Permission mode: default, acceptEdits, plan (read-only), or bypass' },
+  { name: 'config', kind: 'value', arg: '<file|none>', help: 'User config JSON path (default ~/.jjh/config.json; none disables)' },
   { name: 'workspace', kind: 'value', arg: '<dir>', help: 'Confined workspace root (default cwd)' },
-  { name: 'provider', kind: 'value', arg: 'mock|replay|openai|anthropic|venice', help: 'Required for run/chat/tui; openai/anthropic/venice also need an API key' },
+  { name: 'provider', kind: 'value', arg: 'mock|replay|openai|anthropic|venice', help: 'Required for run/chat/tui (or set JJH_PROVIDER / jjh config set provider)' },
   { name: 'model', kind: 'value', arg: '<id>', help: 'Model id (or JJH_MODEL). Anthropic has no default' },
   { name: 'base-url', kind: 'value', arg: '<url>', help: 'LLM endpoint override (or JJH_BASE_URL)' },
   { name: 'api-key', kind: 'value', arg: '<key>', help: 'API key. Prefer env vars; a CLI value can leak into process lists' },
@@ -54,7 +73,6 @@ const CLI_OPTIONS = [
   { name: 'fixture', kind: 'value', arg: '<file>', help: 'Fixture for replay' },
   { name: 'script', kind: 'value', arg: '<json>', help: 'Scripted mock responses' },
   { name: 'session', kind: 'value', arg: '<file>', help: 'Session log path (.jsonl)' },
-  { name: 'resume', kind: 'value', arg: '<file>', help: 'Resume an existing session (crash-safe pairing). Needs an unsealed log from --no-seal' },
   { name: 'record', kind: 'value', arg: '<file>', help: 'Record LLM exchanges into a replay fixture' },
   { name: 'prompt', kind: 'value', arg: '<text>', help: 'Prompt text when it is not passed as a positional argument' },
   { name: 'yes', kind: 'boolean', help: 'Auto-approve writes (session) and allowed process calls (per call)' },
@@ -111,6 +129,22 @@ const EMPTY_UNSAFE = ['verify-argv', 'verifyArgv', 'exec-allowlist', 'script'];
 const PROVIDERS = new Set(['mock', 'replay', 'openai', 'anthropic', 'venice']);
 const LIVE_SMOKE_PROVIDERS = new Set(['openai', 'anthropic', 'venice']);
 
+const KNOWN_COMMANDS = new Set([
+  'run',
+  'chat',
+  'tui',
+  'replay',
+  'validate',
+  'scrub',
+  'sessions',
+  'doctor',
+  'tools',
+  'smoke',
+  'config',
+  'help',
+  'version',
+]);
+
 function formatOptionHelp(opt) {
   const names = opt.alias ? `-${opt.alias}, --${opt.name}` : `--${opt.name}`;
   const flag = opt.arg ? `${names} ${opt.arg}` : names;
@@ -123,9 +157,14 @@ export function formatHelp() {
   return `jjh — confined coding-agent harness (TheHarnesGuide.md)
 
 Usage:
+  jjh [prompt] [options]                  Start interactive TUI (optional initial prompt)
+  jjh -p "<prompt>" [options]             Headless one-shot run (reads piped stdin; alias for run)
+  jjh -c [-p "<prompt>"] [options]        Continue the latest session for this workspace
+  jjh -r <id|file> [--fork-session]       Resume or fork a specific session
   jjh run "<prompt>" [options]            Run one turn with a provider
   jjh chat [options]                      Interactive multi-turn REPL (same options as run)
   jjh tui [options]                       Full-screen terminal UI (same options as chat)
+  jjh config [list|get|set|unset|path]    Manage user defaults (~/.jjh/config.json; never stores API keys)
   jjh replay --fixture <file> [options]   Deterministic offline replay + validator
   jjh validate <session.jsonl> [--json]   Replay-validate a session log
   jjh scrub <session.jsonl> [--out f] [--now ISO] [--retention policy.json] [--json]
@@ -179,23 +218,52 @@ export function assertKnownOptions(opts) {
 // optionally `=value`, no spaces), so prompts like "- list files" or "-5 is negative" still work.
 // Arguments after `--` are literal. The message never echoes a value.
 const DASH_LIKE = /^[-\u2010-\u2015\u2212]+[A-Za-z][\w-]*(?:=.*)?$/su;
-export function assertNoStrayFlags(opts) {
+export function assertNoStrayFlags(opts, startIndex = 1) {
   const literalFrom = opts.literalFrom ?? opts._.length;
-  for (const arg of opts._.slice(1, literalFrom)) {
+  for (const arg of opts._.slice(startIndex, literalFrom)) {
     if (DASH_LIKE.test(arg)) {
       throw new CliError(`unexpected argument ${arg.split('=')[0]} (flags use --name; put -- before prompt text that starts with a dash)`);
     }
   }
 }
 
-// run/chat never guess a provider: the mock answers "ok" with exit 0 and no model involved.
+// run/chat/tui never guess a provider: check --provider, then JJH_PROVIDER / ~/.jjh/config.json.
+function resolveProvider(opts) {
+  return opts.provider ?? resolveDefaultProvider({ configPath: opts.config }) ?? undefined;
+}
+
 function assertProvider(opts) {
-  if (opts.provider === undefined) {
-    throw new CliError(`missing --provider (${[...PROVIDERS].join('|')}); use --provider mock for an offline stub`);
+  const provider = resolveProvider(opts);
+  if (provider === undefined) {
+    throw new CliError(
+      `missing --provider (${[...PROVIDERS].join('|')}); pass --provider, set JJH_PROVIDER, or run "jjh config set provider <name>"`,
+    );
   }
-  if (!PROVIDERS.has(opts.provider)) {
-    throw new CliError(`unknown --provider ${opts.provider} (expected ${[...PROVIDERS].join('|')})`);
+  if (!PROVIDERS.has(provider)) {
+    throw new CliError(`unknown --provider ${provider} (expected ${[...PROVIDERS].join('|')})`);
   }
+  return provider;
+}
+
+function resolveOutputFormat(opts, userConfig = {}) {
+  const explicit = opts['output-format'];
+  if (explicit !== undefined && !OUTPUT_FORMATS.has(explicit)) {
+    throw new CliError(`unknown --output-format ${explicit} (expected ${[...OUTPUT_FORMATS].join('|')})`);
+  }
+  if (opts.json && explicit === 'text') {
+    throw new CliError('--json cannot be combined with --output-format text');
+  }
+  if (explicit !== undefined) return explicit;
+  if (opts.json) return 'stream-json';
+  return userConfig.outputFormat ?? 'text';
+}
+
+function resolvePermissionMode(opts, userConfig = {}) {
+  const mode = opts['permission-mode'] ?? userConfig.permissionMode ?? 'default';
+  if (!PERMISSION_MODES.has(mode)) {
+    throw new CliError(`unknown --permission-mode ${mode} (expected ${[...PERMISSION_MODES].join('|')})`);
+  }
+  return mode;
 }
 
 export class CliError extends Error {
@@ -206,6 +274,14 @@ export class CliError extends Error {
   }
 }
 
+const SHORT_BOOLEAN = new Map([
+  ['-h', 'help'],
+  ['-v', 'version'],
+  ['-V', 'version'],
+  ['-p', 'print'],
+  ['-c', 'continue'],
+]);
+
 export function parseArgs(argv) {
   const options = { _: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -215,8 +291,23 @@ export function parseArgs(argv) {
       options._.push(...argv.slice(i + 1));
       break;
     }
-    if (arg === '-h') {
-      options.help = true;
+    if (SHORT_BOOLEAN.has(arg)) {
+      options[SHORT_BOOLEAN.get(arg)] = true;
+      continue;
+    }
+    if (arg === '-r' || arg.startsWith('-r=')) {
+      const value = arg.startsWith('-r=') ? arg.slice(3) : undefined;
+      if (value !== undefined) {
+        options.resume = value;
+      } else {
+        const next = argv[i + 1];
+        if (next === undefined || next.startsWith('--') || SHORT_BOOLEAN.has(next) || next === '-r') {
+          options.resume = true;
+        } else {
+          i++;
+          options.resume = next;
+        }
+      }
       continue;
     }
     if (!arg.startsWith('--')) {
@@ -237,7 +328,7 @@ export function parseArgs(argv) {
       else options[name] = value;
     } else {
       const next = argv[i + 1];
-      if (next === undefined || next.startsWith('--')) {
+      if (next === undefined || next.startsWith('--') || SHORT_BOOLEAN.has(next) || next === '-r') {
         if (MULTI.has(name)) (options[name] ??= []).push(true);
         else options[name] = true;
       } else {
@@ -257,10 +348,15 @@ function num(value, fallback) {
   return n;
 }
 
-function makeApprovalPrompt({ yes = false, autoWrite = false, autoExec = false, io, rl } = {}) {
+function makeApprovalPrompt({ yes = false, autoWrite = false, autoExec = false, permissionMode = 'default', io, rl } = {}) {
   return async (req) => {
-    if (req.tier === 'write' && (yes || autoWrite)) return 'allow_tool';
-    if ((req.tier === 'process' || req.tier === 'network') && (yes || autoExec)) return 'allow_once';
+    if (permissionMode === 'plan') return 'deny';
+    if (req.tier === 'write' && (yes || autoWrite || permissionMode === 'bypass' || permissionMode === 'acceptEdits')) {
+      return 'allow_tool';
+    }
+    if ((req.tier === 'process' || req.tier === 'network') && (yes || autoExec || permissionMode === 'bypass')) {
+      return 'allow_once';
+    }
     // Non-interactive / missing io must fail closed with a clean deny (FIND-1).
     if (rl || io?.stdin?.isTTY) {
       const own = !rl;
@@ -289,6 +385,7 @@ export function redactText(opts, text) {
   const message = String(text);
   try {
     return Config.load({
+      configPath: opts.config,
       workspaceRoot: typeof opts.workspace === 'string' ? opts.workspace : undefined,
       apiKey: typeof opts['api-key'] === 'string' ? opts['api-key'] : undefined,
     }).redactor.redactString(message);
@@ -301,19 +398,83 @@ function writeLine(io, text) {
   io.stdout.write(text + '\n');
 }
 
+async function readPipedStdin(io) {
+  const stdin = io?.stdin;
+  if (!stdin || stdin.isTTY) return '';
+  if (typeof stdin[Symbol.asyncIterator] !== 'function') return '';
+  if (stdin === process.stdin) {
+    try {
+      const st = fstatSync(0);
+      if (!st.isFIFO() && !st.isFile()) return '';
+    } catch {
+      return '';
+    }
+  }
+  const chunks = [];
+  for await (const chunk of stdin) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '');
+}
+
+function resolveSessionContinuation(opts) {
+  if (opts.continue && opts.resume) {
+    throw new CliError('cannot combine --continue (-c) with --resume (-r)');
+  }
+  if (!opts.continue && !opts.resume) {
+    if (opts['fork-session']) {
+      throw new CliError('--fork-session requires --resume (-r) or --continue (-c)');
+    }
+    return { resumePath: undefined, forkFromPath: undefined };
+  }
+  const cfg = Config.load({
+    configPath: opts.config,
+    workspaceRoot: opts.workspace,
+    sessionDir: opts['session-dir'],
+    lenientJjBin: true,
+  });
+  if (opts.continue) {
+    const latest = findLatestSession(cfg.sessionDir, { workspaceRoot: cfg.workspaceRoot });
+    if (!latest) {
+      throw new CliError(`no sessions found for workspace ${cfg.workspaceRoot} in ${cfg.sessionDir}`);
+    }
+    if (latest.sealed || opts['fork-session']) {
+      return { resumePath: undefined, forkFromPath: latest.path };
+    }
+    return { resumePath: latest.path, forkFromPath: undefined };
+  }
+  let resolvedPath;
+  try {
+    resolvedPath = resolveSessionPath(opts.resume, cfg.sessionDir);
+  } catch (err) {
+    if (err instanceof SessionInventoryError) throw new CliError(err.message);
+    throw err;
+  }
+  if (opts['fork-session']) {
+    return { resumePath: undefined, forkFromPath: resolvedPath };
+  }
+  assertResumable(resolvedPath);
+  return { resumePath: resolvedPath, forkFromPath: undefined };
+}
+
 function buildRuntimeOptions(opts, extra = {}) {
   if (opts['rollback-scope'] !== undefined && !['turn', 'mutation'].includes(opts['rollback-scope'])) {
     throw new CliError(`--rollback-scope must be "turn" or "mutation"; got ${opts['rollback-scope']}`);
   }
-  const prompt = opts._.slice(1).join(' ') || opts.prompt || extra.prompt;
-  const provider = opts.provider ?? extra.provider ?? 'mock';
+  const userConfig = loadUserConfig({ configPath: opts.config });
+  const permissionMode = resolvePermissionMode(opts, userConfig);
+  const prompt = extra.prompt ?? (opts._.slice(1).join(' ') || opts.prompt);
+  const provider = opts.provider ?? extra.provider ?? resolveDefaultProvider({ configPath: opts.config }) ?? 'mock';
   if (provider === 'replay' && !opts.fixture) {
     throw new CliError('replay requires --fixture <path>');
   }
+  const continuation = extra.continuation ?? { resumePath: opts.resume, forkFromPath: undefined };
   const options = {
+    configPath: opts.config,
     workspaceRoot: opts.workspace,
     sessionPath: opts.session,
-    resumePath: opts.resume,
+    resumePath: continuation.resumePath,
+    forkFromPath: continuation.forkFromPath,
     provider,
     fixturePath: opts.fixture,
     recordFixturePath: opts.record,
@@ -335,7 +496,8 @@ function buildRuntimeOptions(opts, extra = {}) {
     instructions: opts.instructions,
     skills: opts.skills,
     risk: opts.risk,
-    gatewayConfirmed: Boolean(opts.yes ?? extra.yes),
+    gatewayConfirmed: Boolean(opts.yes ?? extra.yes ?? permissionMode === 'bypass'),
+    permissionMode,
     sandbox: opts.sandbox,
     rtk: opts.rtk,
     rtkBin: opts['rtk-bin'],
@@ -351,10 +513,12 @@ function buildRuntimeOptions(opts, extra = {}) {
     skipRepair: opts['skip-repair'],
     seal: !opts['no-seal'],
     prompt,
+    initialPrompt: extra.initialPrompt,
     approvalPrompt: makeApprovalPrompt({
       yes: opts.yes ?? extra.yes ?? false,
       autoWrite: opts['auto-write'] ?? false,
       autoExec: opts['auto-exec'] ?? false,
+      permissionMode,
       io: extra.io,
     }),
   };
@@ -388,10 +552,17 @@ function buildRuntimeOptions(opts, extra = {}) {
 }
 
 async function runCommand(opts, io, extra = {}) {
-  if (opts.resume) assertResumable(opts.resume);
+  const userConfig = loadUserConfig({ configPath: opts.config });
+  const outputFormat = resolveOutputFormat(opts, userConfig);
+  const continuation = resolveSessionContinuation(opts);
+  const basePrompt = extra.prompt ?? (opts._.slice(1).join(' ') || opts.prompt || '');
+  const stdinText = extra.readStdin ? await readPipedStdin(io) : '';
+  const combinedPrompt = basePrompt && stdinText
+    ? `${basePrompt}\n\n${stdinText}`
+    : (basePrompt || stdinText || undefined);
   // Forward CLI io so approval prompts can detect TTY without throwing (FIND-1).
-  const { options, prompt } = buildRuntimeOptions(opts, { ...extra, io });
-  if (!prompt && options.provider !== 'replay') throw new CliError('missing prompt (usage: jjh run "prompt")');
+  const { options, prompt } = buildRuntimeOptions(opts, { ...extra, io, continuation, prompt: combinedPrompt });
+  if (!prompt && options.provider !== 'replay') throw new CliError('missing prompt (usage: jjh -p "prompt" or jjh run "prompt")');
   const requiredTools = [...new Set(opts['require-tool'] ?? [])];
   const toolNames = createToolRegistry(createBuiltinTools()).names();
   for (const name of requiredTools) {
@@ -402,7 +573,9 @@ async function runCommand(opts, io, extra = {}) {
   let rollback = null;
   const runtime = createRuntime(options);
   if (options.provider === 'replay' && extra.assertExhausted) runtime.inner.assertExhausted = true;
-  const json = Boolean(opts.json);
+  const streamJson = outputFormat === 'stream-json';
+  const singleJson = outputFormat === 'json';
+  const jsonOutput = streamJson || singleJson;
   runtime.session.subscribe((event) => {
     const d = event.data;
     if (event.type === 'tool/result' && checks.has(d.name)) {
@@ -416,9 +589,9 @@ async function runCommand(opts, io, extra = {}) {
     } else if (event.type === 'jj/rollback') {
       rollback = { status: d.ok ? 'passed' : 'failed', exitCode: d.exitCode };
     }
-    if (json) writeLine(io, JSON.stringify(boundEvent(event, { maxString: 512, maxArray: 16 })));
+    if (streamJson) writeLine(io, JSON.stringify(boundEvent(event, { maxString: 512, maxArray: 16 })));
   });
-  if (json) {
+  if (streamJson) {
     writeLine(io, JSON.stringify({ type: 'session', sessionId: runtime.session.header.sessionId, path: runtime.session.path }));
   }
   const controller = new AbortController();
@@ -428,7 +601,7 @@ async function runCommand(opts, io, extra = {}) {
   try {
     result = await runtime.run({ text: prompt, signal: controller.signal });
   } catch (err) {
-    if (json) {
+    if (jsonOutput) {
       writeLine(io, JSON.stringify({ type: 'error', code: err.code ?? 'RUNTIME_ERROR', message: redactText(opts, err.message) }));
     } else {
       io.stderr.write(`error: ${redactText(opts, err.message)}\n`);
@@ -452,7 +625,7 @@ async function runCommand(opts, io, extra = {}) {
   const unsatisfied = requiredChecks.filter((check) => check.status !== 'passed');
   const exitCode = runExit !== EXIT.OK ? runExit
     : (validation && !validation.ok) || unsatisfied.length ? EXIT.RUN_ERROR : EXIT.OK;
-  if (json) {
+  if (jsonOutput) {
     writeLine(
       io,
       JSON.stringify({
@@ -460,6 +633,7 @@ async function runCommand(opts, io, extra = {}) {
         ok: exitCode === EXIT.OK,
         exitCode,
         sessionId: runtime.session.header.sessionId,
+        ...(runtime.session.header.parentSessionId ? { parentSessionId: runtime.session.header.parentSessionId } : {}),
         sessionPath: runtime.session.path,
         text: result.text,
         stopReason: result.stopReason,
@@ -507,7 +681,7 @@ function assertResumable(path) {
   const entries = readSession(path);
   if (entries.at(-1)?.type === 'session/seal') {
     throw new CliError(
-      'cannot resume a sealed session; start a new one, or create the original with --no-seal',
+      'cannot resume a sealed session in place; use --continue (-c) or --resume <id> --fork-session to continue in a new linked session, or create the original with --no-seal',
     );
   }
 }
@@ -648,8 +822,64 @@ function sessionsCommand(opts, io) {
 
 const resolveOk = (okFlag) => (okFlag ? EXIT.OK : EXIT.RUN_ERROR);
 
+function configCommand(opts, io) {
+  const action = opts._[1] ?? 'list';
+  const path = resolveConfigPath({ configPath: opts.config });
+  const json = Boolean(opts.json) || opts['output-format'] === 'json' || opts['output-format'] === 'stream-json';
+  switch (action) {
+    case 'path': {
+      if (json) writeLine(io, JSON.stringify({ path }));
+      else writeLine(io, path ?? '(disabled)');
+      return EXIT.OK;
+    }
+    case 'list': {
+      const config = loadUserConfig({ configPath: opts.config });
+      if (json) writeLine(io, JSON.stringify({ path, config }));
+      else {
+        writeLine(io, `config: ${path ?? '(disabled)'}`);
+        const entries = Object.entries(config);
+        if (entries.length === 0) writeLine(io, '(no defaults configured)');
+        else for (const [k, v] of entries) writeLine(io, `  ${pad(k, 16)} ${v}`);
+      }
+      return EXIT.OK;
+    }
+    case 'get': {
+      const key = opts._[2];
+      if (!key) throw new CliError('config get requires a key (e.g. jjh config get provider)');
+      if (!USER_CONFIG_KEYS.has(key)) {
+        throw new CliError(`unknown config key "${key}" (allowed: ${[...USER_CONFIG_KEYS].join(', ')})`);
+      }
+      const config = loadUserConfig({ configPath: opts.config });
+      const value = config[key] ?? null;
+      if (json) writeLine(io, JSON.stringify({ key, value }));
+      else if (value !== null) writeLine(io, value);
+      return EXIT.OK;
+    }
+    case 'set': {
+      const key = opts._[2];
+      const value = opts._[3];
+      if (!key || value === undefined) throw new CliError('config set requires <key> <value> (e.g. jjh config set provider venice)');
+      const saved = saveUserConfig({ [key]: value }, { configPath: opts.config });
+      if (json) writeLine(io, JSON.stringify({ path: saved.path, key, value: saved.config[key] }));
+      else writeLine(io, `set ${key}=${saved.config[key]} (${saved.path})`);
+      return EXIT.OK;
+    }
+    case 'unset': {
+      const key = opts._[2];
+      if (!key) throw new CliError('config unset requires a key');
+      const saved = saveUserConfig({ [key]: null }, { configPath: opts.config });
+      if (json) writeLine(io, JSON.stringify({ path: saved.path, unset: key }));
+      else writeLine(io, `unset ${key} (${saved.path})`);
+      return EXIT.OK;
+    }
+    default:
+      throw new CliError('config requires an action: list | get <key> | set <key> <value> | unset <key> | path');
+  }
+}
+
 async function doctorCommand(opts, io) {
-  const config = Config.load({ lenientJjBin: true, workspaceRoot: opts.workspace, provider: opts.provider, apiKey: opts['api-key'], baseUrl: opts['base-url'], headroomUrl: opts['headroom-url'], jjBin: opts['jj-bin'], sandbox: opts.sandbox, dockerBin: opts['docker-bin'], sessionDir: opts['session-dir'] });
+  const provider = opts.provider ?? resolveDefaultProvider({ configPath: opts.config }) ?? undefined;
+  const config = Config.load({ configPath: opts.config, lenientJjBin: true, workspaceRoot: opts.workspace, provider, apiKey: opts['api-key'], baseUrl: opts['base-url'], headroomUrl: opts['headroom-url'], jjBin: opts['jj-bin'], sandbox: opts.sandbox, dockerBin: opts['docker-bin'], sessionDir: opts['session-dir'] });
   const report = await runDoctor(config, { online: Boolean(opts.online) });
   if (opts.json) writeLine(io, JSON.stringify(report));
   else {
@@ -675,7 +905,7 @@ function isChatExit(line) {
 }
 
 async function chatCommand(opts, io) {
-  if (opts.resume) assertResumable(opts.resume);
+  const continuation = resolveSessionContinuation(opts);
   const rl = createInterface({ input: io.stdin, output: io.stderr });
   let runtime;
   try {
@@ -683,7 +913,8 @@ async function chatCommand(opts, io) {
       { ...opts, 'no-seal': true },
       {
         io,
-        provider: opts.provider ?? 'mock',
+        continuation,
+        provider: opts.provider ?? resolveDefaultProvider({ configPath: opts.config }) ?? 'mock',
       },
     );
     options.seal = false;
@@ -691,6 +922,7 @@ async function chatCommand(opts, io) {
       yes: opts.yes ?? false,
       autoWrite: opts['auto-write'] ?? false,
       autoExec: opts['auto-exec'] ?? false,
+      permissionMode: options.permissionMode,
       io,
       rl,
     });
@@ -789,16 +1021,25 @@ async function chatCommand(opts, io) {
   return lastOk && validation.ok ? EXIT.OK : EXIT.RUN_ERROR;
 }
 
-async function tuiCommand(opts, io) {
+async function tuiCommand(opts, io, extra = {}) {
   if (!io.stdin?.isTTY || !io.stdout?.isTTY) {
-    throw new CliError('tui needs an interactive terminal (stdin and stdout TTYs); use jjh chat for pipes');
+    throw new CliError('tui needs an interactive terminal (stdin and stdout TTYs); pass -p/--print for headless runs or use jjh chat for pipes');
   }
-  if (opts.resume) assertResumable(opts.resume);
-  const engine = opts['tui-engine'] ?? 'auto';
+  const continuation = resolveSessionContinuation(opts);
+  const userConfig = loadUserConfig({ configPath: opts.config });
+  const engine = opts['tui-engine'] ?? userConfig.tuiEngine ?? 'auto';
   if (!['auto', 'go', 'js'].includes(engine)) {
     throw new CliError(`unknown --tui-engine ${engine} (expected auto|go|js)`);
   }
-  const { options } = buildRuntimeOptions({ ...opts, 'no-seal': true }, { io, provider: opts.provider ?? 'mock' });
+  const { options } = buildRuntimeOptions(
+    { ...opts, 'no-seal': true },
+    {
+      io,
+      continuation,
+      initialPrompt: extra.initialPrompt,
+      provider: opts.provider ?? resolveDefaultProvider({ configPath: opts.config }) ?? 'mock',
+    },
+  );
   options.seal = false;
   const isRealTerminal = io.stdin === process.stdin && io.stdout === process.stdout;
   const useGo = engine === 'go' || (engine === 'auto' && isRealTerminal && goTuiAvailable());
@@ -877,16 +1118,53 @@ const HELP = formatHelp();
 
 export async function main(argv = process.argv.slice(2), io = { stdout: process.stdout, stderr: process.stderr, stdin: process.stdin }) {
   const opts = parseArgs(argv);
-  const command = opts._[0] ?? (opts.version ? 'version' : opts.help ? 'help' : undefined);
+  const first = opts._[0];
   try {
     assertKnownOptions(opts);
-    if (opts.help === true && command !== 'help') {
+    if (opts.help === true) {
       writeLine(io, HELP);
       return EXIT.OK;
     }
+    if (opts.version === true && !first) {
+      writeLine(io, `jjh ${JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version}`);
+      return EXIT.OK;
+    }
+
+    let command;
+    let implicit = false;
+    let implicitPrompt;
+    const isInteractiveTty = Boolean(io.stdin?.isTTY && io.stdout?.isTTY);
+
+    if (first && KNOWN_COMMANDS.has(first)) {
+      command = first;
+      if (opts.print && command !== 'run') {
+        throw new CliError(`--print (-p) cannot be combined with subcommand ${command}`);
+      }
+    } else if (opts.print) {
+      command = 'run';
+      implicit = true;
+      implicitPrompt = opts._.join(' ') || undefined;
+    } else if (!first) {
+      if (opts.continue || opts.resume || isInteractiveTty) {
+        command = 'tui';
+        implicit = true;
+      } else {
+        command = 'help';
+      }
+    } else if (isInteractiveTty) {
+      command = 'tui';
+      implicit = true;
+      implicitPrompt = opts._.join(' ');
+    } else {
+      throw new CliError(`unknown command: ${first} (pass -p/--print to run a prompt headlessly, or see jjh --help)`);
+    }
+
     if (command === 'run' || command === 'chat' || command === 'tui') {
+      assertNoStrayFlags(opts, implicit ? 0 : 1);
+      if (command === 'tui' && !isInteractiveTty) {
+        throw new CliError('tui needs an interactive terminal (stdin and stdout TTYs); pass -p/--print for headless runs or use jjh chat for pipes');
+      }
       assertProvider(opts);
-      assertNoStrayFlags(opts);
     }
     if (opts['require-tool'] && command !== 'run' && command !== 'replay') {
       throw new CliError('--require-tool is supported by run and replay only');
@@ -900,13 +1178,17 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
         writeLine(io, HELP);
         return EXIT.OK;
       case 'run': {
-        const res = await runCommand(opts, io, { provider: opts.provider ?? 'mock' });
+        const res = await runCommand(opts, io, {
+          provider: resolveProvider(opts) ?? 'mock',
+          prompt: implicit ? (implicitPrompt ?? opts.prompt) : undefined,
+          readStdin: Boolean(opts.print),
+        });
         return res.exitCode;
       }
       case 'chat':
         return await chatCommand(opts, io);
       case 'tui':
-        return await tuiCommand(opts, io);
+        return await tuiCommand(opts, io, { initialPrompt: implicit ? (implicitPrompt ?? opts.prompt) : opts.prompt });
       case 'replay':
         return (await replayCommand(opts, io)).exitCode;
       case 'validate':
@@ -921,15 +1203,22 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
         return await doctorCommand(opts, io);
       case 'smoke':
         return await smokeCommand(opts, io);
+      case 'config':
+        return configCommand(opts, io);
       default:
         throw new CliError(`unknown command: ${command}`);
     }
   } catch (err) {
     const exit =
-      err instanceof CliError || err?.code === 'API_KEY_REQUIRED' || err?.code === 'MODEL_REQUIRED' || err?.code === 'JJ_BIN_NOT_FOUND'
+      err instanceof CliError ||
+      err instanceof ConfigError ||
+      err?.code === 'API_KEY_REQUIRED' ||
+      err?.code === 'MODEL_REQUIRED' ||
+      err?.code === 'JJ_BIN_NOT_FOUND'
         ? (err.exit ?? EXIT.USAGE)
         : EXIT.RUN_ERROR;
-    if (opts.json) {
+    const jsonErr = Boolean(opts.json) || opts['output-format'] === 'json' || opts['output-format'] === 'stream-json';
+    if (jsonErr) {
       writeLine(io, JSON.stringify({ type: 'error', code: err?.code ?? 'ERROR', message: redactText(opts, err?.message ?? err) }));
     } else {
       io.stderr.write(`error: ${redactText(opts, err?.message ?? err)}\n`);

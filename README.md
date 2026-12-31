@@ -9,6 +9,20 @@ Requires Node 24+ and the `jj` binary. Install `jj` on macOS with `brew install 
 ```sh
 npm test                                  # full suite: all milestones + invariants + Docker sandbox
 
+# Set your default provider once (~/.jjh/config.json; never stores API keys)
+node src/cli/main.mjs config set provider venice
+
+# Claude-style zero-verb usage (once a default provider or JJH_PROVIDER is set)
+node src/cli/main.mjs                                     # open interactive TUI
+node src/cli/main.mjs "Summarize README.md"               # open TUI with an initial prompt
+node src/cli/main.mjs -p "Summarize README.md"            # headless one-shot print & exit
+jj diff | node src/cli/main.mjs -p "Review this diff"     # pipe stdin into headless prompt
+node src/cli/main.mjs -c                                  # continue latest session in this workspace
+node src/cli/main.mjs -c -p "Now add tests"               # headless continuation (auto-forks sealed logs)
+node src/cli/main.mjs -r <id-prefix> --fork-session       # branch from any historical session
+node src/cli/main.mjs -p "Status" --output-format json    # single JSON object (vs --json / stream-json)
+node src/cli/main.mjs -p "Plan refactor" --permission-mode plan   # read-only mode (default|acceptEdits|plan|bypass)
+
 # Deterministic offline replay of the recorded Week-1/2 session (writes hello.txt)
 node src/cli/main.mjs replay --fixture fixtures/week1-hello.jsonl --workspace /tmp/demo --yes --json
 
