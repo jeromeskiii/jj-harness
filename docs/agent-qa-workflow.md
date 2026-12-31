@@ -65,7 +65,8 @@ npx --no-install agent-qa doctor         # required before any live run
 ## Phase 4: Validate, dry-run, run
 
 ```sh
-QA_PATTERN='path/to/selected-test-or-suite.yaml' npx --no-install agent-qa validate && npx --no-install agent-qa run "$QA_PATTERN" --dry-run   # confirm the intended journey is listed
+QA_PATTERN='path/to/selected-test-or-suite.yaml'
+npx --no-install agent-qa validate && npx --no-install agent-qa run "$QA_PATTERN" --dry-run   # confirm the intended journey is listed
 npx --no-install agent-qa run "$QA_PATTERN"   # live; or agent_qa_start_run with patterns
 ```
 
@@ -82,12 +83,14 @@ Work in this order:
 3. `agent_qa_get_run_evidence`
 
 ```sh
-QA_RUN_ID='run-id-from-execution' npx --no-install agent-qa digest "$QA_RUN_ID"
+QA_RUN_ID='run-id-from-execution'
+npx --no-install agent-qa digest "$QA_RUN_ID"
 npx --no-install agent-qa runs overview "$QA_RUN_ID"
 npx --no-install agent-qa runs evidence "$QA_RUN_ID" --test 0 --step 0 --kind console
 ```
 
-Evidence kinds: `console`, `network`, `accessibility`, `variables`, `screenshot`, `recordings`. Indices are zero-based.
+Evidence kinds: `console`, `network`, `a11y`, `aria`, `variables`. Indices are zero-based.
+Export a screenshot or recording with `agent-qa runs evidence "$QA_RUN_ID" --screenshot <sha> --out <file>`.
 
 Classify the failure only when the evidence supports the class:
 
@@ -129,7 +132,7 @@ Every report includes:
 - Do not treat a dry run, a partial run or a stopped run as a verdict.
 - Review screenshots and recordings for on-screen secrets before sharing them.
 - Do not retry a refused authoring value unchanged.
-- Do not use the scaffolded example suite as a release gate. It contains a deliberate cart-total failure.
+- Do not use the scaffolded example suite as a release gate. The separate `tests/examples/komazon-cart-total-bug.yaml` test contains a deliberate cart-total failure; `suites/examples.suite.yaml` does not include it.
 
 ## Appendix: baseline check (agent-qa 0.3.1)
 

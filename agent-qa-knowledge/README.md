@@ -33,7 +33,8 @@ shelf people write by hand is `policies/` (below).
 
 ## Committed vs. gitignored
 
-`git diff` shows exactly what the agent learned. The `.gitignore` in this
+`git diff` shows changes to tracked records, and `git status` lists new records that are not yet
+tracked; review both, and inspect or stage new records alongside the diff. The `.gitignore` in this
 directory enforces the split:
 
 - `memory/index/` — derived search index; rebuildable from records, never committed.
