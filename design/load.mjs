@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { isRuleId } from './contract.mjs';
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 export class DesignConfigError extends Error {
@@ -55,12 +57,11 @@ export function loadIntent(intent) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
       throw new DesignConfigError('INTENT_UNOPERATIONALIZED', `intent key "${key}" must be an object with check or criticRule`);
     }
-    const hasCheck = typeof entry.check === 'string' && entry.check.length > 0;
-    const hasCritic = typeof entry.criticRule === 'string' && entry.criticRule.length > 0;
-    if (!hasCheck && !hasCritic) {
+    const rules = ['check', 'criticRule'].filter(field => Object.hasOwn(entry, field));
+    if (!rules.length || rules.some(field => !isRuleId(entry[field]))) {
       throw new DesignConfigError(
         'INTENT_UNOPERATIONALIZED',
-        `intent key "${key}" must carry a check or criticRule`,
+        `intent key "${key}" must reference a known rule via check or criticRule`,
       );
     }
   }

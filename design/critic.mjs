@@ -1,4 +1,6 @@
 // Isolated critic: no source, schema-validated, max 5 defects, 4 calls per task.
+import { isRuleId } from './contract.mjs';
+
 export const CRITIC_CALL_CAP = 4;
 export const CRITIC_DEFECT_CAP = 5;
 export const CRITIC_TEMPERATURE = 0;
@@ -46,7 +48,7 @@ export function validateCriticResult(result) {
   if (result.defects.length > CRITIC_DEFECT_CAP) {
     throw new CriticError('CRITIC_SCHEMA', `critic returned more than ${CRITIC_DEFECT_CAP} defects`);
   }
-  if (typeof result.rubricScore !== 'number' || result.rubricScore < 0 || result.rubricScore > 1) {
+  if (!Number.isFinite(result.rubricScore) || result.rubricScore < 0 || result.rubricScore > 1) {
     throw new CriticError('CRITIC_SCHEMA', 'rubricScore must be a number from 0 to 1');
   }
   result.defects.forEach((defect, index) => {
@@ -64,7 +66,14 @@ export function validateCriticResult(result) {
     if (defect.severity !== 'blocking' && defect.severity !== 'advisory') {
       throw new CriticError('CRITIC_SCHEMA', `defect ${index} has invalid severity`);
     }
-    if (!defect.region || typeof defect.region !== 'object') {
+    if (!isRuleId(defect.rule)) {
+      throw new CriticError('CRITIC_SCHEMA', `defect ${index} has invalid rule`);
+    }
+    const region = defect.region;
+    if (!region || Array.isArray(region) ||
+        typeof region.route !== 'string' || !region.route.trim() ||
+        typeof region.selector !== 'string' || !region.selector.trim() ||
+        !Number.isInteger(region.viewport) || region.viewport <= 0) {
       throw new CriticError('CRITIC_SCHEMA', `defect ${index} missing region`);
     }
   });
@@ -84,7 +93,8 @@ export async function runCritic({
   if (callsSoFar >= CRITIC_CALL_CAP) {
     throw new CriticError('CRITIC_CAP', `critic call cap ${CRITIC_CALL_CAP} reached`);
   }
-  if (generatorModel && criticModel && generatorModel === criticModel) {
+  const model = criticModel ?? 'critic';
+  if (generatorModel && generatorModel === model) {
     throw new CriticError('CRITIC_MODEL', 'critic model must differ from the generator');
   }
   assertCriticInput(input);
@@ -94,7 +104,7 @@ export async function runCritic({
   const raw = await client({
     ...input,
     temperature: CRITIC_TEMPERATURE,
-    model: criticModel ?? 'critic',
+    model,
   });
   return validateCriticResult(raw);
 }

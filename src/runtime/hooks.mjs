@@ -392,7 +392,9 @@ export function createHooks({
       const mutating = mutatingTool && (Boolean(ctx.ok) || (!ctx.denied && metaStatus !== null));
       if (mutating) {
         mutatedSinceVerify = true;
-        const path = ctx.toolDef?.scope ? ctx.toolDef.scope(ctx.args) : null;
+        const normalizedPath = ctx.ok && (toolName === 'fs_write' || toolName === 'fs_edit')
+          ? ctx.result?.path : null;
+        const path = normalizedPath ?? ctx.toolDef?.scope?.(ctx.args) ?? null;
         session.append('worktree/mutation', {
           toolCallId: ctx.toolCallId,
           tool: toolName,

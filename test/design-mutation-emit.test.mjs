@@ -15,7 +15,7 @@ test('loop: fs_write emits MutationEvent the subsystem can consume', async () =>
     script: [
       {
         kind: 'stream',
-        toolCalls: [{ id: 'w1', name: 'fs_write', argsRaw: JSON.stringify({ path: 'card.css', content: '.card { padding: 16px; }\n' }) }],
+        toolCalls: [{ id: 'w1', name: 'fs_write', argsRaw: JSON.stringify({ path: './card.css', content: '.card { padding: 16px; }\n' }) }],
       },
       { kind: 'stream', text: 'wrote card.css' },
     ],

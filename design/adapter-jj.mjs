@@ -9,17 +9,16 @@ export function mutationFromJjSession({
   const emitted = events.filter((event) => event.type === 'mutation').map((event) => event.data);
   if (emitted.length) return emitted.at(-1);
 
-  const files = [];
-  const seen = new Set();
+  const files = new Map();
   for (const event of events) {
     const path = event?.data?.path;
-    if (!path || seen.has(path)) continue;
+    if (!path) continue;
     if (event.type === 'fs/write' || event.type === 'worktree/mutation') {
-      seen.add(path);
-      files.push({
+      const previous = files.get(path);
+      files.set(path, {
         path,
-        sha256: event.data.sha256 ?? null,
-        tool: event.data.tool ?? null,
+        sha256: event.data.sha256 ?? previous?.sha256 ?? null,
+        tool: event.data.tool ?? previous?.tool ?? null,
       });
     }
   }
@@ -27,7 +26,7 @@ export function mutationFromJjSession({
     taskId: `${sessionId}:${turn}`,
     harness: 'jj-harness',
     rev: rev ?? sessionId,
-    files,
+    files: [...files.values()],
     routes: [],
   };
 }
