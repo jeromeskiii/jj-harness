@@ -320,6 +320,17 @@ export function createHooks({
         let spillInfo = null;
         try {
           const written = fs.write(spillRel, content, { signal: ctx.signal, scope: ['.jjh/spill'] });
+          // Spill files live inside the workspace; a self-ignoring .jjh/.gitignore keeps the
+          // workspace's git/jj status clean. Best effort: a failure here never fails the tool.
+          try {
+            fs.read('.jjh/.gitignore', { signal: ctx.signal });
+          } catch {
+            try {
+              fs.write('.jjh/.gitignore', '*\n', { signal: ctx.signal, scope: ['.jjh'] });
+            } catch {
+              /* ignore */
+            }
+          }
           spillInfo = { path: written.path, bytes: written.bytes, sha256: sha256Hex(content) };
           session.append('tool/spill', {
             toolCallId: ctx.toolCallId,

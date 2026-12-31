@@ -43,6 +43,19 @@ test('redaction: sk-/gh/AKIA/JWT prefixes inside ordinary words are left alone',
   assert.equal(redactString('eyJabcdefgh.abcdefgh.abcdefgh'), '[REDACTED:jwt]');
 });
 
+test('redaction: Venice API keys (current and legacy prefixes) are redacted', () => {
+  const suffix = 'abcdefghijklmnopqrstuvwxyz0123456789ABCD';
+  for (const key of [
+    `VENICE_INFERENCE_KEY_${suffix}`,
+    `VENICE_ADMIN_KEY_${suffix}`,
+    `VENICE-INFERENCE-KEY-${suffix}`,
+    `VENICE-ADMIN-KEY-${suffix}`,
+  ]) {
+    assert.equal(redactString(`key=${key} end`), 'key=[REDACTED:venice-key] end', key);
+  }
+  assert.equal(redactString('the venice-inference-key-is-not-a-key'), 'the venice-inference-key-is-not-a-key');
+});
+
 test('redaction: already-redacted text is stable', () => {
   const once = redactString('sk-ant-api03-AbCdEf012345 pk_live_abcdefgh12345678');
   assert.equal(redactString(once), once);

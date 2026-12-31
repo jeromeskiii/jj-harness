@@ -55,8 +55,13 @@ export function createRuntime(options = {}) {
   const redactor = config.redactor;
 
   // Fail before a session file exists or a request leaves the machine ("Bearer null").
-  if ((config.provider === 'openai' || config.provider === 'anthropic') && !config.apiKey && !options.fetchImpl) {
-    const names = config.provider === 'anthropic' ? 'JJH_API_KEY or ANTHROPIC_API_KEY' : 'JJH_API_KEY or OPENAI_API_KEY';
+  if ((config.provider === 'openai' || config.provider === 'anthropic' || config.provider === 'venice') && !config.apiKey && !options.fetchImpl) {
+    const names =
+      config.provider === 'anthropic'
+        ? 'JJH_API_KEY or ANTHROPIC_API_KEY'
+        : config.provider === 'venice'
+          ? 'JJH_API_KEY or VENICE_API_KEY'
+          : 'JJH_API_KEY or OPENAI_API_KEY';
     throw Object.assign(new Error(`${config.provider} provider requires an API key (${names}, or --api-key)`), {
       code: 'API_KEY_REQUIRED',
     });
@@ -112,7 +117,7 @@ export function createRuntime(options = {}) {
       toolsHash,
       assertExhausted: options.assertFixtureExhausted ?? false,
     });
-  } else if (config.provider === 'openai') {
+  } else if (config.provider === 'openai' || config.provider === 'venice') {
     inner = new OpenAiCompatibleAdapter({
       baseUrl: config.baseUrl,
       apiKey: config.apiKey,
@@ -222,6 +227,28 @@ export function createRuntime(options = {}) {
     llm,
   });
   const loop = createLoop({ session, llm, tools, hooks, config, fs, process: proc });
+
+  // Repo instructions (default AGENTS.md): read once through the FS seam and captured as a
+  // context/instructions event, so every provider sees the repo's rules from the first step.
+  // Missing files are fine; resume never duplicates the event.
+  if (config.instructions && session.find('context/instructions').length === 0) {
+    try {
+      const file = fs.read(config.instructions, { maxBytes: Math.min(config.maxReadBytes, 32768) });
+      if (file.content.trim()) {
+        const content = file.truncated
+          ? `${file.content}\n...[repo instructions truncated at ${Buffer.byteLength(file.content)} of ${file.bytes} bytes]`
+          : file.content;
+        session.append('context/instructions', {
+          path: file.path,
+          content,
+          bytes: file.bytes,
+          truncated: Boolean(file.truncated),
+        });
+      }
+    } catch {
+      /* no instructions file, or unreadable: run without it */
+    }
+  }
 
   // Pinned files: read once through FS seam, captured as context/pin events (retained by compaction).
   const existingPins = new Set(session.find('context/pin').map((e) => e.data?.path));

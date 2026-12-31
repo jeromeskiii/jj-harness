@@ -571,6 +571,25 @@ test('D2 Config/Secrets seam: env read once, redaction of secrets and PII', () =
     });
     assert.equal(cfg.allowlist.includes('node'), true);
     assert.equal(cfg.allowlist.includes('jj'), true);
+    // --exec-allowlist / JJH_EXEC_ALLOWLIST extend the defaults instead of replacing them.
+    const extended = Config.load({
+      workspaceRoot: ws,
+      env: { PATH: '/usr/bin:/bin', HOME: '/tmp' },
+      execAllowlist: ['blood'],
+    });
+    for (const cmd of ['jj', 'git', 'node', 'rg', 'ls', 'cat', 'blood']) {
+      assert.equal(extended.allowlist.includes(cmd), true, `${cmd} must stay allowlisted`);
+    }
+    const extendedEnv = Config.load({
+      workspaceRoot: ws,
+      env: { PATH: '/usr/bin:/bin', HOME: '/tmp', JJH_EXEC_ALLOWLIST: 'blood, blood-dev' },
+    });
+    for (const cmd of ['jj', 'git', 'node', 'rg', 'ls', 'cat', 'blood', 'blood-dev']) {
+      assert.equal(extendedEnv.allowlist.includes(cmd), true, `${cmd} must stay allowlisted`);
+    }
+    assert.equal(Config.load({ workspaceRoot: ws, env: { PATH: '/usr/bin:/bin', HOME: '/tmp' } }).instructions, 'AGENTS.md');
+    assert.equal(Config.load({ workspaceRoot: ws, env: { PATH: '/usr/bin:/bin', HOME: '/tmp' }, instructions: 'none' }).instructions, null);
+    assert.equal(Config.load({ workspaceRoot: ws, env: { PATH: '/usr/bin:/bin', HOME: '/tmp', JJH_INSTRUCTIONS: 'CLAUDE.md' } }).instructions, 'CLAUDE.md');
     assert.equal(cfg.redactor.redactString('key sk-supersecret123456 here'), 'key [REDACTED:secret] here');
     assert.equal(cfg.redactor.redactString('mail me a@b.com'), 'mail me [REDACTED:email]');
     assert.equal(cfg.redactor.redactString('ghp_1234567890abcdef'), '[REDACTED:github-token]');
@@ -604,6 +623,23 @@ test('D2 Config/Secrets seam: env read once, redaction of secrets and PII', () =
     assert.equal(Config.load({ env: { PATH: '/usr/bin:/bin', HOME: '/tmp', JJH_MODEL: 'm-x' }, provider: 'anthropic' }).model, 'm-x');
     assert.equal(anthropic.redactor.redactString('anth-secret-key-123'), '[REDACTED:secret]');
 
+    const venice = Config.load({
+      env: {
+        PATH: '/usr/bin:/bin',
+        HOME: '/tmp',
+        VENICE_API_KEY: 'VENICE_INFERENCE_KEY_abcdefghijklmnopqrstuvwxyz0123456789ABCD',
+        VENICE_BASE_URL: 'https://venice.example/api/v1',
+      },
+      provider: 'venice',
+    });
+    assert.equal(venice.apiKey, 'VENICE_INFERENCE_KEY_abcdefghijklmnopqrstuvwxyz0123456789ABCD');
+    assert.equal(venice.baseUrl, 'https://venice.example/api/v1');
+    assert.equal(venice.model, 'deepseek-v4-1-flash-1017-uncensored');
+    const veniceDefault = Config.load({ env: { PATH: '/usr/bin:/bin', HOME: '/tmp', VENICE_API_KEY: 'k-venice-123456' }, provider: 'venice' });
+    assert.equal(veniceDefault.baseUrl, 'https://api.venice.ai/api/v1');
+    assert.equal(Config.load({ env: { PATH: '/usr/bin:/bin', HOME: '/tmp', VENICE_API_KEY: 'k-venice-123456' }, provider: 'venice', model: 'm-v' }).model, 'm-v');
+    assert.equal(Config.load({ env: { PATH: '/usr/bin:/bin', HOME: '/tmp', OPENAI_API_KEY: 'o-key-123456' }, provider: 'venice' }).apiKey, null, 'venice never falls back to OPENAI_API_KEY');
+
     const explicit = Config.load({
       workspaceRoot: ws,
       env: { PATH: '/usr/bin:/bin', HOME: '/tmp' },
@@ -624,6 +660,42 @@ test('D2 Config: a user-supplied verify command is authorized in the process all
       verifyArgv: ['/usr/bin/env', 'true'],
     });
     assert.ok(cfg.allowlist.includes('/usr/bin/env'), 'verify argv[0] must be in the allowlist');
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('D2 Config: optional Headroom proxy URL routes baseUrl without breaking explicit overrides', () => {
+  const ws = tempWorkspace('jjh-headroom-cfg-');
+  try {
+    const openai = Config.load({
+      workspaceRoot: ws,
+      env: { PATH: '/usr/bin:/bin', HOME: '/tmp', JJH_HEADROOM_URL: 'http://127.0.0.1:8787/' },
+      provider: 'openai',
+    });
+    assert.equal(openai.headroomUrl, 'http://127.0.0.1:8787');
+    assert.equal(openai.baseUrl, 'http://127.0.0.1:8787/v1');
+
+    const venice = Config.load({
+      workspaceRoot: ws,
+      env: { PATH: '/usr/bin:/bin', HOME: '/tmp', JJH_HEADROOM_URL: 'http://127.0.0.1:8787/v1' },
+      provider: 'venice',
+    });
+    assert.equal(venice.baseUrl, 'http://127.0.0.1:8787/v1');
+
+    const anthropic = Config.load({
+      workspaceRoot: ws,
+      env: { PATH: '/usr/bin:/bin', HOME: '/tmp', JJH_HEADROOM_URL: 'http://127.0.0.1:8787/' },
+      provider: 'anthropic',
+    });
+    assert.equal(anthropic.baseUrl, 'http://127.0.0.1:8787');
+
+    const explicitBase = Config.load({
+      workspaceRoot: ws,
+      env: { PATH: '/usr/bin:/bin', HOME: '/tmp', JJH_HEADROOM_URL: 'http://127.0.0.1:8787', JJH_BASE_URL: 'https://override.example/v1' },
+      provider: 'openai',
+    });
+    assert.equal(explicitBase.baseUrl, 'https://override.example/v1');
   } finally {
     rmSync(ws, { recursive: true, force: true });
   }

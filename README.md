@@ -27,6 +27,9 @@ node src/cli/main.mjs doctor --provider openai --online
 
 # Live provider (OpenAI-compatible)
 JJH_API_KEY=... node src/cli/main.mjs run "Summarize README.md" --provider openai --workspace . --yes
+# Live provider (Venice AI; OpenAI-compatible, key is JJH_API_KEY or VENICE_API_KEY;
+# default model deepseek-v4-1-flash-1017-uncensored, override with --model or JJH_MODEL)
+JJH_API_KEY=... node src/cli/main.mjs run "Summarize README.md" --provider venice --workspace . --yes
 # Live provider (Anthropic Messages; JJH_API_KEY or ANTHROPIC_API_KEY)
 JJH_API_KEY=... node src/cli/main.mjs run "Summarize README.md" --provider anthropic --workspace . --yes
 # Live jj run needs a colocated jj workspace (.jj present). Read-only tools (jj_status,
@@ -93,7 +96,7 @@ test/          192 node:test cases (`npm test`) covering Week 1–4 acceptance, 
 
 Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/runtime/config.mjs` reads `process.env`.
 
-Harness state stays out of the workspace: by default session logs live under `~/.jjh/sessions/` and the confined child `HOME` is `~/.jjh/home/<workspace-hash>/` (never the host `HOME`, never inside the workspace), so `jj`/`git` status only shows workspace content. On the first `jj` call in a new confined `HOME`, `jj` may print `Per-repo config not found. Generating an empty one` to stderr; this is expected and harmless (see Remaining risks). `~/.jjh/home/` gains one small directory per workspace (tests that spawn processes in temporary repos add a few empty ones per `npm test` run); it is ordinary cache state and safe to `rm -rf ~/.jjh/home` at any time. Oversized tool results spill to `<workspace>/.jjh/spill/` by design (the model reads them back through the confined FS seam) and should be gitignored. `run` validates its own session log before exiting, so `validationOk` is reported for live providers as well as replay.
+Harness state stays out of the workspace: by default session logs live under `~/.jjh/sessions/` and the confined child `HOME` is `~/.jjh/home/<workspace-hash>/` (never the host `HOME`, never inside the workspace), so `jj`/`git` status only shows workspace content. On the first `jj` call in a new confined `HOME`, `jj` may print `Per-repo config not found. Generating an empty one` to stderr; this is expected and harmless (see Remaining risks). `~/.jjh/home/` gains one small directory per workspace (tests that spawn processes in temporary repos add a few empty ones per `npm test` run); it is ordinary cache state and safe to `rm -rf ~/.jjh/home` at any time. Oversized tool results spill to `<workspace>/.jjh/spill/` by design (the model reads them back through the confined FS seam); the harness writes a self-ignoring `<workspace>/.jjh/.gitignore` (`*`) on first spill so git and jj status stay clean. `run` validates its own session log before exiting, so `validationOk` is reported for live providers as well as replay.
 
 ## Release build
 
@@ -156,9 +159,9 @@ Built for jj repositories specifically:
 
 ## Options worth knowing
 
-`run` / `chat` / `tui` / `replay`: `--workspace <dir>`, `--provider mock|replay|openai|anthropic`, `--fixture <file>`, `--script <json>`, `--session <file>`, `--resume <file>`, `--record <file>`, `--yes` / `--auto-write` / `--auto-exec`, `--sandbox local|docker`, `--docker-image <img>`, `--exec-allowlist a,b,c`, `--pin <file>` (repeatable), `--pinned`, `--context-window`, `--compaction-margin`, `--recent-turns`, `--tool-result-max-bytes`, `--max-steps`, `--verify-argv '<json array>'`, `--jj-snapshot`, `--rollback-on-verify-fail`, `--rollback-scope turn|mutation`, `--goal <text>`, `--json`. Anthropic requests send explicit `cache_control` breakpoints on the frozen system prefix and last tool (`CACHE_BREAKPOINTS`, 1h TTL) and round-trip thinking/tool_use blocks via `providerContent`. `chat` keeps one unsealed session across turns and seals on `/exit`, `/quit`, or EOF; `tui` does the same and seals on `/exit`, Ctrl+C (idle), Ctrl+D, or EOF.
+`run` / `chat` / `tui` / `replay`: `--workspace <dir>`, `--provider mock|replay|openai|anthropic|venice`, `--fixture <file>`, `--script <json>`, `--session <file>`, `--resume <file>`, `--record <file>`, `--yes` / `--auto-write` / `--auto-exec`, `--sandbox local|docker`, `--docker-image <img>`, `--exec-allowlist a,b,c` (adds to the defaults: `jj`, `git`, `node`, `rg`, `ls`, `cat`), `--pin <file>` (repeatable), `--pinned`, `--instructions <file|none>` (repo instruction file injected as `<repo_instructions>`; default `AGENTS.md`, `JJH_INSTRUCTIONS` overrides), `--context-window`, `--compaction-margin`, `--recent-turns`, `--tool-result-max-bytes`, `--max-steps`, `--verify-argv '<json array>'`, `--jj-snapshot`, `--rollback-on-verify-fail`, `--rollback-scope turn|mutation`, `--goal <text>`, `--json`. Anthropic requests send explicit `cache_control` breakpoints on the frozen system prefix and last tool (`CACHE_BREAKPOINTS`, 1h TTL) and round-trip thinking/tool_use blocks via `providerContent`. `chat` keeps one unsealed session across turns and seals on `/exit`, `/quit`, or EOF; `tui` does the same and seals on `/exit`, Ctrl+C (idle), Ctrl+D, or EOF.
 
-`run` and `chat` require an explicit `--provider` (use `--provider mock` for an offline stub), unknown options are a usage error (exit 2), and `openai`/`anthropic` without an API key exit 2 before any session file is created or request is sent.
+`run` and `chat` require an explicit `--provider` (use `--provider mock` for an offline stub), unknown options are a usage error (exit 2), and `openai`/`anthropic`/`venice` without an API key exit 2 before any session file is created or request is sent. `venice` reuses the OpenAI-compatible adapter against `https://api.venice.ai/api/v1` (`VENICE_BASE_URL` or `--base-url` to override) and redacts `VENICE_INFERENCE_KEY_`/`VENICE_ADMIN_KEY_` keys from logs and errors.
 
 #### Breaking changes and migration
 

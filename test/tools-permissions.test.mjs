@@ -386,6 +386,9 @@ test('D3/S1: afterTool truncates, spills to disk, redacts secrets and delimiters
   assert.ok(!spilled.includes(secret));
   assert.equal(rt.session.find('tool/spill').length, 1);
   assert.ok(rt.session.find('fs/write').some((e) => e.data.path === toolResult.meta.spilledTo));
+  const spillIgnore = join(ws, '.jjh', '.gitignore');
+  assert.equal(existsSync(spillIgnore), true, 'spill dir self-ignores so workspace git/jj status stays clean');
+  assert.equal(readFileSync(spillIgnore, 'utf8'), '*\n');
   assert.equal(validateReplay(rt.session.entries()).ok, true);
 });
 
