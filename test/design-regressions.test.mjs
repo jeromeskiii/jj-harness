@@ -109,3 +109,13 @@ test('directory symlinks never recurse', { skip: process.platform === 'win32' },
   symlinkSync(root, join(root, 'loop'), 'dir');
   assert.equal(scanSpacingTree({ root }).violations.length, 1);
 });
+
+test('a URL regex before JSX does not hide same-line styles', () => {
+  const source = String.raw`const re = /https?:\/\//; const card = <div style={{padding:"23px"}} />; // margin: 11px`;
+  assert.deepEqual(scan('card.tsx', source).map(v => v.value), ['23px']);
+});
+
+test('tagged CSS templates and JSX object styles coexist', () => {
+  const source = 'const Card = styled.div`padding:23px; gap: 7px;`; const el = <Card style={{marginTop:19}} />;';
+  assert.deepEqual(scan('card.jsx', source).map(v => v.value), ['23px', '7px', '19px']);
+});

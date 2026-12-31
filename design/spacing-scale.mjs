@@ -23,14 +23,22 @@ function walkFiles(root) {
 }
 
 function stripComments(source, lineComments) {
-  // Preserve quoted literals, including URL schemes and JSX string values.
-  return source.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\/|(?<!:)\/\/[^\n]*/g,
+  // Match escapes before looking for comments. An escaped slash followed by
+  // a regex closing delimiter is not the start of a line comment.
+  return source.replace(/\\.|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\/|(?<!:)\/\/[^\n]*/g,
     token => token.startsWith('/*') || (lineComments && token.startsWith('//')) ? ' ' : token);
 }
 
 function* declarations(file, source) {
   const jsx = /\.[jt]sx$/i.test(file);
   const text = stripComments(source, jsx || file.endsWith('.scss'));
+  // Track template boundaries outside strings so CSS in styled components
+  // uses CSS units, while adjacent object properties use JSX values.
+  const literals = /\\.|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60/g;
+  const boundaries = jsx
+    ? Array.from(text.matchAll(literals)).filter(token => token[0] === '\x60')
+    : [];
+  let boundary = 0;
   const stack = [];
   let cursor = 0;
   let start = 0;
@@ -46,8 +54,9 @@ function* declarations(file, source) {
       if ('{};'.includes(ch)) start = cursor + 1;
     }
     const rest = text.slice(match.index + match[0].length);
-    let value = /^[^;{}]*/.exec(rest)[0];
-    if (jsx) {
+    let value = /^[^;{}\x60]*/.exec(rest)[0];
+    while (boundary < boundaries.length && boundaries[boundary].index < match.index) boundary++;
+    if (jsx && boundary % 2 === 0) {
       const literal = /^(?:"([^"]*)"|'([^']*)'|(-?\d*\.?\d+)(?=\s*[,}]))/.exec(rest);
       if (!literal) continue;
       value = literal[1] ?? literal[2] ?? literal[3] + 'px';
