@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { Config } from './config.mjs';
 import { LocalFs } from './fs-local.mjs';
 import { LocalProcess } from './process-local.mjs';
+import { createRtkRewriter } from './rtk.mjs';
 import { DockerProcess } from './sandbox-docker.mjs';
 import { PermissionPolicy, DEFAULT_PROMPT } from './permissions.mjs';
 import { CompactionSubsystem } from './compaction.mjs';
@@ -185,6 +186,16 @@ export function createRuntime(options = {}) {
     audit,
     maxReadBytes: config.maxReadBytes,
   });
+  const rtkRewriter =
+    config.sandbox === 'docker'
+      ? null
+      : createRtkRewriter({
+          mode: config.rtk,
+          bin: config.rtkBin,
+          pathEnv: config.childEnv.PATH,
+          timeoutMs: config.rtkTimeoutMs,
+          spawnFn: options.spawnFn,
+        });
   const proc =
     config.sandbox === 'docker'
       ? new DockerProcess({
@@ -202,6 +213,7 @@ export function createRuntime(options = {}) {
           audit,
           env: config.childEnv,
           spawnFn: options.spawnFn,
+          rewriter: rtkRewriter,
         });
 
   const permissions = new PermissionPolicy({
