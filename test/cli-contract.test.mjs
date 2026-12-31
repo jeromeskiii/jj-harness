@@ -21,10 +21,20 @@ function captureIo() {
   };
 }
 
-test('cli --help lists live run flags that the parser already accepts', async () => {
-  const cap = captureIo();
-  assert.equal(await main(['--help'], cap.io), 0);
-  const help = cap.stdoutText();
+test('cli --help groups core options and --help --all lists every live run flag', async () => {
+  const coreCap = captureIo();
+  assert.equal(await main(['--help'], coreCap.io), 0);
+  const coreHelp = coreCap.stdoutText();
+  for (const flag of ['-h, --help', '--all', '--model', '--provider', '--output-format', '--permission-mode']) {
+    assert.match(coreHelp, new RegExp(flag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), flag);
+  }
+  assert.match(coreHelp, /jjh -h --all/);
+  assert.doesNotMatch(coreHelp, /--docker-image/, 'advanced flags stay out of concise default help');
+  assert.doesNotMatch(coreHelp, /--list-tools/);
+
+  const fullCap = captureIo();
+  assert.equal(await main(['--help', '--all'], fullCap.io), 0);
+  const help = fullCap.stdoutText();
   for (const flag of [
     '--model',
     '--base-url',

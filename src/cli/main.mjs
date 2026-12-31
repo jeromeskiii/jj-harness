@@ -3,16 +3,6 @@
 import { fstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { createInterface } from 'node:readline/promises';
-import { createRuntime } from '../runtime/wire.mjs';
-import { runTui } from './tui.mjs';
-import { goTuiAvailable, goTuiBinaryPath, runGoTui } from './tui-go.mjs';
-import { boundEvent } from '../session/log.mjs';
-import { validateReplay } from '../session/derive.mjs';
-import { applyRetention, resolveRetentionPolicy } from '../session/retention.mjs';
-import { loadFixture } from '../llm/fixture.mjs';
-import { createToolRegistry } from '../tools/registry.mjs';
-import { createBuiltinTools } from '../tools/builtin.mjs';
 import {
   Config,
   ConfigError,
@@ -25,16 +15,6 @@ import {
   resolveDefaultProvider,
   saveUserConfig,
 } from '../runtime/config.mjs';
-import { runDoctor } from '../runtime/doctor.mjs';
-import {
-  SessionInventoryError,
-  findLatestSession,
-  inspectSession,
-  listSessions,
-  pruneSessions,
-  resolveSessionPath,
-  validateSessions,
-} from '../session/inventory.mjs';
 
 export const EXIT = { OK: 0, RUN_ERROR: 1, USAGE: 2, ABORTED: 130 };
 
@@ -53,74 +33,83 @@ function classifyRunExit(result) {
   return EXIT.OK;
 }
 
-// One catalog feeds the parser and --help so a new flag cannot land undocumented.
+const TURN_COMMANDS = ['run', 'chat', 'tui', 'replay'];
+const SESSION_TURN_COMMANDS = ['run', 'chat', 'tui'];
+const PROVIDER_COMMANDS = ['run', 'chat', 'tui', 'doctor', 'smoke'];
+
+// One catalog feeds the parser, --help, per-command -h, scoped validation, and shell completions.
 const CLI_OPTIONS = [
-  { name: 'help', alias: 'h', kind: 'boolean', help: 'Show this help' },
-  { name: 'version', alias: 'v', kind: 'boolean', help: 'Show version' },
-  { name: 'print', alias: 'p', kind: 'boolean', help: 'Print response and exit (headless one-shot; reads piped stdin)' },
-  { name: 'continue', alias: 'c', kind: 'boolean', help: 'Continue the most recent session for this workspace' },
-  { name: 'resume', alias: 'r', kind: 'value', arg: '<id|file>', help: 'Resume a session by id, prefix, or path (add --fork-session for sealed logs)' },
-  { name: 'fork-session', kind: 'boolean', help: 'Continue from --resume/--continue in a new linked session log' },
-  { name: 'output-format', kind: 'value', arg: 'text|json|stream-json', help: 'Output format for run/-p (default text; --json aliases stream-json)' },
-  { name: 'permission-mode', kind: 'value', arg: 'default|acceptEdits|plan|bypass', help: 'Permission mode: default, acceptEdits, plan (read-only), or bypass' },
-  { name: 'config', kind: 'value', arg: '<file|none>', help: 'User config JSON path (default ~/.jjh/config.json; none disables)' },
-  { name: 'workspace', kind: 'value', arg: '<dir>', help: 'Confined workspace root (default cwd)' },
-  { name: 'provider', kind: 'value', arg: 'mock|replay|openai|anthropic|venice', help: 'Required for run/chat/tui (or set JJH_PROVIDER / jjh config set provider)' },
-  { name: 'model', kind: 'value', arg: '<id>', help: 'Model id (or JJH_MODEL). Anthropic has no default' },
-  { name: 'base-url', kind: 'value', arg: '<url>', help: 'LLM endpoint override (or JJH_BASE_URL)' },
-  { name: 'api-key', kind: 'value', arg: '<key>', help: 'API key (overrides provider env var and JJH_API_KEY; prefer env vars)' },
-  { name: 'headroom-url', kind: 'value', arg: '<url>', help: 'Optional Headroom proxy URL (or JJH_HEADROOM_URL); routes LLM baseUrl through the proxy' },
-  { name: 'fixture', kind: 'value', arg: '<file>', help: 'Fixture for replay' },
-  { name: 'script', kind: 'value', arg: '<json>', help: 'Scripted mock responses' },
-  { name: 'session', kind: 'value', arg: '<file>', help: 'Session log path (.jsonl)' },
-  { name: 'record', kind: 'value', arg: '<file>', help: 'Record LLM exchanges into a replay fixture' },
-  { name: 'prompt', kind: 'value', arg: '<text>', help: 'Prompt text when it is not passed as a positional argument' },
-  { name: 'yes', kind: 'boolean', help: 'Auto-approve writes (session) and allowed process calls (per call)' },
-  { name: 'auto-write', kind: 'boolean', help: 'Auto-approve workspace writes only' },
-  { name: 'auto-exec', kind: 'boolean', help: 'Auto-approve allowlisted process calls only' },
-  { name: 'sandbox', kind: 'value', arg: 'local|docker', help: 'Process seam backend (default local)' },
-  { name: 'docker-image', kind: 'value', arg: '<img>', help: 'Docker image for --sandbox docker' },
-  { name: 'docker-bin', kind: 'value', arg: '<path>', help: 'Docker binary (default docker)' },
-  { name: 'exec-allowlist', kind: 'value', arg: 'a,b,c', help: 'Extra allowed commands (added to jj, git, node, rg, ls, cat, blood, blood-dev)' },
-  { name: 'pin', kind: 'multi', arg: '<path>', help: 'Pin a file into context (repeatable)' },
-  { name: 'instructions', kind: 'value', arg: '<file|none>', help: 'Repo instruction file to inject (default AGENTS.md)' },
-  { name: 'skills', kind: 'value', arg: '<glob|none>', help: 'Project skill files to inject (default .agents/skills/*/SKILL.md)' },
-  { name: 'skill-policy', kind: 'value', arg: '<json>', help: 'Skill gateway policy: skill-gated tool exposure + per-call authorization (needs --risk)' },
-  { name: 'risk', kind: 'value', arg: '<level>', help: 'Task risk for the gateway: low|medium|high|critical (no default)' },
-  { name: 'pinned', kind: 'boolean', help: "Exempt this session's bodies from retention (pin cap, 90d hosted)" },
-  { name: 'retention', kind: 'value', arg: '<file>', help: 'Retention windows JSON for scrub (overrides JJH_RETENTION_POLICY)' },
-  { name: 'context-window', kind: 'value', arg: '<n>', help: 'Model effective context window (tokens)' },
-  { name: 'compaction-margin', kind: 'value', arg: '<n>', help: 'Compaction margin (tokens)' },
-  { name: 'recent-turns', kind: 'value', arg: '<n>', help: 'Recent turns kept verbatim by compaction' },
-  { name: 'tool-result-max-bytes', kind: 'value', arg: '<n>', help: 'Cap on one tool result before spill' },
-  { name: 'max-steps', kind: 'value', arg: '<n>', help: 'Step cap per turn' },
-  { name: 'max-continuations', kind: 'value', arg: '<n>', help: 'Continuation cap after a truncated or incomplete turn' },
-  { name: 'max-attempts', kind: 'value', arg: '<n>', help: 'LLM retry attempts' },
-  { name: 'base-delay-ms', kind: 'value', arg: '<n>', help: 'LLM retry base delay in milliseconds' },
-  { name: 'verify-argv', kind: 'value', arg: '<json>', help: 'Post-edit verification argv array' },
-  { name: 'verifyArgv', kind: 'value' },
-  { name: 'require-tool', kind: 'multi', arg: '<name>', help: 'Require latest result from this run to succeed (run/replay, repeatable)' },
-  { name: 'jj-bin', kind: 'value', arg: '<path>', help: 'Path to jj binary (default JJH_JJ_BIN or jj on PATH)' },
-  { name: 'rtk', kind: 'value', arg: 'auto|on|off', help: 'Route local process commands through RTK (default auto)' },
-  { name: 'rtk-bin', kind: 'value', arg: '<path>', help: 'RTK binary name or path (default rtk; or JJH_RTK_BIN)' },
-  { name: 'rtk-timeout-ms', kind: 'value', arg: '<n>', help: 'Timeout for one rtk rewrite probe (default 2000)' },
-  { name: 'jj-snapshot', kind: 'boolean', help: 'Capture pre-mutation jj operation ID into the session log' },
-  { name: 'rollback-on-verify-fail', kind: 'boolean', help: 'Restore pre-mutation jj op if verification fails or run aborts' },
-  { name: 'rollback-scope', kind: 'value', arg: '<s>', help: 'turn (default): restore the turn baseline; mutation: undo newest edits one by one until verify passes' },
-  { name: 'goal', kind: 'value', arg: '<text>', help: 'Goal metadata' },
-  { name: 'tui-engine', kind: 'value', arg: 'auto|go|js', help: 'Full-screen UI engine (auto uses the Go Bubble Tea binary when built)' },
-  { name: 'session-dir', kind: 'value', arg: '<dir>', help: 'Session directory (default ~/.jjh/sessions)' },
-  { name: 'skip-repair', kind: 'boolean', help: 'Skip crash-safe tool pairing repair on resume' },
-  { name: 'no-seal', kind: 'boolean', help: 'Leave the session unsealed so it can be resumed' },
-  { name: 'json', kind: 'boolean', help: 'Stream bounded NDJSON events + final record' },
-  { name: 'online', kind: 'boolean', help: 'doctor: validate the API key against the provider' },
-  { name: 'out', kind: 'value', arg: '<file>', help: 'scrub: write the scrubbed session here' },
-  { name: 'now', kind: 'value', arg: '<iso>', help: 'Override the current time for scrub/sessions' },
-  { name: 'older-than', kind: 'value', arg: '<days>', help: 'sessions list: only sessions older than this many days' },
-  { name: 'limit', kind: 'value', arg: '<n>', help: 'sessions list: max sessions to show (default 20; 0 for all)' },
-  { name: 'apply', kind: 'boolean', help: 'sessions prune: write changes (default is a dry run)' },
-  { name: 'include-unsealed', kind: 'boolean', help: 'sessions prune: also consider unsealed sessions' },
+  // Core options (shown in default `jjh -h`)
+  { name: 'help', alias: 'h', kind: 'boolean', group: 'core', commands: 'all', help: 'Show help (add --all for advanced options, or jjh <cmd> -h)' },
+  { name: 'all', kind: 'boolean', group: 'core', commands: ['help'], help: 'With -h/--help, show all options including advanced flags' },
+  { name: 'version', alias: 'v', kind: 'boolean', group: 'core', commands: ['version'], help: 'Show version' },
+  { name: 'print', alias: 'p', kind: 'boolean', group: 'core', commands: ['run'], help: 'Print response and exit (headless one-shot; reads piped stdin)' },
+  { name: 'continue', alias: 'c', kind: 'boolean', group: 'core', commands: SESSION_TURN_COMMANDS, help: 'Continue the most recent session for this workspace' },
+  { name: 'resume', alias: 'r', kind: 'value', arg: '<id|file>', group: 'core', commands: SESSION_TURN_COMMANDS, help: 'Resume a session by id, prefix, or path (add --fork-session for sealed logs)' },
+  { name: 'fork-session', kind: 'boolean', group: 'core', commands: SESSION_TURN_COMMANDS, help: 'Continue from --resume/--continue in a new linked session log' },
+  { name: 'provider', kind: 'value', arg: 'mock|replay|openai|anthropic|venice', values: ['mock', 'replay', 'openai', 'anthropic', 'venice'], group: 'core', commands: PROVIDER_COMMANDS, help: 'Required for run/chat/tui (or set JJH_PROVIDER / jjh config set provider)' },
+  { name: 'model', kind: 'value', arg: '<id>', group: 'core', commands: PROVIDER_COMMANDS, help: 'Model id (or JJH_MODEL). Anthropic has no default' },
+  { name: 'workspace', kind: 'value', arg: '<dir>', group: 'core', commands: [...TURN_COMMANDS, 'scrub', 'sessions', 'doctor', 'smoke'], help: 'Confined workspace root (default cwd)' },
+  { name: 'output-format', kind: 'value', arg: 'text|json|stream-json', values: ['text', 'json', 'stream-json'], group: 'core', commands: ['run', 'replay', 'config'], help: 'Output format for run/-p (default text; --json aliases stream-json)' },
+  { name: 'permission-mode', kind: 'value', arg: 'default|acceptEdits|plan|bypass', values: ['default', 'acceptEdits', 'plan', 'bypass'], group: 'core', commands: TURN_COMMANDS, help: 'Permission mode: default, acceptEdits, plan (read-only), or bypass' },
+  { name: 'yes', kind: 'boolean', group: 'core', commands: [...TURN_COMMANDS, 'smoke'], help: 'Auto-approve writes (session) and allowed process calls (per call)' },
+  { name: 'json', kind: 'boolean', group: 'core', commands: ['run', 'chat', 'replay', 'validate', 'scrub', 'sessions', 'doctor', 'tools', 'smoke', 'config'], help: 'Stream bounded NDJSON events + final record (or JSON report)' },
+  { name: 'config', kind: 'value', arg: '<file|none>', group: 'core', commands: [...TURN_COMMANDS, 'sessions', 'doctor', 'smoke', 'config'], help: 'User config JSON path (default ~/.jjh/config.json; none disables)' },
+
+  // Advanced options (shown in `jjh -h --all` and matching `jjh <cmd> -h`)
+  { name: 'base-url', kind: 'value', arg: '<url>', group: 'advanced', commands: PROVIDER_COMMANDS, help: 'LLM endpoint override (or JJH_BASE_URL)' },
+  { name: 'api-key', kind: 'value', arg: '<key>', group: 'advanced', commands: PROVIDER_COMMANDS, help: 'API key (overrides provider env var and JJH_API_KEY; prefer env vars)' },
+  { name: 'headroom-url', kind: 'value', arg: '<url>', group: 'advanced', commands: PROVIDER_COMMANDS, help: 'Optional Headroom proxy URL (or JJH_HEADROOM_URL); routes LLM baseUrl through the proxy' },
+  { name: 'fixture', kind: 'value', arg: '<file>', group: 'advanced', commands: ['run', 'replay'], help: 'Fixture for replay' },
+  { name: 'script', kind: 'value', arg: '<json>', group: 'advanced', commands: SESSION_TURN_COMMANDS, help: 'Scripted mock responses' },
+  { name: 'session', kind: 'value', arg: '<file>', group: 'advanced', commands: [...TURN_COMMANDS, 'validate', 'scrub'], help: 'Session log path (.jsonl)' },
+  { name: 'record', kind: 'value', arg: '<file>', group: 'advanced', commands: SESSION_TURN_COMMANDS, help: 'Record LLM exchanges into a replay fixture' },
+  { name: 'prompt', kind: 'value', arg: '<text>', group: 'advanced', commands: ['run', 'tui', 'replay'], help: 'Prompt text when it is not passed as a positional argument' },
+  { name: 'auto-write', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Auto-approve workspace writes only' },
+  { name: 'auto-exec', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Auto-approve allowlisted process calls only' },
+  { name: 'sandbox', kind: 'value', arg: 'local|docker', values: ['local', 'docker'], group: 'advanced', commands: [...TURN_COMMANDS, 'doctor'], help: 'Process seam backend (default local)' },
+  { name: 'docker-image', kind: 'value', arg: '<img>', group: 'advanced', commands: TURN_COMMANDS, help: 'Docker image for --sandbox docker' },
+  { name: 'docker-bin', kind: 'value', arg: '<path>', group: 'advanced', commands: [...TURN_COMMANDS, 'doctor'], help: 'Docker binary (default docker)' },
+  { name: 'exec-allowlist', kind: 'value', arg: 'a,b,c', group: 'advanced', commands: TURN_COMMANDS, help: 'Extra allowed commands (added to jj, git, node, rg, ls, cat, blood, blood-dev)' },
+  { name: 'pin', kind: 'multi', arg: '<path>', group: 'advanced', commands: TURN_COMMANDS, help: 'Pin a file into context (repeatable)' },
+  { name: 'instructions', kind: 'value', arg: '<file|none>', group: 'advanced', commands: TURN_COMMANDS, help: 'Repo instruction file to inject (default AGENTS.md)' },
+  { name: 'skills', kind: 'value', arg: '<glob|none>', group: 'advanced', commands: TURN_COMMANDS, help: 'Project skill files to inject (default .agents/skills/*/SKILL.md)' },
+  { name: 'skill-policy', kind: 'value', arg: '<json>', group: 'advanced', commands: TURN_COMMANDS, help: 'Skill gateway policy: skill-gated tool exposure + per-call authorization (needs --risk)' },
+  { name: 'risk', kind: 'value', arg: '<level>', values: ['low', 'medium', 'high', 'critical'], group: 'advanced', commands: TURN_COMMANDS, help: 'Task risk for the gateway: low|medium|high|critical (no default)' },
+  { name: 'pinned', kind: 'boolean', group: 'advanced', commands: [...TURN_COMMANDS, 'scrub'], help: "Exempt this session's bodies from retention (pin cap, 90d hosted)" },
+  { name: 'retention', kind: 'value', arg: '<file>', group: 'advanced', commands: ['scrub', 'sessions'], help: 'Retention windows JSON for scrub/sessions prune (overrides JJH_RETENTION_POLICY)' },
+  { name: 'context-window', kind: 'value', arg: '<n>', group: 'advanced', commands: TURN_COMMANDS, help: 'Model effective context window (tokens)' },
+  { name: 'compaction-margin', kind: 'value', arg: '<n>', group: 'advanced', commands: TURN_COMMANDS, help: 'Compaction margin (tokens)' },
+  { name: 'recent-turns', kind: 'value', arg: '<n>', group: 'advanced', commands: TURN_COMMANDS, help: 'Recent turns kept verbatim by compaction' },
+  { name: 'tool-result-max-bytes', kind: 'value', arg: '<n>', group: 'advanced', commands: TURN_COMMANDS, help: 'Cap on one tool result before spill' },
+  { name: 'max-steps', kind: 'value', arg: '<n>', group: 'advanced', commands: [...TURN_COMMANDS, 'smoke'], help: 'Step cap per turn' },
+  { name: 'max-continuations', kind: 'value', arg: '<n>', group: 'advanced', commands: TURN_COMMANDS, help: 'Continuation cap after a truncated or incomplete turn' },
+  { name: 'max-attempts', kind: 'value', arg: '<n>', group: 'advanced', commands: [...TURN_COMMANDS, 'smoke'], help: 'LLM retry attempts' },
+  { name: 'base-delay-ms', kind: 'value', arg: '<n>', group: 'advanced', commands: [...TURN_COMMANDS, 'smoke'], help: 'LLM retry base delay in milliseconds' },
+  { name: 'verify-argv', kind: 'value', arg: '<json>', group: 'advanced', commands: TURN_COMMANDS, help: 'Post-edit verification argv array' },
+  { name: 'verifyArgv', kind: 'value', group: 'advanced', commands: TURN_COMMANDS },
+  { name: 'require-tool', kind: 'multi', arg: '<name>', group: 'advanced', commands: ['run', 'replay'], help: 'Require latest result from this run to succeed (run/replay, repeatable)' },
+  { name: 'jj-bin', kind: 'value', arg: '<path>', group: 'advanced', commands: [...TURN_COMMANDS, 'doctor', 'smoke'], help: 'Path to jj binary (default JJH_JJ_BIN or jj on PATH)' },
+  { name: 'rtk', kind: 'value', arg: 'auto|on|off', values: ['auto', 'on', 'off'], group: 'advanced', commands: TURN_COMMANDS, help: 'Route local process commands through RTK (default auto)' },
+  { name: 'rtk-bin', kind: 'value', arg: '<path>', group: 'advanced', commands: TURN_COMMANDS, help: 'RTK binary name or path (default rtk; or JJH_RTK_BIN)' },
+  { name: 'rtk-timeout-ms', kind: 'value', arg: '<n>', group: 'advanced', commands: TURN_COMMANDS, help: 'Timeout for one rtk rewrite probe (default 2000)' },
+  { name: 'jj-snapshot', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Capture pre-mutation jj operation ID into the session log' },
+  { name: 'rollback-on-verify-fail', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Restore pre-mutation jj op if verification fails or run aborts' },
+  { name: 'rollback-scope', kind: 'value', arg: '<s>', values: ['turn', 'mutation'], group: 'advanced', commands: TURN_COMMANDS, help: 'turn (default): restore the turn baseline; mutation: undo newest edits one by one until verify passes' },
+  { name: 'goal', kind: 'value', arg: '<text>', group: 'advanced', commands: TURN_COMMANDS, help: 'Goal metadata' },
+  { name: 'tui-engine', kind: 'value', arg: 'auto|go|js', values: ['auto', 'go', 'js'], group: 'advanced', commands: ['tui'], help: 'Full-screen UI engine (auto uses the Go Bubble Tea binary when built)' },
+  { name: 'session-dir', kind: 'value', arg: '<dir>', group: 'advanced', commands: [...TURN_COMMANDS, 'sessions', 'doctor', 'smoke'], help: 'Session directory (default ~/.jjh/sessions)' },
+  { name: 'skip-repair', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Skip crash-safe tool pairing repair on resume' },
+  { name: 'no-seal', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Leave the session unsealed so it can be resumed' },
+  { name: 'online', kind: 'boolean', group: 'advanced', commands: ['doctor'], help: 'doctor: validate the API key against the provider' },
+  { name: 'out', kind: 'value', arg: '<file>', group: 'advanced', commands: ['scrub'], help: 'scrub: write the scrubbed session here' },
+  { name: 'now', kind: 'value', arg: '<iso>', group: 'advanced', commands: ['scrub', 'sessions'], help: 'Override the current time for scrub/sessions' },
+  { name: 'older-than', kind: 'value', arg: '<days>', group: 'advanced', commands: ['sessions'], help: 'sessions list: only sessions older than this many days' },
+  { name: 'limit', kind: 'value', arg: '<n>', group: 'advanced', commands: ['sessions'], help: 'sessions list: max sessions to show (default 20; 0 for all)' },
+  { name: 'apply', kind: 'boolean', group: 'advanced', commands: ['sessions'], help: 'sessions prune: write changes (default is a dry run)' },
+  { name: 'include-unsealed', kind: 'boolean', group: 'advanced', commands: ['sessions'], help: 'sessions prune: also consider unsealed sessions' },
 ];
+const OPTIONS_BY_NAME = new Map(CLI_OPTIONS.map((opt) => [opt.name, opt]));
 const BOOLEAN = new Set(CLI_OPTIONS.filter((opt) => opt.kind === 'boolean').map((opt) => opt.name));
 // `--grant` was accepted but never read by the CLI (grants are session events), so it is now unknown.
 const MULTI = new Set(CLI_OPTIONS.filter((opt) => opt.kind === 'multi').map((opt) => opt.name));
@@ -129,21 +118,95 @@ const EMPTY_UNSAFE = ['verify-argv', 'verifyArgv', 'exec-allowlist', 'script'];
 const PROVIDERS = new Set(['mock', 'replay', 'openai', 'anthropic', 'venice']);
 const LIVE_SMOKE_PROVIDERS = new Set(['openai', 'anthropic', 'venice']);
 
-const KNOWN_COMMANDS = new Set([
-  'run',
-  'chat',
-  'tui',
-  'replay',
-  'validate',
-  'scrub',
-  'sessions',
-  'doctor',
-  'tools',
-  'smoke',
-  'config',
-  'help',
-  'version',
-]);
+const CLI_COMMANDS = [
+  {
+    name: 'run',
+    summary: 'Run one turn with a provider (headless; alias: -p)',
+    usage: ['jjh run "<prompt>" [options]', 'jjh -p "<prompt>" [options]'],
+  },
+  {
+    name: 'chat',
+    summary: 'Interactive multi-turn REPL',
+    usage: ['jjh chat [options]'],
+  },
+  {
+    name: 'tui',
+    summary: 'Full-screen terminal UI (default when running `jjh` in a TTY)',
+    usage: ['jjh tui [prompt] [options]', 'jjh [prompt] [options]'],
+  },
+  {
+    name: 'config',
+    summary: 'Manage user defaults (~/.jjh/config.json; never stores API keys)',
+    usage: [
+      'jjh config [list] [--config <file>] [--json]',
+      'jjh config get <key> [--config <file>] [--json]',
+      'jjh config set <key> <value> [--config <file>] [--json]',
+      'jjh config unset <key> [--config <file>] [--json]',
+      'jjh config path [--config <file>] [--json]',
+    ],
+  },
+  {
+    name: 'replay',
+    summary: 'Deterministic offline replay + validator',
+    usage: ['jjh replay --fixture <file> [options]'],
+  },
+  {
+    name: 'validate',
+    summary: 'Replay-validate a session log',
+    usage: ['jjh validate <session.jsonl> [--json]'],
+  },
+  {
+    name: 'scrub',
+    summary: 'Apply retention windows to one session log',
+    usage: ['jjh scrub <session.jsonl> [--out <file>] [--now <iso>] [--retention <file>] [--pinned] [--json]'],
+  },
+  {
+    name: 'sessions',
+    summary: 'List, inspect, validate, or prune saved sessions',
+    usage: [
+      'jjh sessions list [--limit <n>] [--older-than <days>] [--workspace <dir>] [--session-dir <dir>] [--json]',
+      'jjh sessions inspect <id|path> [--session-dir <dir>] [--json]',
+      'jjh sessions validate [--session-dir <dir>] [--json]',
+      'jjh sessions prune [--apply] [--include-unsealed] [--retention <file>] [--now <iso>] [--session-dir <dir>] [--json]',
+    ],
+  },
+  {
+    name: 'doctor',
+    summary: 'Check Node, jj, workspace, Docker, session dir, model, and API key',
+    usage: ['jjh doctor [--provider <p>] [--online] [--workspace <dir>] [--json]'],
+  },
+  {
+    name: 'tools',
+    summary: 'List built-in tools and permission tiers',
+    usage: ['jjh tools [--json]'],
+  },
+  {
+    name: 'smoke',
+    summary: 'Live provider smoke test (default openai; requires that provider key)',
+    usage: ['jjh smoke [--provider openai|anthropic|venice] [--json]'],
+  },
+  {
+    name: 'completion',
+    summary: 'Print shell completion script for zsh, bash, or fish',
+    usage: ['jjh completion <zsh|bash|fish>'],
+  },
+  {
+    name: 'help',
+    summary: 'Show top-level or command-specific help',
+    usage: ['jjh help [command] [--all]'],
+  },
+  {
+    name: 'version',
+    summary: 'Show version',
+    usage: ['jjh version', 'jjh -v'],
+  },
+];
+const COMMANDS_BY_NAME = new Map(CLI_COMMANDS.map((c) => [c.name, c]));
+const KNOWN_COMMANDS = new Set(COMMANDS_BY_NAME.keys());
+
+function optionAllowedForCommand(opt, command) {
+  return opt.commands === 'all' || opt.commands.includes(command);
+}
 
 function formatOptionHelp(opt) {
   const names = opt.alias ? `-${opt.alias}, --${opt.name}` : `--${opt.name}`;
@@ -152,8 +215,14 @@ function formatOptionHelp(opt) {
   return `  ${padded}${opt.help}`;
 }
 
-export function formatHelp() {
-  const optionLines = CLI_OPTIONS.filter((opt) => opt.help).map(formatOptionHelp);
+export function formatHelp({ all = false } = {}) {
+  const coreLines = CLI_OPTIONS.filter((opt) => opt.help && opt.group === 'core').map(formatOptionHelp);
+  const advLines = all
+    ? CLI_OPTIONS.filter((opt) => opt.help && opt.group === 'advanced').map(formatOptionHelp)
+    : [];
+  const optionsSection = all
+    ? `Core options:\n${coreLines.join('\n')}\n\nAdvanced options:\n${advLines.join('\n')}`
+    : `Core options:\n${coreLines.join('\n')}\n\nRun "jjh -h --all" for all options, or "jjh <command> -h" for command-specific help.`;
   return `jjh — confined coding-agent harness (TheHarnesGuide.md)
 
 Usage:
@@ -162,30 +231,56 @@ Usage:
   jjh -c [-p "<prompt>"] [options]        Continue the latest session for this workspace
   jjh -r <id|file> [--fork-session]       Resume or fork a specific session
   jjh run "<prompt>" [options]            Run one turn with a provider
-  jjh chat [options]                      Interactive multi-turn REPL (same options as run)
-  jjh tui [options]                       Full-screen terminal UI (same options as chat)
+  jjh chat [options]                      Interactive multi-turn REPL
+  jjh tui [options]                       Full-screen terminal UI
   jjh config [list|get|set|unset|path]    Manage user defaults (~/.jjh/config.json; never stores API keys)
   jjh replay --fixture <file> [options]   Deterministic offline replay + validator
   jjh validate <session.jsonl> [--json]   Replay-validate a session log
-  jjh scrub <session.jsonl> [--out f] [--now ISO] [--retention policy.json] [--json]
-  jjh sessions list [--limit <n>] [--older-than <days>] [--workspace <dir>] [--session-dir <dir>] [--json]
-  jjh sessions inspect <id|path> [--json] Header, event counts, tool usage, validation
-  jjh sessions validate [--json]          Replay-validate every session in the session dir
-  jjh sessions prune [--apply] [--include-unsealed] [--retention f] [--now ISO] [--json]
-                                          Apply retention windows to old sessions (dry run unless --apply)
-  jjh doctor [--provider p] [--online] [--json]
-                                          Check Node, jj, workspace, Docker, session dir and API key
+  jjh scrub <session.jsonl> [options]     Apply retention windows to one session log
+  jjh sessions <list|inspect|validate|prune> [options]
+  jjh doctor [--provider p] [--online]    Check Node, jj, workspace, Docker, session dir, and API key
   jjh tools [--json]                      List tools and permission tiers
-  jjh smoke [--provider openai|anthropic|venice] [--json]
-                                          Live provider smoke test (default openai; requires that provider's API key)
+  jjh smoke [--provider p] [--json]       Live provider smoke test (openai|anthropic|venice)
+  jjh completion <zsh|bash|fish>          Print shell completion script
 
-Options:
-${optionLines.join('\n')}
+${optionsSection}
 
-Exit codes: 0 ok, 1 run error, 2 usage/misconfiguration (missing --provider or API key, unknown option,
-option without a value, empty --verify-argv/--exec-allowlist/--script), 130 aborted.
+Exit codes: 0 ok, 1 run error, 2 usage/misconfiguration, 130 aborted.
 Options take a value as "--name value" or "--name=value". Put "--" before a one-word prompt shaped like a flag.
 `;
+}
+
+export function formatCommandHelp(commandName) {
+  const cmd = COMMANDS_BY_NAME.get(commandName);
+  if (!cmd) throw new CliError(`unknown command: ${commandName} (see jjh --help)`);
+  const validOpts = CLI_OPTIONS.filter((opt) => opt.help && optionAllowedForCommand(opt, commandName));
+  const coreOpts = validOpts.filter((opt) => opt.group === 'core');
+  const advOpts = validOpts.filter((opt) => opt.group === 'advanced');
+  const usageBlock = cmd.usage.map((u) => `  ${u}`).join('\n');
+  let optsBlock;
+  if (coreOpts.length && advOpts.length) {
+    optsBlock = `Options:\n${coreOpts.map(formatOptionHelp).join('\n')}\n\nAdvanced options:\n${advOpts.map(formatOptionHelp).join('\n')}`;
+  } else {
+    optsBlock = `Options:\n${validOpts.map(formatOptionHelp).join('\n')}`;
+  }
+  return `jjh ${cmd.name} — ${cmd.summary}
+
+Usage:
+${usageBlock}
+
+${optsBlock}
+`;
+}
+
+export function assertCommandOptions(command, opts) {
+  for (const name of Object.keys(opts)) {
+    if (name === '_' || name === 'help') continue;
+    const opt = OPTIONS_BY_NAME.get(name);
+    if (!opt) continue;
+    if (!optionAllowedForCommand(opt, command)) {
+      throw new CliError(`--${name} is not valid for "${command}" (see jjh ${command} -h)`);
+    }
+  }
 }
 
 // A mistyped flag (--workspce, --max-step) would otherwise be dropped silently and the run would
@@ -360,7 +455,7 @@ function makeApprovalPrompt({ yes = false, autoWrite = false, autoExec = false, 
     // Non-interactive / missing io must fail closed with a clean deny (FIND-1).
     if (rl || io?.stdin?.isTTY) {
       const own = !rl;
-      const iface = rl ?? createInterface({ input: io.stdin, output: io.stderr });
+      const iface = rl ?? (await import('node:readline/promises')).createInterface({ input: io.stdin, output: io.stderr });
       try {
         const target =
           req.tier === 'write'
@@ -417,7 +512,7 @@ async function readPipedStdin(io) {
   return Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '');
 }
 
-function resolveSessionContinuation(opts) {
+async function resolveSessionContinuation(opts) {
   if (opts.continue && opts.resume) {
     throw new CliError('cannot combine --continue (-c) with --resume (-r)');
   }
@@ -427,6 +522,7 @@ function resolveSessionContinuation(opts) {
     }
     return { resumePath: undefined, forkFromPath: undefined };
   }
+  const { SessionInventoryError, findLatestSession, resolveSessionPath } = await import('../session/inventory.mjs');
   const cfg = Config.load({
     configPath: opts.config,
     workspaceRoot: opts.workspace,
@@ -554,7 +650,7 @@ function buildRuntimeOptions(opts, extra = {}) {
 async function runCommand(opts, io, extra = {}) {
   const userConfig = loadUserConfig({ configPath: opts.config });
   const outputFormat = resolveOutputFormat(opts, userConfig);
-  const continuation = resolveSessionContinuation(opts);
+  const continuation = await resolveSessionContinuation(opts);
   const basePrompt = extra.prompt ?? (opts._.slice(1).join(' ') || opts.prompt || '');
   const stdinText = extra.readStdin ? await readPipedStdin(io) : '';
   const combinedPrompt = basePrompt && stdinText
@@ -564,10 +660,21 @@ async function runCommand(opts, io, extra = {}) {
   const { options, prompt } = buildRuntimeOptions(opts, { ...extra, io, continuation, prompt: combinedPrompt });
   if (!prompt && options.provider !== 'replay') throw new CliError('missing prompt (usage: jjh -p "prompt" or jjh run "prompt")');
   const requiredTools = [...new Set(opts['require-tool'] ?? [])];
-  const toolNames = createToolRegistry(createBuiltinTools()).names();
-  for (const name of requiredTools) {
-    if (!toolNames.includes(name)) throw new CliError(`--require-tool expects a known tool; got ${name}`);
+  if (requiredTools.length) {
+    const [{ createToolRegistry }, { createBuiltinTools }] = await Promise.all([
+      import('../tools/registry.mjs'),
+      import('../tools/builtin.mjs'),
+    ]);
+    const toolNames = createToolRegistry(createBuiltinTools()).names();
+    for (const name of requiredTools) {
+      if (!toolNames.includes(name)) throw new CliError(`--require-tool expects a known tool; got ${name}`);
+    }
   }
+  const [{ createRuntime }, { boundEvent }, { validateReplay }] = await Promise.all([
+    import('../runtime/wire.mjs'),
+    import('../session/log.mjs'),
+    import('../session/derive.mjs'),
+  ]);
   const checks = new Map(requiredTools.map((name) => [name, { name, status: 'missing', exitCode: null }]));
   let verification = null;
   let rollback = null;
@@ -658,6 +765,7 @@ async function runCommand(opts, io, extra = {}) {
 
 async function replayCommand(opts, io) {
   if (!opts.fixture) throw new CliError('replay requires --fixture <path>');
+  const { loadFixture } = await import('../llm/fixture.mjs');
   const fixture = loadFixture(opts.fixture);
   const prompt = opts.prompt ?? fixture.header.prompt ?? opts._.slice(1).join(' ');
   const merged = { ...opts, provider: 'replay', prompt, yes: opts.yes ?? true };
@@ -686,7 +794,8 @@ function assertResumable(path) {
   }
 }
 
-function validateCommand(opts, io) {
+async function validateCommand(opts, io) {
+  const { validateReplay } = await import('../session/derive.mjs');
   const entries = readSession(opts._[1] ?? opts.session);
   const report = validateReplay(entries);
   if (opts.json) writeLine(io, JSON.stringify(report));
@@ -696,7 +805,7 @@ function validateCommand(opts, io) {
 }
 
 // --retention wins over JJH_RETENTION_POLICY so a one-off scrub can use other windows without touching env.
-function resolveScrubPolicy(opts) {
+async function resolveScrubPolicy(opts) {
   if (opts.retention === undefined) return Config.load({ workspaceRoot: opts.workspace, lenientJjBin: true }).retention;
   if (opts.retention === true) throw new CliError('--retention requires a JSON file path');
   let overrides;
@@ -705,14 +814,16 @@ function resolveScrubPolicy(opts) {
   } catch (err) {
     throw new CliError(`--retention ${opts.retention}: ${err.code === 'ENOENT' ? 'file not found' : 'not valid JSON'}`);
   }
+  const { resolveRetentionPolicy } = await import('../session/retention.mjs');
   return resolveRetentionPolicy(overrides);
 }
 
-function scrubCommand(opts, io) {
+async function scrubCommand(opts, io) {
+  const { applyRetention } = await import('../session/retention.mjs');
   const entries = readSession(opts._[1] ?? opts.session);
   const now = opts.now ? Date.parse(opts.now) : Date.now();
   if (Number.isNaN(now)) throw new CliError(`invalid --now: ${opts.now}`);
-  const policy = resolveScrubPolicy(opts);
+  const policy = await resolveScrubPolicy(opts);
   const result = applyRetention(entries, { now, pinnedOverride: opts.pinned ? true : undefined, policy });
   if (opts.out) writeFileSync(opts.out, result.entries.map((e) => JSON.stringify(e)).join('\n') + '\n', 'utf8');
   const report = { ok: true, summary: result.summary, out: opts.out ?? null };
@@ -734,7 +845,15 @@ function parseNow(opts) {
 
 const pad = (text, width) => String(text ?? '').padEnd(width);
 
-function sessionsCommand(opts, io) {
+async function sessionsCommand(opts, io) {
+  const {
+    SessionInventoryError,
+    inspectSession,
+    listSessions,
+    pruneSessions,
+    resolveSessionPath,
+    validateSessions,
+  } = await import('../session/inventory.mjs');
   const action = opts._[1];
   const dir = opts['session-dir'] ?? Config.load({ workspaceRoot: opts.workspace, lenientJjBin: true }).sessionDir;
   const now = parseNow(opts);
@@ -797,7 +916,7 @@ function sessionsCommand(opts, io) {
         return resolveOk(allOk);
       }
       case 'prune': {
-        const policy = resolveScrubPolicy(opts);
+        const policy = await resolveScrubPolicy(opts);
         const results = pruneSessions(dir, { policy, now, apply: Boolean(opts.apply), includeUnsealed: Boolean(opts['include-unsealed']) });
         const failed = results.some((r) => r.action === 'error');
         if (opts.json) writeLine(io, JSON.stringify({ dir, applied: Boolean(opts.apply), policy: policy.days, results }));
@@ -878,8 +997,9 @@ function configCommand(opts, io) {
 }
 
 async function doctorCommand(opts, io) {
+  const { runDoctor } = await import('../runtime/doctor.mjs');
   const provider = opts.provider ?? resolveDefaultProvider({ configPath: opts.config }) ?? undefined;
-  const config = Config.load({ configPath: opts.config, lenientJjBin: true, workspaceRoot: opts.workspace, provider, apiKey: opts['api-key'], baseUrl: opts['base-url'], headroomUrl: opts['headroom-url'], jjBin: opts['jj-bin'], sandbox: opts.sandbox, dockerBin: opts['docker-bin'], sessionDir: opts['session-dir'] });
+  const config = Config.load({ configPath: opts.config, lenientJjBin: true, workspaceRoot: opts.workspace, provider, model: opts.model, apiKey: opts['api-key'], baseUrl: opts['base-url'], headroomUrl: opts['headroom-url'], jjBin: opts['jj-bin'], sandbox: opts.sandbox, dockerBin: opts['docker-bin'], sessionDir: opts['session-dir'] });
   const report = await runDoctor(config, { online: Boolean(opts.online) });
   if (opts.json) writeLine(io, JSON.stringify(report));
   else {
@@ -889,11 +1009,31 @@ async function doctorCommand(opts, io) {
   return resolveOk(report.ok);
 }
 
-function toolsCommand(opts, io) {
+async function toolsCommand(opts, io) {
+  const [{ createToolRegistry }, { createBuiltinTools }] = await Promise.all([
+    import('../tools/registry.mjs'),
+    import('../tools/builtin.mjs'),
+  ]);
   const registry = createToolRegistry(createBuiltinTools());
   const rows = registry.tools().map((t) => ({ name: t.name, tier: t.tier, description: t.description }));
   if (opts.json) writeLine(io, JSON.stringify(rows));
   else for (const r of rows) writeLine(io, `${r.name}\t${r.tier}\t${r.description}`);
+  return EXIT.OK;
+}
+
+async function completionCommand(opts, io) {
+  const shell = opts._[1];
+  const { COMPLETION_SHELLS, generateCompletion } = await import('./completion.mjs');
+  if (!shell || !COMPLETION_SHELLS.has(shell)) {
+    throw new CliError(`completion requires a shell: ${[...COMPLETION_SHELLS].join(' | ')}`);
+  }
+  io.stdout.write(
+    generateCompletion(shell, {
+      commands: CLI_COMMANDS,
+      options: CLI_OPTIONS,
+      configKeys: [...USER_CONFIG_KEYS],
+    }),
+  );
   return EXIT.OK;
 }
 
@@ -905,7 +1045,13 @@ function isChatExit(line) {
 }
 
 async function chatCommand(opts, io) {
-  const continuation = resolveSessionContinuation(opts);
+  const continuation = await resolveSessionContinuation(opts);
+  const [{ createInterface }, { createRuntime }, { boundEvent }, { validateReplay }] = await Promise.all([
+    import('node:readline/promises'),
+    import('../runtime/wire.mjs'),
+    import('../session/log.mjs'),
+    import('../session/derive.mjs'),
+  ]);
   const rl = createInterface({ input: io.stdin, output: io.stderr });
   let runtime;
   try {
@@ -1025,7 +1171,7 @@ async function tuiCommand(opts, io, extra = {}) {
   if (!io.stdin?.isTTY || !io.stdout?.isTTY) {
     throw new CliError('tui needs an interactive terminal (stdin and stdout TTYs); pass -p/--print for headless runs or use jjh chat for pipes');
   }
-  const continuation = resolveSessionContinuation(opts);
+  const continuation = await resolveSessionContinuation(opts);
   const userConfig = loadUserConfig({ configPath: opts.config });
   const engine = opts['tui-engine'] ?? userConfig.tuiEngine ?? 'auto';
   if (!['auto', 'go', 'js'].includes(engine)) {
@@ -1042,17 +1188,20 @@ async function tuiCommand(opts, io, extra = {}) {
   );
   options.seal = false;
   const isRealTerminal = io.stdin === process.stdin && io.stdout === process.stdout;
-  const useGo = engine === 'go' || (engine === 'auto' && isRealTerminal && goTuiAvailable());
-  if (useGo) {
-    if (!goTuiAvailable()) {
-      throw new CliError(`Go TUI binary not built (${goTuiBinaryPath()}); run npm run tui:build`);
-    }
-    try {
-      return await runGoTui({ options, opts, io });
-    } catch (err) {
-      if (engine === 'go') throw err;
+  if (engine === 'go' || (engine === 'auto' && isRealTerminal)) {
+    const { goTuiAvailable, goTuiBinaryPath, runGoTui } = await import('./tui-go.mjs');
+    if (engine === 'go' || goTuiAvailable()) {
+      if (!goTuiAvailable()) {
+        throw new CliError(`Go TUI binary not built (${goTuiBinaryPath()}); run npm run tui:build`);
+      }
+      try {
+        return await runGoTui({ options, opts, io });
+      } catch (err) {
+        if (engine === 'go') throw err;
+      }
     }
   }
+  const { runTui } = await import('./tui.mjs');
   return await runTui({ options, opts, io });
 }
 
@@ -1114,18 +1263,21 @@ async function smokeCommand(opts, io) {
   return ok ? EXIT.OK : EXIT.RUN_ERROR;
 }
 
-const HELP = formatHelp();
-
 export async function main(argv = process.argv.slice(2), io = { stdout: process.stdout, stderr: process.stderr, stdin: process.stdin }) {
   const opts = parseArgs(argv);
   const first = opts._[0];
   try {
     assertKnownOptions(opts);
     if (opts.help === true) {
-      writeLine(io, HELP);
+      if (first) {
+        writeLine(io, formatCommandHelp(first));
+      } else {
+        writeLine(io, formatHelp({ all: Boolean(opts.all) }));
+      }
       return EXIT.OK;
     }
     if (opts.version === true && !first) {
+      assertCommandOptions('version', opts);
       writeLine(io, `jjh ${JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version}`);
       return EXIT.OK;
     }
@@ -1149,6 +1301,9 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
         command = 'tui';
         implicit = true;
       } else {
+        if (opts.all) {
+          throw new CliError('--all can only be used with -h/--help or "jjh help"');
+        }
         command = 'help';
       }
     } else if (isInteractiveTty) {
@@ -1159,6 +1314,8 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
       throw new CliError(`unknown command: ${first} (pass -p/--print to run a prompt headlessly, or see jjh --help)`);
     }
 
+    assertCommandOptions(command, opts);
+
     if (command === 'run' || command === 'chat' || command === 'tui') {
       assertNoStrayFlags(opts, implicit ? 0 : 1);
       if (command === 'tui' && !isInteractiveTty) {
@@ -1166,17 +1323,16 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
       }
       assertProvider(opts);
     }
-    if (opts['require-tool'] && command !== 'run' && command !== 'replay') {
-      throw new CliError('--require-tool is supported by run and replay only');
-    }
     switch (command) {
       case 'version':
         writeLine(io, `jjh ${JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version}`);
         return EXIT.OK;
       case 'help':
-      case undefined:
-        writeLine(io, HELP);
+      case undefined: {
+        const topic = first === 'help' ? opts._[1] : undefined;
+        writeLine(io, topic ? formatCommandHelp(topic) : formatHelp({ all: Boolean(opts.all) }));
         return EXIT.OK;
+      }
       case 'run': {
         const res = await runCommand(opts, io, {
           provider: resolveProvider(opts) ?? 'mock',
@@ -1192,19 +1348,21 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
       case 'replay':
         return (await replayCommand(opts, io)).exitCode;
       case 'validate':
-        return validateCommand(opts, io);
+        return await validateCommand(opts, io);
       case 'scrub':
-        return scrubCommand(opts, io);
+        return await scrubCommand(opts, io);
       case 'tools':
-        return toolsCommand(opts, io);
+        return await toolsCommand(opts, io);
       case 'sessions':
-        return sessionsCommand(opts, io);
+        return await sessionsCommand(opts, io);
       case 'doctor':
         return await doctorCommand(opts, io);
       case 'smoke':
         return await smokeCommand(opts, io);
       case 'config':
         return configCommand(opts, io);
+      case 'completion':
+        return await completionCommand(opts, io);
       default:
         throw new CliError(`unknown command: ${command}`);
     }
