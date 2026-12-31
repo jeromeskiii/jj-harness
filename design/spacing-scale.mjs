@@ -1,5 +1,5 @@
 // Report-only spacing-scale scanner. Source locations never include line numbers.
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, lstatSync } from 'node:fs';
 import { extname, join, relative } from 'node:path';
 
 import { deriveStatus, fingerprint } from './contract.mjs';
@@ -8,44 +8,64 @@ import { loadDesignContext } from './load.mjs';
 
 const SCAN_EXT = new Set(['.css', '.scss', '.html', '.jsx', '.tsx', '.vue']);
 const SPACING_DECL =
-  /(?:^|[^\w-])((?:margin|padding|gap|row-gap|column-gap|inset)(?:-(?:top|right|bottom|left|block|inline|block-start|block-end|inline-start|inline-end))?)\s*:\s*([^;{}]+)/gi;
+  /(?<![\w-])(?:margin|padding|gap|row-?gap|column-?gap|inset)(?:-?(?:top|right|bottom|left|block|inline|block-?start|block-?end|inline-?start|inline-?end))?\s*:\s*/gi;
 const PX_VALUE = /(-?\d*\.?\d+)px\b/g;
 
 function walkFiles(root) {
   const out = [];
   for (const name of readdirSync(root)) {
     const path = join(root, name);
-    const st = statSync(path);
+    const st = lstatSync(path);
     if (st.isDirectory()) out.push(...walkFiles(path));
-    else if (SCAN_EXT.has(extname(name))) out.push(path);
+    else if (st.isFile() && SCAN_EXT.has(extname(name))) out.push(path);
   }
   return out;
 }
 
-function currentSymbol(css, index) {
-  const before = css.slice(0, index);
-  const open = before.lastIndexOf('{');
-  if (open === -1) return 'module';
-  const selectorChunk = before.slice(0, open);
-  const line = selectorChunk.split(/[{}]/).pop() ?? '';
-  const symbol = line.trim().split('\n').pop()?.trim();
-  return symbol || 'module';
+function stripComments(source, lineComments) {
+  // Preserve quoted literals, including URL schemes and JSX string values.
+  return source.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\/|(?<!:)\/\/[^\n]*/g,
+    token => token.startsWith('/*') || (lineComments && token.startsWith('//')) ? ' ' : token);
+}
+
+function* declarations(file, source) {
+  const jsx = /\.[jt]sx$/i.test(file);
+  const text = stripComments(source, jsx || file.endsWith('.scss'));
+  const stack = [];
+  let cursor = 0;
+  let start = 0;
+  for (const match of text.matchAll(SPACING_DECL)) {
+    // The match starts at the property, even when it immediately follows a brace.
+    for (; cursor < match.index; cursor++) {
+      const ch = text[cursor];
+      if (ch === '{') {
+        stack.push(text.slice(start, cursor).trim().split('\n').at(-1)?.trim() || stack.at(-1) || 'module');
+      } else if (ch === '}') {
+        stack.pop();
+      }
+      if ('{};'.includes(ch)) start = cursor + 1;
+    }
+    const rest = text.slice(match.index + match[0].length);
+    let value = /^[^;{}]*/.exec(rest)[0];
+    if (jsx) {
+      const literal = /^(?:"([^"]*)"|'([^']*)'|(-?\d*\.?\d+)(?=\s*[,}]))/.exec(rest);
+      if (!literal) continue;
+      value = literal[1] ?? literal[2] ?? literal[3] + 'px';
+    }
+    yield { symbol: stack.at(-1) ?? 'module', value };
+  }
 }
 
 export function scanSpacingSource({ file, source, spacing, modes, store }) {
   const allowed = new Set(spacing);
   const occurrence = new Map();
   const violations = [];
-  SPACING_DECL.lastIndex = 0;
-  let match;
-  while ((match = SPACING_DECL.exec(source))) {
-    const valueText = match[2];
+  for (const { symbol, value: valueText } of declarations(file, source)) {
     PX_VALUE.lastIndex = 0;
     let px;
     while ((px = PX_VALUE.exec(valueText))) {
       const amount = Number(px[1]);
       if (!Number.isFinite(amount) || allowed.has(amount)) continue;
-      const symbol = currentSymbol(source, match.index);
       const value = `${px[1]}px`;
       const triple = `${file}\0${symbol}\0${value}`;
       const n = occurrence.get(triple) ?? 0;
