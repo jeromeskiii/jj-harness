@@ -29,6 +29,9 @@ export class MockLlmAdapter {
       const { code, status, message } = item.fail;
       throw new LlmError(code ?? LLM_CODES.SERVER, message ?? 'scripted failure', { status });
     }
+    if (item.thinking) {
+      yield { type: 'thinking_delta', text: item.thinking };
+    }
     if (item.text) {
       yield { type: 'text_delta', text: item.text };
     }

@@ -90,6 +90,7 @@ export function createLoop({ session, llm, tools, hooks, config, fs, process: pr
         assistant: {
           text: stream.text,
           toolCalls: stream.toolCalls,
+          ...(stream.thinking ? { thinking: stream.thinking } : {}),
           ...(stream.assistantBlocks?.length ? { providerContent: stream.assistantBlocks } : {}),
         },
         usage: stream.usage,

@@ -117,6 +117,15 @@ export class OpenAiCompatibleAdapter {
           const choice = json.choices?.[0];
           if (!choice) continue;
           const delta = choice.delta ?? {};
+          const reasoning =
+            typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0
+              ? delta.reasoning_content
+              : typeof delta.reasoning === 'string' && delta.reasoning.length > 0
+                ? delta.reasoning
+                : '';
+          if (reasoning) {
+            yield { type: 'thinking_delta', text: reasoning };
+          }
           if (typeof delta.content === 'string' && delta.content.length > 0) {
             yield { type: 'text_delta', text: delta.content };
           }

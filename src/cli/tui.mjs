@@ -36,8 +36,8 @@ const FAILED_STOP_REASONS = new Set([
 ]);
 
 const HELP_LINES = [
-  'commands: /help  /todos [clear|toggle]  /status  /diff  /undo  /land [bookmark]  /commands  /model [id]  /compact  /expand  /mcp  /session  /clear  /exit',
-  'keys: Enter send/queue  ·  Shift/Alt+Enter newline  ·  Tab complete (@file, /cmds)  ·  Ctrl+O toggle tools  ·  Ctrl+T toggle todos  ·  PgUp/PgDn/Wheel scroll  ·  Up/Down history  ·  Ctrl+C abort/exit  ·  Ctrl+D exit',
+  'commands: /help  /todos [clear|toggle]  /status  /diff  /undo  /land [bookmark]  /commands  /model [id]  /compact  /expand  /thinking  /mcp  /session  /clear  /exit',
+  'keys: Enter send/queue  ·  Shift/Alt+Enter newline  ·  Tab complete (@file, /cmds)  ·  Ctrl+O toggle tools  ·  Ctrl+R toggle thinking  ·  Ctrl+T toggle todos  ·  PgUp/PgDn/Wheel scroll  ·  Up/Down history  ·  Ctrl+C abort/exit  ·  Ctrl+D exit',
 ];
 
 export const SLASH_COMMANDS = [
@@ -51,6 +51,7 @@ export const SLASH_COMMANDS = [
   { name: '/model', desc: 'show or switch model' },
   { name: '/compact', desc: 'compact the conversation now' },
   { name: '/expand', desc: 'toggle expanded tool output' },
+  { name: '/thinking', desc: 'toggle reasoning/thinking blocks' },
   { name: '/mcp', desc: 'list MCP servers and their tools' },
   { name: '/session', desc: 'show session log path' },
   { name: '/clear', desc: 'clear the transcript' },
@@ -434,7 +435,7 @@ const SGR_MOUSE_RE = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/;
 const CONTROL = {
   '\r': 'enter', '\n': 'enter', '\x7f': 'backspace', '\b': 'backspace',
   '\x03': 'ctrl-c', '\x04': 'ctrl-d', '\x01': 'home', '\x05': 'end',
-  '\x0f': 'toggle-tools', '\x14': 'toggle-todos',
+  '\x0f': 'toggle-tools', '\x12': 'toggle-thinking', '\x14': 'toggle-todos',
   '\x15': 'kill-start', '\x0b': 'kill-end', '\x17': 'kill-word', '\t': 'tab',
 };
 
@@ -541,9 +542,11 @@ export function createView() {
   return {
     blocks: [],
     draft: '',
+    draftThinking: '',
     draftTools: [],
     running: false,
     toolsExpanded: false,
+    thinkingExpanded: false,
     turn: 0,
     step: 0,
     stopReason: null,
@@ -597,6 +600,7 @@ export function ingestEvent(view, event) {
       view.turn = data.turn ?? view.turn;
       view.step = 0;
       view.draft = '';
+      view.draftThinking = '';
       view.draftTools = [];
       view.stopReason = null;
       view.lastErrorCode = null;
@@ -605,13 +609,25 @@ export function ingestEvent(view, event) {
     case 'step/begin':
       view.step = data.step ?? view.step;
       view.draft = '';
+      view.draftThinking = '';
       view.draftTools = [];
       view.lastErrorCode = null;
       break;
     case 'llm/stream': {
       const assistant = data.assistant ?? {};
+      const thinkingText =
+        typeof assistant.thinking === 'string' && assistant.thinking
+          ? assistant.thinking
+          : Array.isArray(assistant.providerContent)
+            ? assistant.providerContent
+                .filter((b) => b?.type === 'thinking' && typeof b.thinking === 'string' && b.thinking)
+                .map((b) => b.thinking)
+                .join('\n')
+            : '';
+      if (thinkingText) view.blocks.push({ role: 'thinking', text: thinkingText });
       if (assistant.text) view.blocks.push({ role: 'assistant', text: String(assistant.text) });
       view.draft = '';
+      view.draftThinking = '';
       view.draftTools = [];
       break;
     }
@@ -660,6 +676,7 @@ export function ingestEvent(view, event) {
     }
     case 'llm/retry':
       view.draft = '';
+      view.draftThinking = '';
       view.draftTools = [];
       view.blocks.push({
         role: 'info',
@@ -795,7 +812,9 @@ export function ingestEvent(view, event) {
 
 export function applyDelta(view, delta) {
   if (!delta) return;
-  if (delta.type === 'text_delta') {
+  if (delta.type === 'thinking_delta') {
+    view.draftThinking = `${view.draftThinking ?? ''}${delta.text ?? ''}`;
+  } else if (delta.type === 'text_delta') {
     view.draft += delta.text ?? '';
   } else if (delta.type === 'tool_call_delta') {
     const index = delta.index ?? view.draftTools.length;
@@ -862,11 +881,33 @@ function renderMarkdownText(text, width) {
   return lines;
 }
 
-function renderBlock(block, W, toolsExpanded) {
+function renderThinkingLines(text, W, { expanded = false, live = false } = {}) {
+  const clean = sanitizeTerminalText(text).trimEnd();
+  if (!clean) return [];
+  const rawLines = clean.split('\n');
+  const lineLabel = `${rawLines.length} line${rawLines.length === 1 ? '' : 's'}`;
+  const charLabel = `${clean.length} char${clean.length === 1 ? '' : 's'}`;
+  const glyph = expanded ? '▾' : '▸';
+  const verb = live ? 'thinking…' : 'thought';
+  const out = [paint(DIM, truncate(`  ${glyph} ${verb} (${lineLabel} · ${charLabel})  [Ctrl+R]`, W))];
+  if (expanded) {
+    const innerWidth = Math.max(8, W - 6);
+    for (const raw of rawLines) {
+      for (const wrapped of wrapProse(raw, innerWidth)) {
+        out.push(paint(DIM, `    │ ${wrapped}`));
+      }
+    }
+  }
+  return out;
+}
+
+function renderBlock(block, W, toolsExpanded, thinkingExpanded = false) {
   const cacheKey =
     block.role === 'tool'
       ? `${W}:${toolsExpanded ? 1 : 0}:${block.state}:${block.name}:${block.argsRaw}:${block.summary}:${block.detail}:${block.output ?? ''}`
-      : `${W}:${block.role}:${block.text ?? ''}`;
+      : block.role === 'thinking'
+        ? `${W}:${thinkingExpanded ? 1 : 0}:thinking:${block.text ?? ''}`
+        : `${W}:${block.role}:${block.text ?? ''}`;
   const cached = BLOCK_CACHE.get(block);
   if (cached && cached.key === cacheKey) return cached.lines;
 
@@ -876,6 +917,8 @@ function renderBlock(block, W, toolsExpanded) {
       const prefix = i === 0 ? paint(`${BOLD};${CYAN}`, '❯ ') : '  ';
       lines.push(prefix + paint(BOLD, line));
     });
+  } else if (block.role === 'thinking') {
+    lines.push(...renderThinkingLines(block.text, W, { expanded: thinkingExpanded, live: false }));
   } else if (block.role === 'assistant') {
     lines.push(...renderMarkdownText(block.text, W));
   } else if (block.role === 'tool') {
@@ -925,9 +968,14 @@ export function renderBody(view, width) {
     if (lines.length && lines.at(-1) !== '') lines.push('');
   };
   const toolsExpanded = Boolean(view.toolsExpanded);
+  const thinkingExpanded = Boolean(view.thinkingExpanded);
   for (const block of view.blocks) {
-    if (block.role === 'user' || block.role === 'assistant') blank();
-    lines.push(...renderBlock(block, W, toolsExpanded));
+    if (block.role === 'user' || block.role === 'assistant' || block.role === 'thinking') blank();
+    lines.push(...renderBlock(block, W, toolsExpanded, thinkingExpanded));
+  }
+  if (view.running && view.draftThinking) {
+    blank();
+    lines.push(...renderThinkingLines(view.draftThinking, W, { expanded: thinkingExpanded, live: true }));
   }
   if (view.running && view.draft) {
     blank();
@@ -1540,6 +1588,12 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     } else if (name === '/expand' || name === '/tools') {
       view.toolsExpanded = !view.toolsExpanded;
       view.blocks.push({ role: 'info', text: `tool output ${view.toolsExpanded ? 'expanded' : 'collapsed'}` });
+    } else if (name === '/thinking') {
+      const arg = (rest[0] ?? '').toLowerCase();
+      if (arg === 'on' || arg === 'show') view.thinkingExpanded = true;
+      else if (arg === 'off' || arg === 'hide') view.thinkingExpanded = false;
+      else view.thinkingExpanded = !view.thinkingExpanded;
+      view.blocks.push({ role: 'info', text: `thinking ${view.thinkingExpanded ? 'expanded' : 'collapsed'}` });
     } else if (name === '/model') {
       const nextModel = rest.join(' ').trim();
       const provider = runtime?.config?.provider ?? options.provider ?? 'mock';
@@ -1717,6 +1771,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
         view.running = false;
         controller = null;
         view.draft = '';
+        view.draftThinking = '';
         view.draftTools = [];
         if (activeRun === runPromise) activeRun = null;
         render();
@@ -1830,6 +1885,11 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     }
     if (key.key === 'toggle-tools') {
       view.toolsExpanded = !view.toolsExpanded;
+      render();
+      return;
+    }
+    if (key.key === 'toggle-thinking') {
+      view.thinkingExpanded = !view.thinkingExpanded;
       render();
       return;
     }
