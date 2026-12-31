@@ -35,6 +35,7 @@
     "tui:test": "cd tui && go test ./..."
   },
   "devDependencies": {
+    "@babel/parser": "8.1.9",
     "@vostride/agent-qa-subscription-auth": "0.3.16",
     "agent-qa": "0.3.16",
     "bla-agents": "3.10.15"

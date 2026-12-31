@@ -119,3 +119,18 @@ test('tagged CSS templates and JSX object styles coexist', () => {
   const source = 'const Card = styled.div`padding:23px; gap: 7px;`; const el = <Card style={{marginTop:19}} />;';
   assert.deepEqual(scan('card.jsx', source).map(v => v.value), ['23px', '7px', '19px']);
 });
+
+test('a backtick regex does not change JSX style parsing', () => {
+  const source = 'const re = /`/; const el = <Card style={{padding:23}} />;';
+  assert.deepEqual(scan('card.tsx', source).map(v => v.value), ['23px']);
+});
+
+test('JSX inside a template interpolation uses object values', () => {
+  const source = 'const page = `${render(<div style={{padding:23}} />)}`;';
+  assert.deepEqual(scan('card.tsx', source).map(v => v.value), ['23px']);
+});
+
+test('template strings can supply JSX style property values', () => {
+  const source = 'const style = { padding: `23px`, gap: `${size}px 7px` };';
+  assert.deepEqual(scan('card.tsx', source).map(v => v.value), ['23px', '7px']);
+});

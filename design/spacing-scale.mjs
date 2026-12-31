@@ -2,13 +2,16 @@
 import { readdirSync, readFileSync, lstatSync } from 'node:fs';
 import { extname, join, relative } from 'node:path';
 
+import { parse } from '@babel/parser';
+
 import { deriveStatus, fingerprint } from './contract.mjs';
 import { FingerprintStore, loadModes, severityFor } from './fingerprint-store.mjs';
 import { loadDesignContext } from './load.mjs';
 
 const SCAN_EXT = new Set(['.css', '.scss', '.html', '.jsx', '.tsx', '.vue']);
-const SPACING_DECL =
-  /(?<![\w-])(?:margin|padding|gap|row-?gap|column-?gap|inset)(?:-?(?:top|right|bottom|left|block|inline|block-?start|block-?end|inline-?start|inline-?end))?\s*:\s*/gi;
+const PROPERTY = '(?:margin|padding|gap|row-?gap|column-?gap|inset)(?:-?(?:top|right|bottom|left|block|inline|block-?start|block-?end|inline-?start|inline-?end))?';
+const SPACING_PROPERTY = new RegExp('^' + PROPERTY + '$', 'i');
+const SPACING_DECL = new RegExp('(?<![\\w-])' + PROPERTY + '\\s*:\\s*', 'gi');
 const PX_VALUE = /(-?\d*\.?\d+)px\b/g;
 
 function walkFiles(root) {
@@ -30,15 +33,64 @@ function stripComments(source, lineComments) {
 }
 
 function* declarations(file, source) {
-  const jsx = /\.[jt]sx$/i.test(file);
-  const text = stripComments(source, jsx || file.endsWith('.scss'));
-  // Track template boundaries outside strings so CSS in styled components
-  // uses CSS units, while adjacent object properties use JSX values.
-  const literals = /\\.|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60/g;
-  const boundaries = jsx
-    ? Array.from(text.matchAll(literals)).filter(token => token[0] === '\x60')
-    : [];
-  let boundary = 0;
+  if (!/\.[jt]sx$/i.test(file)) {
+    yield* cssDeclarations(source, file.endsWith('.scss'));
+    return;
+  }
+
+  // Read actual syntax nodes so comments, regexes and interpolated code cannot
+  // change how a following property is interpreted.
+  let tree;
+  try {
+    tree = parse(source, {
+      sourceType: 'unambiguous',
+      plugins: file.endsWith('.tsx') ? ['jsx', 'typescript'] : ['jsx'],
+      errorRecovery: true,
+      attachComment: false,
+    });
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    // An editor may be midway through an incomplete JSX element.
+    yield* cssDeclarations(source, true);
+    return;
+  }
+  yield* scriptDeclarations(tree.program);
+}
+
+function* scriptDeclarations(node) {
+  if (!node?.type) return;
+  if (node.type === 'TemplateLiteral') {
+    // Keep CSS blocks intact across interpolation holes. Scan the expressions
+    // independently so nested JSX retains JavaScript numeric pixel semantics.
+    yield* cssDeclarations(node.quasis.map(part => part.value.raw).join(' '), false);
+    for (const expression of node.expressions) yield* scriptDeclarations(expression);
+    return;
+  }
+  if (node.type === 'ObjectProperty' && (!node.computed || node.key.type === 'StringLiteral')) {
+    const key = node.key.name ?? node.key.value;
+    const literal = node.value;
+    let value;
+    if (literal.type === 'TemplateLiteral') value = literal.quasis.map(part => part.value.raw).join(' ');
+    if (literal.type === 'StringLiteral') value = literal.value;
+    if (literal.type === 'NumericLiteral') value = literal.value + 'px';
+    if (literal.type === 'UnaryExpression' && literal.operator === '-' && literal.argument.type === 'NumericLiteral') {
+      value = '-' + literal.argument.value + 'px';
+    }
+    if (typeof key === 'string' && value != null && SPACING_PROPERTY.test(key)) {
+      yield { symbol: 'module', value };
+    }
+  }
+  for (const child of Object.values(node)) {
+    if (Array.isArray(child)) {
+      for (const entry of child) yield* scriptDeclarations(entry);
+    } else if (child?.type) {
+      yield* scriptDeclarations(child);
+    }
+  }
+}
+
+function* cssDeclarations(source, lineComments) {
+  const text = stripComments(source, lineComments);
   const stack = [];
   let cursor = 0;
   let start = 0;
@@ -54,13 +106,7 @@ function* declarations(file, source) {
       if ('{};'.includes(ch)) start = cursor + 1;
     }
     const rest = text.slice(match.index + match[0].length);
-    let value = /^[^;{}\x60]*/.exec(rest)[0];
-    while (boundary < boundaries.length && boundaries[boundary].index < match.index) boundary++;
-    if (jsx && boundary % 2 === 0) {
-      const literal = /^(?:"([^"]*)"|'([^']*)'|(-?\d*\.?\d+)(?=\s*[,}]))/.exec(rest);
-      if (!literal) continue;
-      value = literal[1] ?? literal[2] ?? literal[3] + 'px';
-    }
+    const value = /^[^;{}]*/.exec(rest)[0];
     yield { symbol: stack.at(-1) ?? 'module', value };
   }
 }
