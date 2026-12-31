@@ -16,6 +16,7 @@ import {
   saveUserConfig,
 } from '../runtime/config.mjs';
 import { approvalPreview } from './approval-preview.mjs';
+import { toolFilterMatches } from '../runtime/mcp-client.mjs';
 
 export const EXIT = { OK: 0, RUN_ERROR: 1, USAGE: 2, ABORTED: 130 };
 
@@ -812,8 +813,12 @@ async function runCommand(opts, io, extra = {}) {
     const allowedSet = options.allowedTools ? new Set(options.allowedTools) : null;
     const disallowedSet = options.disallowedTools ? new Set(options.disallowedTools) : null;
     for (const name of requiredTools) {
-      if (!toolNames.includes(name)) throw new CliError(`--require-tool expects a known tool; got ${name}`);
-      if ((allowedSet && !allowedSet.has(name)) || (disallowedSet && disallowedSet.has(name))) {
+      const isMcp = name === 'mcp' || name === 'mcp__*' || name.startsWith('mcp__');
+      if (!toolNames.includes(name) && !isMcp) throw new CliError(`--require-tool expects a known tool; got ${name}`);
+      if (allowedSet && !toolFilterMatches([...allowedSet], name)) {
+        throw new CliError(`--require-tool ${name} cannot be satisfied because it is excluded by --allowed-tools/--disallowed-tools`);
+      }
+      if (disallowedSet && toolFilterMatches([...disallowedSet], name)) {
         throw new CliError(`--require-tool ${name} cannot be satisfied because it is excluded by --allowed-tools/--disallowed-tools`);
       }
     }
@@ -827,6 +832,16 @@ async function runCommand(opts, io, extra = {}) {
   let verification = null;
   let rollback = null;
   const runtime = createRuntime(options);
+  let runtimeClosed = false;
+  const closeRuntime = async () => {
+    if (runtimeClosed) return;
+    runtimeClosed = true;
+    try {
+      await runtime.close?.();
+    } catch {
+      /* closing an MCP child must not mask the run result */
+    }
+  };
   if (options.provider === 'replay' && extra.assertExhausted) runtime.inner.assertExhausted = true;
   const streamJson = outputFormat === 'stream-json';
   const singleJson = outputFormat === 'json';
@@ -868,6 +883,7 @@ async function runCommand(opts, io, extra = {}) {
         /* ignore */
       }
     }
+    await closeRuntime();
     return { exitCode: err?.exit ?? EXIT.RUN_ERROR, result: null, runtime };
   } finally {
     process.removeListener('SIGINT', onSigInt);
@@ -908,6 +924,7 @@ async function runCommand(opts, io, extra = {}) {
     for (const check of unsatisfied) io.stderr.write(`required tool ${check.name}: ${check.status}\n`);
     if (result.error) io.stderr.write(`error: ${result.error.code}: ${redactText(opts, result.error.message)}\n`);
   }
+  await closeRuntime();
   return { exitCode, result, runtime, validation };
 }
 
@@ -1106,7 +1123,7 @@ function configCommand(opts, io) {
         writeLine(io, `config: ${path ?? '(disabled)'}`);
         const entries = Object.entries(config);
         if (entries.length === 0) writeLine(io, '(no defaults configured)');
-        else for (const [k, v] of entries) writeLine(io, `  ${pad(k, 16)} ${v}`);
+        else for (const [k, v] of entries) writeLine(io, `  ${pad(k, 16)} ${typeof v === 'object' ? JSON.stringify(v) : v}`);
       }
       return EXIT.OK;
     }
@@ -1119,7 +1136,7 @@ function configCommand(opts, io) {
       const config = loadUserConfig({ configPath: opts.config });
       const value = config[key] ?? null;
       if (json) writeLine(io, JSON.stringify({ key, value }));
-      else if (value !== null) writeLine(io, value);
+      else if (value !== null) writeLine(io, typeof value === 'object' ? JSON.stringify(value) : value);
       return EXIT.OK;
     }
     case 'set': {
@@ -1128,7 +1145,10 @@ function configCommand(opts, io) {
       if (!key || value === undefined) throw new CliError('config set requires <key> <value> (e.g. jjh config set provider venice)');
       const saved = saveUserConfig({ [key]: value }, { configPath: opts.config });
       if (json) writeLine(io, JSON.stringify({ path: saved.path, key, value: saved.config[key] }));
-      else writeLine(io, `set ${key}=${saved.config[key]} (${saved.path})`);
+      else {
+        const display = typeof saved.config[key] === 'object' ? JSON.stringify(saved.config[key]) : saved.config[key];
+        writeLine(io, `set ${key}=${display} (${saved.path})`);
+      }
       return EXIT.OK;
     }
     case 'unset': {
@@ -1185,7 +1205,7 @@ async function completionCommand(opts, io) {
   return EXIT.OK;
 }
 
-const CHAT_HELP = `chat commands: /help  /session  /exit  /quit`;
+const CHAT_HELP = `chat commands: /help  /mcp  /session  /exit  /quit`;
 
 function isChatExit(line) {
   const cmd = line.trim().toLowerCase();
@@ -1277,6 +1297,35 @@ async function chatCommand(opts, io) {
         prompt();
         continue;
       }
+      if (text === '/mcp') {
+        if (!runtime.mcp) {
+          if (json) writeLine(io, JSON.stringify({ type: 'mcp', servers: [] }));
+          else writeLine(io, 'mcp: no servers configured');
+        } else {
+          try {
+            const servers = await runtime.mcp.inspect();
+            if (json) {
+              writeLine(io, JSON.stringify({ type: 'mcp', servers }));
+            } else if (servers.length === 0) {
+              writeLine(io, 'mcp: no enabled servers');
+            } else {
+              for (const server of servers) {
+                if (server.ok) {
+                  const list = server.tools.length ? server.tools.join(', ') : '(no tools)';
+                  writeLine(io, `mcp ${server.name}: ${server.tools.length} tool${server.tools.length === 1 ? '' : 's'} · ${list}`);
+                } else {
+                  io.stderr.write(`mcp ${server.name}: ${server.error}\n`);
+                }
+              }
+            }
+          } catch (err) {
+            if (json) writeLine(io, JSON.stringify({ type: 'error', code: err.code ?? 'MCP_ERROR', message: redactText(opts, err.message) }));
+            else io.stderr.write(`error: ${redactText(opts, err.message)}\n`);
+          }
+        }
+        prompt();
+        continue;
+      }
       try {
         activeController = new AbortController();
         let result;
@@ -1315,7 +1364,11 @@ async function chatCommand(opts, io) {
     rl.removeListener?.('SIGINT', onSigint);
     proc.removeListener?.('SIGINT', onSigint);
     rl.close();
-    if (!opts['no-seal']) runtime.session.seal();
+    try {
+      if (!opts['no-seal']) runtime.session.seal();
+    } finally {
+      await runtime.close?.();
+    }
   }
 
   const validation = validateReplay(runtime.session.entries());

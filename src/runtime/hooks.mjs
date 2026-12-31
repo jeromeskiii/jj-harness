@@ -27,8 +27,12 @@ export function createHooks({
   redactor,
   llm,
   skillGateway = null,
+  mcp = null,
+  mcpAllowed = null,
+  mcpDisallowed = null,
 }) {
   let pendingDelta = null;
+  let mcpReady = false;
   let mutatedSinceVerify = false;
   let verifyAttempts = 0;
   // Snapshot baseline is scoped per turn; failed attempts are retried on the next mutating tool.
@@ -190,6 +194,15 @@ export function createHooks({
   return {
     // beforeStep — ONLY place the outgoing payload is modified (assembly, injection, compaction, cache check).
     beforeStep: async (ctx = {}) => {
+      // Connect configured MCP servers once and expose their tools before the first LLM request.
+      if (mcp && !mcpReady) {
+        await mcp.ensureConnected();
+        const added = await mcp.registerTools(tools, { allowed: mcpAllowed, disallowed: mcpDisallowed });
+        mcpReady = true;
+        if (session.find('mcp/connected').length === 0) {
+          session.append('mcp/connected', { servers: mcp.summary(), tools: added });
+        }
+      }
       ensureSystemEvent();
       let messages = deriveMessages(session.entries());
       const atBoundary = Boolean(ctx.atTurnBoundary ?? ctx.step === 1);

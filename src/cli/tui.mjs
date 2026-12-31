@@ -33,7 +33,7 @@ const FAILED_STOP_REASONS = new Set([
 ]);
 
 const HELP_LINES = [
-  'commands: /help  /status  /diff  /undo  /model [id]  /compact  /expand  /session  /clear  /exit',
+  'commands: /help  /status  /diff  /undo  /model [id]  /compact  /expand  /mcp  /session  /clear  /exit',
   'keys: Enter send/queue  ·  Shift/Alt+Enter newline  ·  Tab complete (@file, /cmds)  ·  Ctrl+O toggle tools  ·  PgUp/PgDn/Wheel scroll  ·  Up/Down history  ·  Ctrl+C abort/exit  ·  Ctrl+D exit',
 ];
 
@@ -45,6 +45,7 @@ export const SLASH_COMMANDS = [
   { name: '/model', desc: 'show or switch model' },
   { name: '/compact', desc: 'compact the conversation now' },
   { name: '/expand', desc: 'toggle expanded tool output' },
+  { name: '/mcp', desc: 'list MCP servers and their tools' },
   { name: '/session', desc: 'show session log path' },
   { name: '/clear', desc: 'clear the transcript' },
   { name: '/exit', desc: 'save and exit' },
@@ -1237,7 +1238,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     requestRender();
   });
 
-  const completeShutdown = (code) => {
+  const completeShutdown = async (code) => {
     if (finalized) return;
     finalized = true;
     const shouldSeal = !opts['no-seal'];
@@ -1255,6 +1256,11 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
       `\njjh session ${safePath}  ·  ${runtime.session.events.length} events  ·  validation ${validation.ok ? 'OK' : 'FAILED'}\n`,
     );
     if (!validation.ok) lastOk = false;
+    try {
+      await runtime.close?.();
+    } catch {
+      /* closing an MCP child must not hide the session outcome */
+    }
     resolveExit(validation.ok ? code : 1);
   };
 
@@ -1333,6 +1339,30 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
         if (runtime?.inner && 'model' in runtime.inner) runtime.inner.model = nextModel;
         options.model = nextModel;
         view.blocks.push({ role: 'info', text: `switched model to ${provider}:${nextModel}` });
+      }
+    } else if (name === '/mcp') {
+      if (!runtime?.mcp) {
+        view.blocks.push({ role: 'info', text: 'mcp: no servers configured (set mcpServers in ~/.jjh/config.json or .jjh/mcp.json)' });
+      } else {
+        try {
+          const results = await runtime.mcp.inspect();
+          if (results.length === 0) {
+            view.blocks.push({ role: 'info', text: 'mcp: no enabled servers' });
+          }
+          for (const server of results) {
+            if (server.ok) {
+              const list = server.tools.length ? server.tools.join(', ') : '(no tools)';
+              view.blocks.push({
+                role: 'info',
+                text: `mcp ${server.name}: ${server.tools.length} tool${server.tools.length === 1 ? '' : 's'} · ${list}`,
+              });
+            } else {
+              view.blocks.push({ role: 'error', text: `mcp ${server.name}: ${server.error}` });
+            }
+          }
+        } catch (err) {
+          view.blocks.push({ role: 'error', text: `/mcp failed: ${err?.message ?? err}` });
+        }
       }
     } else if (name === '/status') {
       await runJjSlash('jj status', ['status']);

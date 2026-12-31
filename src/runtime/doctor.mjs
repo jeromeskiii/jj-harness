@@ -3,6 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants as fsConstants, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { createMcpManager } from './mcp-client.mjs';
 
 export const MIN_NODE_MAJOR = 24;
 
@@ -102,6 +103,24 @@ export function checkModel(config) {
   return ok('model', config.model);
 }
 
+export async function checkMcp(config, { managerFactory = createMcpManager } = {}) {
+  const servers = config.mcpServers ?? {};
+  const enabled = Object.entries(servers).filter(([, definition]) => definition && !definition.disabled);
+  if (enabled.length === 0) return skip('mcp', 'no MCP servers configured');
+  const manager = managerFactory({ servers, workspaceRoot: config.workspaceRoot, baseEnv: config.mcpEnv ?? {} });
+  try {
+    const results = await manager.inspect();
+    const parts = results.map((r) =>
+      r.ok ? `${r.name}: ${r.toolCount} tool${r.toolCount === 1 ? '' : 's'}` : `${r.name}: FAILED ${r.error}`,
+    );
+    return results.every((r) => r.ok) ? ok('mcp', parts.join('; ')) : fail('mcp', parts.join('; '));
+  } catch (err) {
+    return fail('mcp', err?.message ?? String(err));
+  } finally {
+    await manager.close().catch(() => {});
+  }
+}
+
 /** Run every check. `ok` is false when any check failed; warnings and skips do not fail the run. */
 export async function runDoctor(config, { online = false, run = defaultRun, fetchImpl, nodeVersion } = {}) {
   const checks = [
@@ -112,6 +131,7 @@ export async function runDoctor(config, { online = false, run = defaultRun, fetc
     checkSessionDir(config),
     checkModel(config),
     await checkApiKey(config, { online, fetchImpl }),
+    await checkMcp(config),
   ];
   return { ok: checks.every((c) => c.status !== 'fail'), checks };
 }

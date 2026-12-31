@@ -127,9 +127,82 @@ export const USER_CONFIG_KEYS = new Set([
   'outputFormat',
   'sessionDir',
   'rtk',
+  'mcpServers',
 ]);
 
 const SECRET_CONFIG_KEYS = new Set(['apiKey', 'api-key', 'api_key', 'token', 'secret']);
+
+// Validates a `mcpServers` map (global config or workspace .jjh/mcp.json). accepts a JSON string
+// so `jjh config set mcpServers '<json>'` works while config files carry plain JSON objects.
+export function validateMcpServers(value) {
+  let parsed = value;
+  if (typeof parsed === 'string') {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch (err) {
+      throw new ConfigError(`mcpServers must be a JSON object: ${err.message}`);
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new ConfigError('mcpServers must be an object mapping server names to { command, args?, env?, cwd? }');
+  }
+  const out = {};
+  for (const [name, raw] of Object.entries(parsed)) {
+    if (!/^[A-Za-z0-9_.-]+$/.test(name)) {
+      throw new ConfigError(`mcpServers name "${name}" may only contain letters, numbers, _ . -`);
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new ConfigError(`mcpServers.${name} must be an object with a command`);
+    }
+    if (raw.disabled === true) {
+      out[name] = { ...raw, disabled: true };
+      continue;
+    }
+    if (typeof raw.command !== 'string' || !raw.command.trim()) {
+      throw new ConfigError(`mcpServers.${name}.command must be a non-empty string`);
+    }
+    if (raw.args !== undefined && (!Array.isArray(raw.args) || !raw.args.every((a) => typeof a === 'string'))) {
+      throw new ConfigError(`mcpServers.${name}.args must be an array of strings`);
+    }
+    if (
+      raw.env !== undefined &&
+      (typeof raw.env !== 'object' || raw.env === null || Array.isArray(raw.env) || !Object.values(raw.env).every((v) => typeof v === 'string'))
+    ) {
+      throw new ConfigError(`mcpServers.${name}.env must be an object of string values`);
+    }
+    if (raw.cwd !== undefined && typeof raw.cwd !== 'string') {
+      throw new ConfigError(`mcpServers.${name}.cwd must be a string`);
+    }
+    if (raw.timeoutMs !== undefined && (!Number.isFinite(raw.timeoutMs) || raw.timeoutMs <= 0)) {
+      throw new ConfigError(`mcpServers.${name}.timeoutMs must be a positive number`);
+    }
+    out[name] = {
+      command: raw.command.trim(),
+      ...(raw.args ? { args: [...raw.args] } : {}),
+      ...(raw.env ? { env: { ...raw.env } } : {}),
+      ...(raw.cwd ? { cwd: raw.cwd } : {}),
+      ...(raw.timeoutMs !== undefined ? { timeoutMs: raw.timeoutMs } : {}),
+    };
+  }
+  return out;
+}
+
+// Project-local MCP servers from `<workspace>/.jjh/mcp.json` (Claude-style `{ mcpServers: {...} }`).
+function loadWorkspaceMcpServers(workspaceRoot) {
+  if (!workspaceRoot) return {};
+  const path = join(workspaceRoot, '.jjh', 'mcp.json');
+  if (!existsSync(path)) return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8'));
+  } catch (err) {
+    throw new ConfigError(`invalid MCP config JSON at ${path}: ${err.message}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new ConfigError(`MCP config at ${path} must be a JSON object`);
+  }
+  return validateMcpServers(parsed.mcpServers ?? parsed);
+}
 
 export function validateUserConfigEntry(key, value) {
   if (SECRET_CONFIG_KEYS.has(key)) {
@@ -140,6 +213,7 @@ export function validateUserConfigEntry(key, value) {
   if (!USER_CONFIG_KEYS.has(key)) {
     throw new ConfigError(`unknown config key "${key}" (allowed: ${[...USER_CONFIG_KEYS].join(', ')})`);
   }
+  if (key === 'mcpServers') return validateMcpServers(value);
   if (typeof value !== 'string' || !value.trim()) {
     throw new ConfigError(`config key "${key}" must be a non-empty string`);
   }
@@ -258,6 +332,17 @@ export class Config {
     const env = options.env ?? process.env;
     const userConfig = loadUserConfig({ configPath: options.configPath, env: options.env });
     const workspaceRoot = options.workspaceRoot ?? process.cwd();
+    const mcpServers = {
+      ...(userConfig.mcpServers ?? {}),
+      ...loadWorkspaceMcpServers(workspaceRoot),
+      ...(options.mcpServers ? validateMcpServers(options.mcpServers) : {}),
+    };
+    // Inherit host environment for MCP servers (PATH, HOME, server-specific tokens), but never
+    // leak LLM provider API keys by default; users can still pass them explicitly in server.env.
+    const mcpEnv = { ...env };
+    for (const key of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'VENICE_API_KEY', 'JJH_API_KEY']) {
+      delete mcpEnv[key];
+    }
     const provider = options.provider ?? env.JJH_PROVIDER?.trim() ?? userConfig.provider ?? 'mock';
     const anthropic = provider === 'anthropic';
     const venice = provider === 'venice';
@@ -380,6 +465,8 @@ export class Config {
       outputFormat: options.outputFormat ?? userConfig.outputFormat ?? 'text',
       rtkBin: options.rtkBin ?? env.JJH_RTK_BIN ?? 'rtk',
       rtkTimeoutMs: options.rtkTimeoutMs ?? (Number(env.JJH_RTK_TIMEOUT_MS) || 2000),
+      mcpServers,
+      mcpEnv,
       dockerImage: options.dockerImage ?? env.JJH_DOCKER_IMAGE ?? 'node:24-alpine',
       dockerBin: options.dockerBin ?? env.JJH_DOCKER_BIN ?? 'docker',
       maxReadBytes: options.maxReadBytes ?? 2 * 1024 * 1024,

@@ -93,13 +93,13 @@ JJH_API_KEY=... node src/cli/main.mjs tui --provider openai --workspace . --yes
 A built-in, zero-dependency full-screen terminal UI (raw ANSI on the alternate screen) over the same session event stream.
 
 - Live transcript: your prompt, streaming assistant text, word-wrapped prose with fenced code blocks, tool calls (`✓` ok, `✗` failed, `⊘` denied) with their `ui.summary`, collapsible tool output (`Ctrl+O` / `/expand`), retries, errors, and scroll indicator in the status row.
-- **Informed approvals**: the approval panel shows the actual change before you answer — colored diff lines (`-` old / `+` new) for `fs_edit`/`fs_write`, and the full argv plus cwd/timeout for process calls. `y` once, `a` always (write tier), `p` path, `n` deny. The `chat` REPL prints the same preview lines.
+- **Informed approvals**: the approval panel shows the actual change before you answer — colored diff lines (`-` old / `+` new) for `fs_edit`/`fs_write`, the full argv plus cwd/timeout for process calls, and formatted arguments for MCP process-tier calls. `y` once, `a` always (write tier), `p` path, `n` deny. The `chat` REPL prints the same preview lines.
 - **Autocomplete**: type `/` for a fuzzy command palette and `@` for a fuzzy workspace file picker (skips `.git`, `.jj`, `node_modules`, `.jjh`, build dirs). Up/Down selects, Tab accepts, Esc dismisses.
 - **Context & cost meter**: the status row shows `ctx N%` of the context window (from the latest provider usage) plus session input/output tokens and an estimated `$` cost for known models (gpt-4o/gpt-4.1/Claude families).
 - **Queued steering**: press Enter while a turn is streaming to queue the next prompt; it runs automatically when the turn settles. A `↳ queued:` row shows what is waiting. `Ctrl+C` aborts the turn and clears the queue.
 - Editing keys: Enter send/queue, Shift+Enter / Alt+Enter / `\`+Enter newline (multiline composer), bracketed paste, Left/Right/Home/End, Backspace/Delete, Ctrl+U/K/W; Up/Down completion / composer lines / history; PgUp/PgDn & mouse wheel scroll; Ctrl+O toggle tool output.
 - Ctrl+C aborts the running turn (or exits when idle), Ctrl+D exits. The session is sealed and validated on exit, same as `chat`.
-- Commands: `/help`, `/status`, `/diff`, `/undo`, `/model [id]`, `/compact`, `/expand`, `/session`, `/clear`, `/exit`.
+- Commands: `/help`, `/status`, `/diff`, `/undo`, `/model [id]`, `/compact`, `/expand`, `/mcp`, `/session`, `/clear`, `/exit`.
 - Live token streaming comes from the runtime `onStreamDelta` observer; deltas are never written to the session log, so sessions stay deterministic and replayable.
 
 ## Layout — one codebase, six modules (D5)
@@ -127,6 +127,30 @@ test/          node:test suite (`npm test`) covering Week 1–4 acceptance, FIND
 Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/runtime/config.mjs` reads `process.env`.
 
 Harness state stays out of the workspace: by default session logs live under `~/.jjh/sessions/` and the confined child `HOME` is `~/.jjh/home/<workspace-hash>/` (never the host `HOME`, never inside the workspace), so `jj`/`git` status only shows workspace content. On the first `jj` call in a new confined `HOME`, `jj` may print `Per-repo config not found. Generating an empty one` to stderr; this is expected and harmless (see Remaining risks). `~/.jjh/home/` gains one small directory per workspace (tests that spawn processes in temporary repos add a few empty ones per `npm test` run); it is ordinary cache state and safe to `rm -rf ~/.jjh/home` at any time. Oversized tool results spill to `<workspace>/.jjh/spill/` by design (the model reads them back through the confined FS seam); the harness writes a self-ignoring `<workspace>/.jjh/.gitignore` (`*`) on first spill so git and jj status stay clean. `run` validates its own session log before exiting, so `validationOk` is reported for live providers as well as replay.
+
+## MCP client (stdio servers)
+
+`jjh` connects to external stdio MCP servers (JSON-RPC 2.0 over newline-delimited stdio, zero runtime dependencies) and exposes their tools alongside the built-in tools as `mcp__<server>__<tool>`.
+
+Configure servers globally in `~/.jjh/config.json` (or via `jjh config set mcpServers '<json>'`) or per-workspace in `<workspace>/.jjh/mcp.json` (workspace entries override global entries with the same name):
+
+```json
+{
+  "mcpServers": {
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "..." }
+    }
+  }
+}
+```
+
+Each server entry accepts `command` (required), `args` (string array), `env` (string map), `cwd` (resolved relative to `--workspace`), `timeoutMs` (positive number), or `disabled: true`. Host LLM provider API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `VENICE_API_KEY`, `JJH_API_KEY`) are stripped from the inherited MCP server environment by default unless explicitly supplied in `env`.
+
+- **Permissions & hygiene**: MCP tools with `annotations.readOnlyHint === true` run at `readonly` tier (auto-approved); all other MCP tools run at `process` tier (gated per call, with formatted arguments shown in the approval preview). Outputs go through the same secret redactor, spill-to-disk truncation, and `<tool_result>` delimiting as built-in tools.
+- **Filtering & checks**: `--allowed-tools`, `--disallowed-tools`, and `--require-tool` accept `mcp`, `mcp__*`, `mcp__<server>`, `mcp__<server>__*`, or exact `mcp__<server>__<tool>` names.
+- **Inspection & health**: `jjh doctor` checks connectivity and tool counts for configured MCP servers; `/mcp` lists servers and tools inside `jjh tui` and `jjh chat`.
 
 ## MCP explorer and agent-qa scaffolding
 

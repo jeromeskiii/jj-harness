@@ -10,6 +10,7 @@ import { DockerProcess } from './sandbox-docker.mjs';
 import { PermissionPolicy, DEFAULT_PROMPT } from './permissions.mjs';
 import { CompactionSubsystem } from './compaction.mjs';
 import { createHooks } from './hooks.mjs';
+import { createMcpManager } from './mcp-client.mjs';
 import { gatewayFromPolicy, parseRisk } from './skill-gateway.mjs';
 import { SYSTEM_PROMPT, PROMPT_TEMPLATE_VERSION } from './prompts.mjs';
 import { SessionLog } from '../session/log.mjs';
@@ -128,9 +129,10 @@ export function createRuntime(options = {}) {
       throw Object.assign(new Error(`${flag} must be a list of tool names`), { code: 'CLI_USAGE', exit: 2 });
     }
     for (const name of list) {
-      if (!knownToolNames.has(name)) {
+      const isMcpPattern = name === 'mcp' || name === 'mcp__*' || name.startsWith('mcp__');
+      if (!knownToolNames.has(name) && !isMcpPattern) {
         throw Object.assign(
-          new Error(`unknown tool "${name}" in ${flag} (available: ${[...knownToolNames].sort().join(', ')})`),
+          new Error(`unknown tool "${name}" in ${flag} (available: ${[...knownToolNames].sort().join(', ')}, or mcp__<server>__<tool>)`),
           { code: 'CLI_USAGE', exit: 2 },
         );
       }
@@ -355,6 +357,12 @@ export function createRuntime(options = {}) {
     prompt: options.approvalPrompt ?? DEFAULT_PROMPT,
   });
   const compaction = new CompactionSubsystem({ config, session, llm });
+  const hasMcpServers = Object.values(config.mcpServers ?? {}).some((def) => def && !def.disabled);
+  const mcp =
+    options.mcpManager ??
+    (hasMcpServers
+      ? createMcpManager({ servers: config.mcpServers, workspaceRoot: config.workspaceRoot, baseEnv: config.mcpEnv })
+      : null);
   const hooks = createHooks({
     session,
     fs,
@@ -366,6 +374,9 @@ export function createRuntime(options = {}) {
     redactor,
     llm,
     skillGateway,
+    mcp,
+    mcpAllowed: allowedSet,
+    mcpDisallowed: disallowedSet,
   });
   const loop = createLoop({ session, llm, tools, hooks, config, fs, process: proc });
 
@@ -471,7 +482,11 @@ export function createRuntime(options = {}) {
     compaction,
     hooks,
     loop,
+    mcp,
     run,
+    async close() {
+      if (mcp) await mcp.close();
+    },
     fixture: () => recorder?.toFixture(),
   };
 }
