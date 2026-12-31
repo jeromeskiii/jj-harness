@@ -10,7 +10,11 @@ import { hashValue } from '../session/canonical.mjs';
 export const CLEARED_TOOL_RESULT = '[Old tool result content cleared]';
 
 function isPinnedMessage(m) {
-  return m.role === 'user' && typeof m.content === 'string' && m.content.startsWith('<pinned_file');
+  return (
+    m.role === 'user' &&
+    typeof m.content === 'string' &&
+    (m.content.startsWith('<pinned_file') || m.content.startsWith('<repo_instructions'))
+  );
 }
 
 function isTurnStart(m) {
@@ -18,6 +22,7 @@ function isTurnStart(m) {
   return !(
     m.content.startsWith('<context_delta>') ||
     m.content.startsWith('<pinned_file') ||
+    m.content.startsWith('<repo_instructions') ||
     m.content.startsWith('<compaction_summary>')
   );
 }

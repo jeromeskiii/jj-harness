@@ -35,6 +35,8 @@
     "tui:test": "cd tui && go test ./..."
   },
   "devDependencies": {
+    "@vostride/agent-qa-subscription-auth": "0.3.16",
+    "agent-qa": "0.3.16",
     "bla-agents": "3.10.15"
   },
   "engines": {

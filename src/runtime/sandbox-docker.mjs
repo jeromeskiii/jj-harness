@@ -69,6 +69,7 @@ export class DockerProcess {
     const rel = relative(this.root, real);
     if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) return null;
     mkdirSync(real, { recursive: true });
+    mkdirSync(join(real, 'tmp'), { recursive: true });
     return real;
   }
 
@@ -139,6 +140,8 @@ export class DockerProcess {
       `/workspace${cwdInfo.rel === '.' ? '' : '/' + cwdInfo.rel}`,
       '-e',
       `HOME=${homeDir ? CONTAINER_HOME : '/workspace'}`,
+      // /tmp is noexec, and Blood's test runner executes a compiled binary from TMPDIR.
+      ...(homeDir ? ['-e', `TMPDIR=${CONTAINER_HOME}/tmp`] : []),
       this.image,
       ...argv,
     ];

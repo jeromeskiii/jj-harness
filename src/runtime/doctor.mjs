@@ -71,8 +71,8 @@ function keyProbe(config) {
 }
 
 export async function checkApiKey(config, { online = false, fetchImpl = globalThis.fetch, timeoutMs = 10000 } = {}) {
-  if (config.provider !== 'openai' && config.provider !== 'anthropic') {
-    return skip('api-key', `provider ${config.provider} needs no key (pass --provider openai|anthropic to check one)`);
+  if (config.provider !== 'openai' && config.provider !== 'anthropic' && config.provider !== 'venice') {
+    return skip('api-key', `provider ${config.provider} needs no key (pass --provider openai|anthropic|venice to check one)`);
   }
   if (!config.apiKey) return fail('api-key', `no key for ${config.provider} (set JJH_API_KEY or the provider key)`);
   if (!online) return ok('api-key', 'present (pass --online to validate it against the provider)');
@@ -88,7 +88,7 @@ export async function checkApiKey(config, { online = false, fetchImpl = globalTh
 }
 
 export function checkModel(config) {
-  if (config.provider !== 'openai' && config.provider !== 'anthropic') {
+  if (config.provider !== 'openai' && config.provider !== 'anthropic' && config.provider !== 'venice') {
     return skip('model', `provider ${config.provider} needs no model`);
   }
   if (!config.model) return fail('model', `${config.provider} has no default model (set --model or JJH_MODEL)`);

@@ -745,7 +745,7 @@ test('cli: misconfiguration fails fast with exit 2 before any session or request
         }
       }
     };
-    const noKeys = { JJH_API_KEY: undefined, OPENAI_API_KEY: undefined, ANTHROPIC_API_KEY: undefined };
+    const noKeys = { JJH_API_KEY: undefined, OPENAI_API_KEY: undefined, ANTHROPIC_API_KEY: undefined, VENICE_API_KEY: undefined };
 
     const noProvider = await attempt(['run', 'summarize']);
     assert.equal(noProvider.exit, 2);
@@ -760,7 +760,7 @@ test('cli: misconfiguration fails fast with exit 2 before any session or request
     assert.equal(typo.exit, 2);
     assert.match(typo.cap.stdoutText(), /unknown option --workspce/);
 
-    for (const provider of ['openai', 'anthropic']) {
+    for (const provider of ['openai', 'anthropic', 'venice']) {
       const res = await attempt(['run', 'x', '--provider', provider, '--base-url', 'http://127.0.0.1:9'], noKeys);
       assert.equal(res.exit, 2, provider);
       assert.match(res.cap.stdoutText(), /requires an API key/);
@@ -794,6 +794,8 @@ test('cli: misconfiguration fails fast with exit 2 before any session or request
     assert.match(blankEnv.cap.stdoutText(), /requires an API key/);
     assert.equal(Config.load({ provider: 'openai', env: { JJH_API_KEY: '', OPENAI_API_KEY: 'real' } }).apiKey, 'real');
     assert.equal(Config.load({ provider: 'anthropic', env: { JJH_API_KEY: ' ', ANTHROPIC_API_KEY: 'real' } }).apiKey, 'real');
+    assert.equal(Config.load({ provider: 'venice', env: { JJH_API_KEY: ' ', VENICE_API_KEY: 'real' } }).apiKey, 'real');
+    assert.equal(Config.load({ provider: 'venice', env: { OPENAI_API_KEY: 'o-real' } }).apiKey, null, 'venice never reads OPENAI_API_KEY');
     assert.equal(existsSync(sessionDir), false, 'no session file is created for rejected invocations');
 
     // Empty values must not silently drop verification or widen the allowlist.

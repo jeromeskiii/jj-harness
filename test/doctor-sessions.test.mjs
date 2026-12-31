@@ -109,11 +109,18 @@ test('doctor: api key checks never leak the key and only go online on request', 
   await checkApiKey(anthropic, { online: true, fetchImpl: fetchStatus(200) });
   assert.equal(seen.at(-1).url, 'https://api.anthropic.com/v1/models');
   assert.equal(seen.at(-1).init.headers['x-api-key'], secret);
+
+  const venice = cfg({ provider: 'venice', apiKey: secret });
+  assert.equal((await checkApiKey(venice)).status, 'ok');
+  await checkApiKey(venice, { online: true, fetchImpl: fetchStatus(200) });
+  assert.equal(seen.at(-1).url, 'https://api.venice.ai/api/v1/models');
+  assert.equal(seen.at(-1).init.headers.authorization, `Bearer ${secret}`);
 });
 
 test('doctor: model check fails only for anthropic without a model', () => {
   assert.equal(checkModel(cfg({ provider: 'mock' })).status, 'skip');
   assert.equal(checkModel(cfg({ provider: 'openai' })).detail, 'gpt-4o-mini');
+  assert.equal(checkModel(cfg({ provider: 'venice' })).detail, 'deepseek-v4-1-flash-1017-uncensored');
   assert.equal(checkModel(cfg({ provider: 'anthropic', model: 'm-x' })).status, 'ok');
   const missing = checkModel(cfg({ provider: 'anthropic' }));
   assert.equal(missing.status, 'fail');

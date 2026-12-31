@@ -62,14 +62,15 @@ const BOOLEAN = new Set([
 const MULTI = new Set(['pin', 'require-tool']);
 const VALUE = new Set([
   'workspace', 'session', 'resume', 'provider', 'fixture', 'record', 'model', 'api-key', 'base-url',
+  'headroom-url',
   'max-attempts', 'base-delay-ms', 'context-window', 'compaction-margin', 'recent-turns',
   'tool-result-max-bytes', 'max-steps', 'max-continuations', 'goal', 'sandbox', 'docker-image',
   'docker-bin', 'jj-bin', 'rollback-scope', 'session-dir', 'script', 'exec-allowlist', 'verify-argv',
-  'verifyArgv', 'prompt', 'retention', 'now', 'out', 'older-than', 'tui-engine',
+  'verifyArgv', 'prompt', 'retention', 'now', 'out', 'older-than', 'tui-engine', 'instructions', 'skills',
   'rtk', 'rtk-bin', 'rtk-timeout-ms',
 ]);
 const EMPTY_UNSAFE = ['verify-argv', 'verifyArgv', 'exec-allowlist', 'script'];
-const PROVIDERS = new Set(['mock', 'replay', 'openai', 'anthropic']);
+const PROVIDERS = new Set(['mock', 'replay', 'openai', 'anthropic', 'venice']);
 
 // A mistyped flag (--workspce, --max-step) would otherwise be dropped silently and the run would
 // proceed with defaults, so unknown options are a usage error.
@@ -234,6 +235,7 @@ function buildRuntimeOptions(opts, extra = {}) {
     model: opts.model,
     apiKey: opts['api-key'],
     baseUrl: opts['base-url'],
+    headroomUrl: opts['headroom-url'],
     maxAttempts: num(opts['max-attempts'], undefined),
     baseDelayMs: num(opts['base-delay-ms'], undefined),
     contextWindow: num(opts['context-window'], undefined),
@@ -245,6 +247,8 @@ function buildRuntimeOptions(opts, extra = {}) {
     goal: opts.goal,
     pinned: opts.pinned,
     pinnedFiles: opts.pin ?? [],
+    instructions: opts.instructions,
+    skills: opts.skills,
     sandbox: opts.sandbox,
     rtk: opts.rtk,
     rtkBin: opts['rtk-bin'],
@@ -537,7 +541,7 @@ function sessionsCommand(opts, io) {
 const resolveOk = (okFlag) => (okFlag ? EXIT.OK : EXIT.RUN_ERROR);
 
 async function doctorCommand(opts, io) {
-  const config = Config.load({ lenientJjBin: true, workspaceRoot: opts.workspace, provider: opts.provider, apiKey: opts['api-key'], baseUrl: opts['base-url'], jjBin: opts['jj-bin'], sandbox: opts.sandbox, dockerBin: opts['docker-bin'], sessionDir: opts['session-dir'] });
+  const config = Config.load({ lenientJjBin: true, workspaceRoot: opts.workspace, provider: opts.provider, apiKey: opts['api-key'], baseUrl: opts['base-url'], headroomUrl: opts['headroom-url'], jjBin: opts['jj-bin'], sandbox: opts.sandbox, dockerBin: opts['docker-bin'], sessionDir: opts['session-dir'] });
   const report = await runDoctor(config, { online: Boolean(opts.online) });
   if (opts.json) writeLine(io, JSON.stringify(report));
   else {
@@ -746,7 +750,8 @@ Usage:
 
 Run options:
   --workspace <dir>        Confined workspace root (default cwd)
-  --provider mock|replay|openai|anthropic   (required for run/chat; openai/anthropic also need an API key)
+  --provider mock|replay|openai|anthropic|venice   (required for run/chat; openai/anthropic/venice also need an API key)
+  --headroom-url <url>     Optional Headroom proxy URL (or JJH_HEADROOM_URL); routes LLM baseUrl through the proxy
   --fixture <file>         Fixture for replay
   --script <json>          Scripted mock responses
   --session <file>         Session log path (.jsonl)
@@ -756,8 +761,10 @@ Run options:
   --auto-write             Auto-approve workspace writes only
   --auto-exec              Auto-approve allowlisted process calls only
   --sandbox local|docker   Process seam backend (default local)
-  --exec-allowlist a,b,c   Per-call process allowlist
+  --exec-allowlist a,b,c   Extra allowed commands (added to jj, git, node, rg, ls, cat)
   --pin <path>             Pin a file into context (repeatable)
+  --instructions <file|none>  Repo instruction file to inject (default AGENTS.md)
+  --skills <glob|none>     Project skill files to inject (default .agents/skills/*/SKILL.md)
   --pinned                 Exempt this session's bodies from retention (pin cap, 90d hosted)
   --retention <file>       Retention windows JSON for scrub (overrides JJH_RETENTION_POLICY)
   --context-window <n>     Model effective context window (tokens)

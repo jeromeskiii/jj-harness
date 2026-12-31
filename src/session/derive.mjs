@@ -53,6 +53,14 @@ export function deriveV1(entries) {
       case 'context/delta':
         messages.push({ role: 'user', content: `<context_delta>\n${data.text ?? ''}\n</context_delta>` });
         break;
+      case 'context/instructions': {
+        const source = String(data.path ?? 'AGENTS.md').replace(/"/g, '&quot;');
+        messages.push({
+          role: 'user',
+          content: `<repo_instructions path="${source}">\n${String(data.content ?? '').replace(/<\/repo_instructions/gi, '&lt;/repo_instructions')}\n</repo_instructions>`,
+        });
+        break;
+      }
       case 'context/pin':
         messages.push({
           role: 'user',
