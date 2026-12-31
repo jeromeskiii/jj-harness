@@ -109,11 +109,11 @@ src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes;
 tui/           Go Bubble Tea v2 frontend (`jjh-tui`) driven by the Node CLI over a JSON-line protocol
 fixtures/      K3 golden fixture (versioned against prompt template; secrets scrubbed at capture)
 scripts/       record-fixtures.mjs, smoke.mjs, build-dist.mjs, build-tui-binaries.mjs, examples/
-.agents/skills/ project skills auto-indexed into context: Superpowers (25 skills) + Blood v0.0.25
+.agents/skills/ project skills auto-indexed into context: Superpowers (25 skills) + Blood v0.0.25 (sources: PROVENANCE.md)
 mcp-server/    published read-only MCP explorer (`jj-harness-explorer-mcp`, own package) — see [docs/jjh-mcp-integration.md](docs/jjh-mcp-integration.md)
 prompts/       17-step guide prompts used to build this harness
 suites/ tests/ example agent-qa journey suites (own config: `agent-qa.config.yaml`; see [docs/agent-qa-workflow.md](docs/agent-qa-workflow.md))
-test/          210 node:test cases (`npm test`) covering Week 1–4 acceptance, FIND-1, CLI option parsing, jj integration, TUI (both engines), MCP server, instructions + project-skill injection, redaction, hardening + static import/env gates
+test/          217 node:test cases (`npm test`) covering Week 1–4 acceptance, FIND-1, CLI option parsing, jj integration, TUI (both engines), MCP server, instructions + project-skill injection, redaction, hardening + static import/env gates
 ```
 
 Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/runtime/config.mjs` reads `process.env`.
@@ -170,7 +170,7 @@ Built for jj repositories specifically:
 - `jj_undo` with no arguments (or `target: "last_mutation"`) restores the checkpoint taken before the most recent mutation, undoing just that edit, and reports which tool call it undid. It falls back to plain `jj undo` only when no checkpoint exists; `target: "last_mutation"` with none recorded fails instead. `opId` restores a specific operation. An `opId` that is not a recorded checkpoint does not update the pending stack.
 - `--rollback-scope turn|mutation` (with `--rollback-on-verify-fail`): `turn` (default) restores the turn baseline when verification exhausts its budget. `mutation` walks back newest-first, restoring one checkpoint at a time and re-running `--verify-argv` (`verify/result` with `phase: "rollback_probe"`) until a state verifies, so edits before the bad one are kept. Edits made after the bad one are lost with it. Cost: up to one extra verification run per checkpoint. If nothing verifies it ends at the turn baseline, which is not re-verified. Abort and max-steps rollbacks always restore the turn baseline.
 - `jj_status` returns structured conflict state next to the raw status text: `hasConflicts` (`null` if the check failed, never silently clean), `conflicts[{path, description}]` for the working copy, and `conflictedRevisions[{changeId, description}]` for mutable revisions.
-- All jj commands go through the confined Process seam (argv arrays, allowlist, workspace-contained cwd, audit events). Build the included `Dockerfile` (`docker build -t jj-harness-sandbox .`) to run `jj_*` tools inside `--sandbox docker --docker-image jj-harness-sandbox`. The image is Debian `node:24-trixie-slim` with jj 0.48.0, Clang, and Blood (`BLOOD_VERSION=0.0.25`, installed under `/opt/blood`), so `blood check`/`blood test` also run in the sandbox with zero tool changes (`TMPDIR` points at the confined `HOME` because `/tmp` stays `noexec` and Blood's test runner executes a compiled binary). The container's `HOME` is the same confined host `HOME` as local runs, bind-mounted at `/home/jjh`, so jj's per-repo config stays out of the worktree (with `HOME=/workspace` jj tracked `.config/jj/repos/...` as working-copy changes) and the first-run note appears once per repo, not on every call.
+- All jj commands go through the confined Process seam (argv arrays, allowlist, workspace-contained cwd, audit events). Build the included `Dockerfile` (`docker build -t jj-harness-sandbox .`) to run `jj_*` tools inside `--sandbox docker --docker-image jj-harness-sandbox`. The image is Debian `node:24-trixie-slim` with jj 0.48.0, Clang, and Blood (`BLOOD_VERSION=0.0.25`, installed under `/opt/blood`; `install.sh` is pinned to commit `427981f4d5a53da52eaa1f70b75170bd23c2de46` and verified by SHA-256), so `blood check`/`blood test` also run in the sandbox with zero tool changes (`TMPDIR` points at the confined `HOME` because `/tmp` stays `noexec` and Blood's test runner executes a compiled binary). The container's `HOME` is the same confined host `HOME` as local runs, bind-mounted at `/home/jjh`, so jj's per-repo config stays out of the worktree (with `HOME=/workspace` jj tracked `.config/jj/repos/...` as working-copy changes) and the first-run note appears once per repo, not on every call.
 - Integration tests initialize temporary jj repos (locally and inside Docker), exercise status/diff/log/checkpoint/undo and automatic rollback, and assert replay validation passes.
 
 ## Local process mode is not a sandbox
@@ -367,6 +367,17 @@ Follow-up on branch `feat/venice-instructions-agent-qa` (adds the `venice` provi
 | Doctor (Venice) | `node src/cli/main.mjs doctor --provider venice` | **Pass** — all required checks green; model `deepseek-v4-1-flash-1017-uncensored`; workspace is a jj workspace |
 
 The doctor row requires no network (`--online` validates the key). The live provider smoke remains the separate credentialed release check.
+
+### Follow-up validation (2026-12-31, after PR #69 merge)
+
+Earlier rows are unchanged; this covers the post-merge follow-ups (pinned Blood installer, skill provenance, review fixes).
+
+| Criterion | Command | Result |
+|---|---|---|
+| Unit/e2e suite | `JJH_DOCKER_JJ_IMAGE=jj-harness-sandbox:followup-test npm test` | **Pass** — 217/217 |
+| Instructions tests, hostile env | `JJH_INSTRUCTIONS=none JJH_SKILLS=none node --test test/instructions.test.mjs` | **Pass** — 5/5 |
+| Import boundaries | `npm run lint:imports` | **Pass** — 2/2 |
+| Docker image rebuild | `docker build -t jj-harness-sandbox:followup-test .` | **Pass** — pinned Blood installer verified by SHA-256; Docker jj/Blood tests green |
 
 ## Remaining risks
 
