@@ -21,6 +21,13 @@ function readEntries(path) {
   return parseLines(readFileSync(path, 'utf8')).map((line) => JSON.parse(line));
 }
 
+function firstUserPreview(events) {
+  const input = events.find((e) => e.type === 'user/input' && typeof e.data?.text === 'string' && e.data.text.trim());
+  if (!input) return '';
+  const single = input.data.text.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return single.length > 60 ? `${single.slice(0, 57)}...` : single;
+}
+
 function summarize(path, entries, stat) {
   const header = entries[0];
   if (header?.type !== 'header') throw new Error('first line is not a session header');
@@ -37,6 +44,7 @@ function summarize(path, entries, stat) {
     events: events.length,
     bytes: stat.size,
     modifiedAt: stat.mtime.toISOString(),
+    preview: firstUserPreview(events),
   };
 }
 
@@ -90,16 +98,22 @@ export function resolveSessionPath(ref, dir) {
   throw new SessionInventoryError(`session not found in ${dir}: ${ref}`);
 }
 
-/** Find the most recent readable session in `dir`, optionally scoped to a workspace root. */
-export function findLatestSession(dir, { workspaceRoot } = {}) {
+/** List readable sessions in `dir`, optionally scoped to a workspace root (path-normalized), newest first. */
+export function listWorkspaceSessions(dir, { workspaceRoot, limit = 15 } = {}) {
   const targetWs = workspaceRoot ? resolve(workspaceRoot) : undefined;
-  const rows = listSessions(dir);
-  for (const row of rows) {
+  const matched = [];
+  for (const row of listSessions(dir)) {
     if (row.error) continue;
     if (targetWs !== undefined && resolve(String(row.workspaceRoot ?? '')) !== targetWs) continue;
-    return row;
+    matched.push(row);
+    if (limit > 0 && matched.length >= limit) break;
   }
-  return null;
+  return matched;
+}
+
+/** Find the most recent readable session in `dir`, optionally scoped to a workspace root. */
+export function findLatestSession(dir, { workspaceRoot } = {}) {
+  return listWorkspaceSessions(dir, { workspaceRoot, limit: 1 })[0] ?? null;
 }
 
 /** One session in detail: header summary, event-type counts, tool usage and replay validation. */

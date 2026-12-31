@@ -120,7 +120,33 @@ export function createRuntime(options = {}) {
   // (previously happened implicitly via the confined HOME that lived inside the workspace).
   mkdirSync(config.workspaceRoot, { recursive: true });
 
-  const tools = createToolRegistry(createBuiltinTools());
+  const builtinTools = createBuiltinTools();
+  const knownToolNames = new Set(builtinTools.map((t) => t.name));
+  const validateToolFilter = (list, flag) => {
+    if (list === undefined || list === null) return null;
+    if (!Array.isArray(list)) {
+      throw Object.assign(new Error(`${flag} must be a list of tool names`), { code: 'CLI_USAGE', exit: 2 });
+    }
+    for (const name of list) {
+      if (!knownToolNames.has(name)) {
+        throw Object.assign(
+          new Error(`unknown tool "${name}" in ${flag} (available: ${[...knownToolNames].sort().join(', ')})`),
+          { code: 'CLI_USAGE', exit: 2 },
+        );
+      }
+    }
+    return new Set(list);
+  };
+  const allowedSet = validateToolFilter(options.allowedTools, '--allowed-tools');
+  const disallowedSet = validateToolFilter(options.disallowedTools, '--disallowed-tools');
+  // Disallowed always wins over allowed (fail-closed).
+  const activeTools = builtinTools.filter((t) => {
+    if (allowedSet && !allowedSet.has(t.name)) return false;
+    if (disallowedSet && disallowedSet.has(t.name)) return false;
+    return true;
+  });
+
+  const tools = createToolRegistry(activeTools);
   const toolsHash = toolsFingerprint(tools.definitions());
 
   // Skill gateway (opt-in via a skill policy): closed-registry exposure plus per-call

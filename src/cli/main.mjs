@@ -45,13 +45,15 @@ const CLI_OPTIONS = [
   { name: 'version', alias: 'v', kind: 'boolean', group: 'core', commands: ['version'], help: 'Show version' },
   { name: 'print', alias: 'p', kind: 'boolean', group: 'core', commands: ['run'], help: 'Print response and exit (headless one-shot; reads piped stdin)' },
   { name: 'continue', alias: 'c', kind: 'boolean', group: 'core', commands: SESSION_TURN_COMMANDS, help: 'Continue the most recent session for this workspace' },
-  { name: 'resume', alias: 'r', kind: 'value', arg: '<id|file>', group: 'core', commands: SESSION_TURN_COMMANDS, help: 'Resume a session by id, prefix, or path (add --fork-session for sealed logs)' },
+  { name: 'resume', alias: 'r', kind: 'value', arg: '[id|file]', group: 'core', commands: SESSION_TURN_COMMANDS, help: 'Resume a session by id, prefix, or path (omit in a TTY for an interactive picker)' },
   { name: 'fork-session', kind: 'boolean', group: 'core', commands: SESSION_TURN_COMMANDS, help: 'Continue from --resume/--continue in a new linked session log' },
   { name: 'provider', kind: 'value', arg: 'mock|replay|openai|anthropic|venice', values: ['mock', 'replay', 'openai', 'anthropic', 'venice'], group: 'core', commands: PROVIDER_COMMANDS, help: 'Required for run/chat/tui (or set JJH_PROVIDER / jjh config set provider)' },
   { name: 'model', kind: 'value', arg: '<id>', group: 'core', commands: PROVIDER_COMMANDS, help: 'Model id (or JJH_MODEL). Anthropic has no default' },
   { name: 'workspace', kind: 'value', arg: '<dir>', group: 'core', commands: [...TURN_COMMANDS, 'scrub', 'sessions', 'doctor', 'smoke'], help: 'Confined workspace root (default cwd)' },
   { name: 'output-format', kind: 'value', arg: 'text|json|stream-json', values: ['text', 'json', 'stream-json'], group: 'core', commands: ['run', 'replay', 'config'], help: 'Output format for run/-p (default text; --json aliases stream-json)' },
   { name: 'permission-mode', kind: 'value', arg: 'default|acceptEdits|plan|bypass', values: ['default', 'acceptEdits', 'plan', 'bypass'], group: 'core', commands: TURN_COMMANDS, help: 'Permission mode: default, acceptEdits, plan (read-only), or bypass' },
+  { name: 'allowed-tools', kind: 'multi', arg: '<a,b,...>', group: 'core', commands: TURN_COMMANDS, help: 'Restrict active tools to this allowlist (comma-separated or repeatable)' },
+  { name: 'disallowed-tools', kind: 'multi', arg: '<a,b,...>', group: 'core', commands: TURN_COMMANDS, help: 'Exclude these tools from the model and runtime (comma-separated or repeatable)' },
   { name: 'yes', kind: 'boolean', group: 'core', commands: [...TURN_COMMANDS, 'smoke'], help: 'Auto-approve writes (session) and allowed process calls (per call)' },
   { name: 'json', kind: 'boolean', group: 'core', commands: ['run', 'chat', 'replay', 'validate', 'scrub', 'sessions', 'doctor', 'tools', 'smoke', 'config'], help: 'Stream bounded NDJSON events + final record (or JSON report)' },
   { name: 'config', kind: 'value', arg: '<file|none>', group: 'core', commands: [...TURN_COMMANDS, 'sessions', 'doctor', 'smoke', 'config'], help: 'User config JSON path (default ~/.jjh/config.json; none disables)' },
@@ -114,7 +116,7 @@ const BOOLEAN = new Set(CLI_OPTIONS.filter((opt) => opt.kind === 'boolean').map(
 // `--grant` was accepted but never read by the CLI (grants are session events), so it is now unknown.
 const MULTI = new Set(CLI_OPTIONS.filter((opt) => opt.kind === 'multi').map((opt) => opt.name));
 const VALUE = new Set(CLI_OPTIONS.filter((opt) => opt.kind === 'value').map((opt) => opt.name));
-const EMPTY_UNSAFE = ['verify-argv', 'verifyArgv', 'exec-allowlist', 'script'];
+const EMPTY_UNSAFE = ['verify-argv', 'verifyArgv', 'exec-allowlist', 'script', 'allowed-tools', 'disallowed-tools'];
 const PROVIDERS = new Set(['mock', 'replay', 'openai', 'anthropic', 'venice']);
 const LIVE_SMOKE_PROVIDERS = new Set(['openai', 'anthropic', 'venice']);
 
@@ -229,7 +231,7 @@ Usage:
   jjh [prompt] [options]                  Start interactive TUI (optional initial prompt)
   jjh -p "<prompt>" [options]             Headless one-shot run (reads piped stdin; alias for run)
   jjh -c [-p "<prompt>"] [options]        Continue the latest session for this workspace
-  jjh -r <id|file> [--fork-session]       Resume or fork a specific session
+  jjh -r [id|file] [--fork-session]       Resume or fork a session (omit id in a TTY for a picker)
   jjh run "<prompt>" [options]            Run one turn with a provider
   jjh chat [options]                      Interactive multi-turn REPL
   jjh tui [options]                       Full-screen terminal UI
@@ -292,9 +294,9 @@ export function assertKnownOptions(opts) {
   }
   // parseArgs stores `true` for a value option with no value (`--max-steps --json`, trailing `--api-key`).
   // Left alone it becomes Number(true) === 1, a truthy "key", or a TypeError deep in path handling.
-  // --retention keeps its own, more specific message.
+  // --retention keeps its own message; bare --resume/-r triggers the interactive picker in a TTY.
   for (const name of VALUE) {
-    if (name !== 'retention' && opts[name] === true) throw new CliError(`--${name} requires a value`);
+    if (name !== 'retention' && name !== 'resume' && opts[name] === true) throw new CliError(`--${name} requires a value`);
   }
   // Same for repeatable options: a bare `--pin` is stored as [true].
   for (const name of MULTI) {
@@ -304,7 +306,9 @@ export function assertKnownOptions(opts) {
   // so `--verify-argv ""` would silently skip verification and `--exec-allowlist ""` would silently
   // widen to the default allowlist.
   for (const name of EMPTY_UNSAFE) {
-    if (opts[name] === '') throw new CliError(`--${name} requires a non-empty value`);
+    if (opts[name] === '' || (Array.isArray(opts[name]) && opts[name].includes(''))) {
+      throw new CliError(`--${name} requires a non-empty value`);
+    }
   }
 }
 
@@ -512,17 +516,74 @@ async function readPipedStdin(io) {
   return Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '');
 }
 
-async function resolveSessionContinuation(opts) {
-  if (opts.continue && opts.resume) {
+async function pickSessionInteractive(cfg, io, { listWorkspaceSessions, resolveSessionPath, SessionInventoryError }) {
+  if (!io?.stdin?.isTTY) {
+    throw new CliError('--resume (-r) without an id requires an interactive terminal (pass --resume <id|file> or --continue)');
+  }
+  const sessions = listWorkspaceSessions(cfg.sessionDir, { workspaceRoot: cfg.workspaceRoot, limit: 15 });
+  if (sessions.length === 0) {
+    throw new CliError(`no sessions found for workspace ${cfg.workspaceRoot} in ${cfg.sessionDir}`);
+  }
+  io.stderr.write(`Select a session to resume (${cfg.workspaceRoot}):\n`);
+  sessions.forEach((s, i) => {
+    const idx = String(i + 1).padStart(2);
+    const shortId = String(s.sessionId ?? s.file).slice(0, 8);
+    const when = String(s.createdAt ?? '').replace('T', ' ').slice(0, 16);
+    const state = (s.sealed ? 'sealed' : 'open').padEnd(6);
+    const ev = `${s.events} ev`.padEnd(6);
+    const preview = s.preview ? `  "${s.preview}"` : '';
+    io.stderr.write(`  ${idx}) ${shortId}  ${when}  ${state}  ${ev}  ${s.model ?? ''}${preview}\n`);
+  });
+  const { createInterface } = await import('node:readline/promises');
+  const promptText = `Resume [1-${sessions.length}] (default 1, q to cancel): `;
+  const hasStreamOutput = typeof io.stderr?.on === 'function';
+  if (!hasStreamOutput) io.stderr.write(promptText);
+  const rl = createInterface({
+    input: io.stdin,
+    output: hasStreamOutput ? io.stderr : undefined,
+    terminal: Boolean(hasStreamOutput && io.stderr.isTTY),
+  });
+  let answer;
+  try {
+    answer = await rl.question(hasStreamOutput ? promptText : '');
+  } catch {
+    throw new CliError('session selection cancelled', EXIT.ABORTED, 'ABORTED');
+  } finally {
+    rl.close();
+  }
+  const trimmed = String(answer ?? '').trim();
+  if (/^(q|quit|cancel)$/i.test(trimmed)) {
+    throw new CliError('session selection cancelled', EXIT.ABORTED, 'ABORTED');
+  }
+  if (trimmed === '') return sessions[0];
+  if (/^\d+$/.test(trimmed)) {
+    const n = Number(trimmed);
+    if (n >= 1 && n <= sessions.length) return sessions[n - 1];
+    throw new CliError(`invalid selection "${trimmed}" (expected 1-${sessions.length})`);
+  }
+  try {
+    const path = resolveSessionPath(trimmed, cfg.sessionDir);
+    const hit = sessions.find((s) => s.path === path);
+    if (hit) return hit;
+    const entries = readSession(path);
+    return { path, sealed: entries.at(-1)?.type === 'session/seal' };
+  } catch (err) {
+    if (err instanceof SessionInventoryError) throw new CliError(err.message);
+    throw err;
+  }
+}
+
+async function resolveSessionContinuation(opts, io) {
+  if (opts.continue && opts.resume !== undefined) {
     throw new CliError('cannot combine --continue (-c) with --resume (-r)');
   }
-  if (!opts.continue && !opts.resume) {
+  if (!opts.continue && opts.resume === undefined) {
     if (opts['fork-session']) {
       throw new CliError('--fork-session requires --resume (-r) or --continue (-c)');
     }
     return { resumePath: undefined, forkFromPath: undefined };
   }
-  const { SessionInventoryError, findLatestSession, resolveSessionPath } = await import('../session/inventory.mjs');
+  const { SessionInventoryError, findLatestSession, listWorkspaceSessions, resolveSessionPath } = await import('../session/inventory.mjs');
   const cfg = Config.load({
     configPath: opts.config,
     workspaceRoot: opts.workspace,
@@ -539,6 +600,13 @@ async function resolveSessionContinuation(opts) {
     }
     return { resumePath: latest.path, forkFromPath: undefined };
   }
+  if (opts.resume === true) {
+    const picked = await pickSessionInteractive(cfg, io, { listWorkspaceSessions, resolveSessionPath, SessionInventoryError });
+    if (picked.sealed || opts['fork-session']) {
+      return { resumePath: undefined, forkFromPath: picked.path };
+    }
+    return { resumePath: picked.path, forkFromPath: undefined };
+  }
   let resolvedPath;
   try {
     resolvedPath = resolveSessionPath(opts.resume, cfg.sessionDir);
@@ -551,6 +619,25 @@ async function resolveSessionContinuation(opts) {
   }
   assertResumable(resolvedPath);
   return { resumePath: resolvedPath, forkFromPath: undefined };
+}
+
+function parseToolFilter(raw, flagName) {
+  if (!raw || raw.length === 0) return undefined;
+  const out = [];
+  const seen = new Set();
+  for (const entry of raw) {
+    const parts = String(entry).split(',').map((s) => s.trim());
+    if (parts.some((p) => !p)) {
+      throw new CliError(`${flagName} requires comma-separated tool names with no empty entries`);
+    }
+    for (const p of parts) {
+      if (!seen.has(p)) {
+        seen.add(p);
+        out.push(p);
+      }
+    }
+  }
+  return out;
 }
 
 function buildRuntimeOptions(opts, extra = {}) {
@@ -594,6 +681,8 @@ function buildRuntimeOptions(opts, extra = {}) {
     risk: opts.risk,
     gatewayConfirmed: Boolean(opts.yes ?? extra.yes ?? permissionMode === 'bypass'),
     permissionMode,
+    allowedTools: parseToolFilter(opts['allowed-tools'], '--allowed-tools'),
+    disallowedTools: parseToolFilter(opts['disallowed-tools'], '--disallowed-tools'),
     sandbox: opts.sandbox,
     rtk: opts.rtk,
     rtkBin: opts['rtk-bin'],
@@ -650,7 +739,7 @@ function buildRuntimeOptions(opts, extra = {}) {
 async function runCommand(opts, io, extra = {}) {
   const userConfig = loadUserConfig({ configPath: opts.config });
   const outputFormat = resolveOutputFormat(opts, userConfig);
-  const continuation = await resolveSessionContinuation(opts);
+  const continuation = await resolveSessionContinuation(opts, io);
   const basePrompt = extra.prompt ?? (opts._.slice(1).join(' ') || opts.prompt || '');
   const stdinText = extra.readStdin ? await readPipedStdin(io) : '';
   const combinedPrompt = basePrompt && stdinText
@@ -666,8 +755,13 @@ async function runCommand(opts, io, extra = {}) {
       import('../tools/builtin.mjs'),
     ]);
     const toolNames = createToolRegistry(createBuiltinTools()).names();
+    const allowedSet = options.allowedTools ? new Set(options.allowedTools) : null;
+    const disallowedSet = options.disallowedTools ? new Set(options.disallowedTools) : null;
     for (const name of requiredTools) {
       if (!toolNames.includes(name)) throw new CliError(`--require-tool expects a known tool; got ${name}`);
+      if ((allowedSet && !allowedSet.has(name)) || (disallowedSet && disallowedSet.has(name))) {
+        throw new CliError(`--require-tool ${name} cannot be satisfied because it is excluded by --allowed-tools/--disallowed-tools`);
+      }
     }
   }
   const [{ createRuntime }, { boundEvent }, { validateReplay }] = await Promise.all([
@@ -1045,7 +1139,7 @@ function isChatExit(line) {
 }
 
 async function chatCommand(opts, io) {
-  const continuation = await resolveSessionContinuation(opts);
+  const continuation = await resolveSessionContinuation(opts, io);
   const [{ createInterface }, { createRuntime }, { boundEvent }, { validateReplay }] = await Promise.all([
     import('node:readline/promises'),
     import('../runtime/wire.mjs'),
@@ -1171,7 +1265,7 @@ async function tuiCommand(opts, io, extra = {}) {
   if (!io.stdin?.isTTY || !io.stdout?.isTTY) {
     throw new CliError('tui needs an interactive terminal (stdin and stdout TTYs); pass -p/--print for headless runs or use jjh chat for pipes');
   }
-  const continuation = await resolveSessionContinuation(opts);
+  const continuation = await resolveSessionContinuation(opts, io);
   const userConfig = loadUserConfig({ configPath: opts.config });
   const engine = opts['tui-engine'] ?? userConfig.tuiEngine ?? 'auto';
   if (!['auto', 'go', 'js'].includes(engine)) {
@@ -1370,6 +1464,7 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
     const exit =
       err instanceof CliError ||
       err instanceof ConfigError ||
+      err?.code === 'CLI_USAGE' ||
       err?.code === 'API_KEY_REQUIRED' ||
       err?.code === 'MODEL_REQUIRED' ||
       err?.code === 'JJ_BIN_NOT_FOUND'

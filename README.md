@@ -19,9 +19,11 @@ node src/cli/main.mjs -p "Summarize README.md"            # headless one-shot pr
 jj diff | node src/cli/main.mjs -p "Review this diff"     # pipe stdin into headless prompt
 node src/cli/main.mjs -c                                  # continue latest session in this workspace
 node src/cli/main.mjs -c -p "Now add tests"               # headless continuation (auto-forks sealed logs)
+node src/cli/main.mjs -r                                  # interactive session picker (in a TTY; auto-forks sealed logs)
 node src/cli/main.mjs -r <id-prefix> --fork-session       # branch from any historical session
 node src/cli/main.mjs -p "Status" --output-format json    # single JSON object (vs --json / stream-json)
 node src/cli/main.mjs -p "Plan refactor" --permission-mode plan   # read-only mode (default|acceptEdits|plan|bypass)
+node src/cli/main.mjs -p "Check repo" --allowed-tools fs_read,jj_status --disallowed-tools process_exec
 node src/cli/main.mjs -h                                  # concise core help (-h --all for every flag; <cmd> -h per subcommand)
 eval "$(node src/cli/main.mjs completion zsh)"            # shell completions: zsh | bash | fish
 
