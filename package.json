@@ -11,10 +11,6 @@
   "files": [
     "dist/",
     "fixtures/",
-    "tui/*.go",
-    "tui/go.mod",
-    "tui/go.sum",
-    "tui/bin/",
     "Dockerfile",
     "README.md",
     "LICENSE"
@@ -29,10 +25,7 @@
     "smoke": "node src/cli/main.mjs smoke",
     "record:fixtures": "node scripts/record-fixtures.mjs",
     "build": "node scripts/build-dist.mjs",
-    "prepack": "npm run build && npm run tui:build:platforms",
-    "tui:build": "cd tui && go build -o ./jjh-tui .",
-    "tui:build:platforms": "node scripts/build-tui-binaries.mjs",
-    "tui:test": "cd tui && go test ./..."
+    "prepack": "npm run build"
   },
   "devDependencies": {
     "@babel/parser": "8.1.9",

@@ -86,6 +86,12 @@ test('jjh completion generates zsh, bash, and fish scripts and fails closed on i
   assert.match(zsh, /compdef _jjh jjh/);
   assert.match(zsh, /'completion:/);
   assert.match(zsh, /\(mock replay openai anthropic venice\)/);
+  // Zsh only suggests files/dirs for actual path options, not --model or --limit.
+  assert.match(zsh, /--workspace\[[^\]]+\]:<dir>:_files -\//);
+  assert.match(zsh, /--fixture\[[^\]]+\]:<file>:_files/);
+  assert.doesNotMatch(zsh, /--model\[[^\]]+\]:<id>:_files/);
+  assert.doesNotMatch(zsh, /--limit\[[^\]]+\]:<n>:_files/);
+  assert.doesNotMatch(zsh, /--max-steps\[[^\]]+\]:<n>:_files/);
 
   const bashCap = captureIo();
   assert.equal(await main(['completion', 'bash'], bashCap.io), 0);
@@ -121,7 +127,6 @@ test('fast-path bootstrap: src/cli/main.mjs lazily imports runtime, TUI, tools, 
   for (const heavy of [
     '../runtime/wire.mjs',
     './tui.mjs',
-    './tui-go.mjs',
     '../session/log.mjs',
     '../session/derive.mjs',
     '../session/inventory.mjs',
