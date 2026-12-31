@@ -57,6 +57,15 @@ export function createRedactor({ secrets = [] } = {}) {
 
 const DEFAULT_ALLOWLIST = ['jj', 'git', 'node', 'rg', 'ls', 'cat', 'blood', 'blood-dev'];
 
+function parseRtkMode(raw) {
+  if (raw === undefined || raw === null || raw === '') return 'auto';
+  const s = String(raw).trim().toLowerCase();
+  if (s === '0' || s === 'false' || s === 'off') return 'off';
+  if (s === '1' || s === 'true' || s === 'on') return 'on';
+  if (s === 'auto') return 'auto';
+  throw Object.assign(new Error(`JJH_RTK/--rtk must be auto|on|off, got "${raw}"`), { code: 'INVALID_RTK_MODE', exit: 2 });
+}
+
 // Policy overrides arrive as JSON in the env so hosted deployments can set windows without code changes.
 function parseRetentionEnv(raw) {
   if (raw === undefined || raw === '') return undefined;
@@ -200,6 +209,9 @@ export class Config {
       pinned: Boolean(options.pinned),
       pinnedFiles: options.pinnedFiles ?? [],
       sandbox: options.sandbox ?? env.JJH_SANDBOX ?? 'local',
+      rtk: parseRtkMode(options.rtk ?? env.JJH_RTK),
+      rtkBin: options.rtkBin ?? env.JJH_RTK_BIN ?? 'rtk',
+      rtkTimeoutMs: options.rtkTimeoutMs ?? (Number(env.JJH_RTK_TIMEOUT_MS) || 2000),
       dockerImage: options.dockerImage ?? env.JJH_DOCKER_IMAGE ?? 'node:24-alpine',
       dockerBin: options.dockerBin ?? env.JJH_DOCKER_BIN ?? 'docker',
       maxReadBytes: options.maxReadBytes ?? 2 * 1024 * 1024,

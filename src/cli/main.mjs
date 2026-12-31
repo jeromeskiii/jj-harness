@@ -67,6 +67,7 @@ const VALUE = new Set([
   'tool-result-max-bytes', 'max-steps', 'max-continuations', 'goal', 'sandbox', 'docker-image',
   'docker-bin', 'jj-bin', 'rollback-scope', 'session-dir', 'script', 'exec-allowlist', 'verify-argv',
   'verifyArgv', 'prompt', 'retention', 'now', 'out', 'older-than', 'tui-engine', 'instructions', 'skills',
+  'rtk', 'rtk-bin', 'rtk-timeout-ms',
 ]);
 const EMPTY_UNSAFE = ['verify-argv', 'verifyArgv', 'exec-allowlist', 'script'];
 const PROVIDERS = new Set(['mock', 'replay', 'openai', 'anthropic', 'venice']);
@@ -249,6 +250,9 @@ function buildRuntimeOptions(opts, extra = {}) {
     instructions: opts.instructions,
     skills: opts.skills,
     sandbox: opts.sandbox,
+    rtk: opts.rtk,
+    rtkBin: opts['rtk-bin'],
+    rtkTimeoutMs: num(opts['rtk-timeout-ms'], undefined),
     dockerImage: opts['docker-image'],
     dockerBin: opts['docker-bin'],
     jjBin: opts['jj-bin'],
@@ -771,6 +775,9 @@ Run options:
   --verify-argv <json>     Post-edit verification argv array
   --require-tool <name>    Require latest result from this run to succeed (run/replay, repeatable)
   --jj-bin <path>          Path to jj binary (default JJH_JJ_BIN or jj on PATH)
+  --rtk auto|on|off        Route local process commands through RTK (default auto)
+  --rtk-bin <path>         RTK binary name or path (default rtk; or JJH_RTK_BIN)
+  --rtk-timeout-ms <n>     Timeout for one rtk rewrite probe (default 2000)
   --jj-snapshot            Capture pre-mutation jj operation ID into the session log
   --rollback-on-verify-fail Restore pre-mutation jj op if verification fails or run aborts
   --rollback-scope <s>     turn (default): restore the turn baseline; mutation: undo newest edits one by one until verify passes
