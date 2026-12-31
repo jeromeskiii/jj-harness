@@ -1,0 +1,4 @@
+interface:
+  display_name: "Dev Disk Hygiene"
+  short_description: "Audit and safely clean dev temp dirs, worktrees, caches, and Docker bloat"
+  default_prompt: "Use $dev-disk-hygiene to run a read-only audit of C: drive dev clutter, worktrees, handoffs, caches, and Docker usage while protecting all active T3 threads. Do not delete anything until I approve the tiers."
