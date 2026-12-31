@@ -21,21 +21,43 @@ export function parseRisk(value) {
 
 const toSet = (value) => new Set(value ?? []);
 
+// Policy fields are typed: a string where a list belongs would be iterated character by character
+// (widening triggers) and a truthy string where a boolean belongs would be read as false (dropping
+// a confirmation requirement). Reject those shapes when the policy loads.
+function stringList(value, label) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
+    throw new Error(`${label} must be an array of strings.`);
+  }
+  return value;
+}
+
+function booleanField(value, label) {
+  if (value === undefined) return false;
+  if (typeof value !== 'boolean') throw new Error(`${label} must be a boolean.`);
+  return value;
+}
+
 export function createSkill(def) {
   const name = typeof def?.name === 'string' ? def.name : '';
   if (!name.trim()) throw new Error('Skill name must not be empty.');
   const minRisk = parseRisk(def.minRisk ?? RiskLevel.LOW);
   const maxRisk = parseRisk(def.maxRisk ?? RiskLevel.CRITICAL);
   if (minRisk > maxRisk) throw new Error(`Invalid risk interval for skill ${JSON.stringify(name)}.`);
+  const tools = stringList(def.tools, `tools for skill ${JSON.stringify(name)}`);
+  const triggers = stringList(def.triggers, `triggers for skill ${JSON.stringify(name)}`);
+  const capabilities = stringList(def.capabilities, `capabilities for skill ${JSON.stringify(name)}`);
+  const tags = stringList(def.tags, `tags for skill ${JSON.stringify(name)}`);
+  const always = booleanField(def.always, `always for skill ${JSON.stringify(name)}`);
   return Object.freeze({
     name,
     description: def.description ?? '',
-    tools: Object.freeze(toSet(def.tools)),
+    tools: Object.freeze(toSet(tools)),
     // All inflections and synonyms must be listed explicitly; there is no stemming.
-    triggers: Object.freeze(toSet(def.triggers)),
-    capabilities: Object.freeze(toSet(def.capabilities)),
-    tags: Object.freeze(toSet(def.tags)),
-    always: def.always === true,
+    triggers: Object.freeze(toSet(triggers)),
+    capabilities: Object.freeze(toSet(capabilities)),
+    tags: Object.freeze(toSet(tags)),
+    always,
     minRisk,
     maxRisk,
     promptTemplate: def.promptTemplate ?? '',
@@ -70,11 +92,14 @@ export function createToolPolicy(def) {
   return Object.freeze({
     name,
     // Baseline tools need no skill; every other tool needs exactly one owning skill.
-    baseline: def.baseline === true,
+    baseline: booleanField(def.baseline, `baseline for tool ${JSON.stringify(name)}`),
     minRisk,
     maxRisk,
     // Confirmation must come from trusted orchestrator state, never from the model.
-    requiresConfirmation: def.requiresConfirmation === true,
+    requiresConfirmation: booleanField(
+      def.requiresConfirmation,
+      `requiresConfirmation for tool ${JSON.stringify(name)}`,
+    ),
     argumentValidator: validator,
   });
 }
@@ -265,6 +290,12 @@ export class ToolGateway {
       } catch {
         throw new PermissionError(`Invalid arguments for tool ${JSON.stringify(call.name)}.`);
       }
+      if (valid && typeof valid.then === 'function') {
+        // A validator returning a promise is never a valid synchronous `true`; swallow its rejection
+        // so the fail-closed denial does not surface as an unhandled rejection.
+        Promise.resolve(valid).catch(() => {});
+        throw new PermissionError(`Invalid arguments for tool ${JSON.stringify(call.name)}.`);
+      }
       if (valid !== true) throw new PermissionError(`Invalid arguments for tool ${JSON.stringify(call.name)}.`);
     }
   }
@@ -272,12 +303,64 @@ export class ToolGateway {
 
 // JSON policy file -> gateway. Validators cannot be expressed in JSON, so a tool may declare
 // `requireStringArgs: ["path"]` (each must be a non-blank string).
+//
+// Unknown keys are rejected: a misspelled key (`requireConfirmation`, `minrisk`,
+// `requiredStringArgs`) would otherwise be ignored and its default applied, silently dropping a
+// confirmation requirement, a risk floor, or an argument check.
+const POLICY_KEYS = ['task', 'skills', 'tools'];
+const TASK_KEYS = ['skills', 'skill_tags', 'capabilities'];
+// `promptTemplate` is deliberately not accepted: the runtime never renders it into the model
+// input, so accepting it would silently drop the guidance it promises.
+const SKILL_KEYS = [
+  'name',
+  'description',
+  'tools',
+  'triggers',
+  'capabilities',
+  'tags',
+  'always',
+  'minRisk',
+  'maxRisk',
+];
+// `argumentValidator` is deliberately not accepted: it cannot be expressed in JSON and the loader
+// would silently replace it with null, dropping the check.
+const TOOL_KEYS = [
+  'name',
+  'baseline',
+  'minRisk',
+  'maxRisk',
+  'requiresConfirmation',
+  'requireStringArgs',
+];
+
+function assertKnownKeys(value, allowed, label) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return;
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) throw new Error(`unknown ${label} key: ${JSON.stringify(key)}.`);
+  }
+}
+
 export function gatewayFromPolicy(policy) {
   if (policy === null || typeof policy !== 'object' || Array.isArray(policy)) {
     throw new Error('skill policy must be a JSON object with "skills" and "tools" arrays');
   }
-  const skills = (policy.skills ?? []).map((s) => createSkill(s));
+  assertKnownKeys(policy, POLICY_KEYS, 'policy');
+  if (!Array.isArray(policy.skills ?? [])) throw new Error('skills must be an array.');
+  if (!Array.isArray(policy.tools ?? [])) throw new Error('tools must be an array.');
+  const taskDefaults = policy.task === undefined ? {} : policy.task;
+  if (taskDefaults === null || typeof taskDefaults !== 'object' || Array.isArray(taskDefaults)) {
+    throw new Error('task must be a JSON object.');
+  }
+  assertKnownKeys(taskDefaults, TASK_KEYS, 'task');
+  const capabilities = stringList(taskDefaults.capabilities, 'capabilities for the task policy');
+  const taskSkills = stringList(taskDefaults.skills, 'skills for the task policy');
+  const taskSkillTags = stringList(taskDefaults.skill_tags, 'skill_tags for the task policy');
+  const skills = (policy.skills ?? []).map((s) => {
+    assertKnownKeys(s, SKILL_KEYS, 'skill');
+    return createSkill(s);
+  });
   const toolDefs = (policy.tools ?? []).map((t) => {
+    assertKnownKeys(t, TOOL_KEYS, 'tool');
     const required = t.requireStringArgs;
     if (required !== undefined && !(Array.isArray(required) && required.every((k) => typeof k === 'string'))) {
       throw new Error(`requireStringArgs for tool ${JSON.stringify(t?.name)} must be an array of strings`);
@@ -289,14 +372,13 @@ export function gatewayFromPolicy(policy) {
         : null,
     };
   });
-  const taskDefaults = policy.task ?? {};
   return {
     gateway: new ToolGateway(new SkillCatalog(skills), toolDefs),
     taskDefaults: {
-      capabilities: taskDefaults.capabilities ?? [],
+      capabilities,
       metadata: {
-        ...(taskDefaults.skills ? { skills: taskDefaults.skills } : {}),
-        ...(taskDefaults.skill_tags ? { skill_tags: taskDefaults.skill_tags } : {}),
+        skills: taskSkills,
+        skill_tags: taskSkillTags,
       },
     },
   };

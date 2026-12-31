@@ -193,6 +193,37 @@ Built for jj repositories specifically:
 
 `run` and `chat` require an explicit `--provider` (use `--provider mock` for an offline stub), unknown options are a usage error (exit 2), and `openai`/`anthropic`/`venice` without an API key exit 2 before any session file is created or request is sent. `venice` reuses the OpenAI-compatible adapter against `https://api.venice.ai/api/v1` (`VENICE_BASE_URL` or `--base-url` to override) and redacts `VENICE_INFERENCE_KEY_`/`VENICE_ADMIN_KEY_` keys from logs and errors.
 
+#### Skill gateway (opt-in)
+
+`--skill-policy <json>` turns on deterministic skill routing: the model only sees the tools that the
+current objective unlocks, and every call is authorized again immediately before dispatch.
+`--risk <low|medium|high|critical>` is the task risk and has **no default** — `--skill-policy` without
+it exits 2 with `RISK_REQUIRED`. A ready-to-copy policy lives at
+[`docs/skill-gateway.example.json`](docs/skill-gateway.example.json):
+
+```sh
+node src/cli/main.mjs run "describe the last change" \
+  --provider openai --skill-policy docs/skill-gateway.example.json --risk medium \
+  --workspace . --yes --json
+```
+
+Policy shape (`src/runtime/skill-gateway.mjs`): `tools[]` needs one entry per built-in tool
+(`baseline: true` tools are always exposed; every other tool must be owned by exactly one skill);
+`skills[]` lists the tools each skill owns, its explicit `triggers` (every inflection is spelled out —
+there is no stemming), optional `capabilities`/`tags`, and a `minRisk`/`maxRisk` interval. Per-tool
+knobs: `minRisk`/`maxRisk`, `requiresConfirmation` (trusted `--yes` state only, never a model
+argument) and `requireStringArgs`.
+
+A malformed policy never silently disables the gateway: an empty `--skill-policy` value, a policy file
+whose JSON is `null`, a policy with the wrong field types (a string where a list or boolean belongs), a
+policy with an unknown or misspelled key (which would otherwise silently drop a confirmation
+requirement, a risk floor, or an argument check), a policy that sets a key the runtime never honors
+(`promptTemplate`, `argumentValidator`), or a policy that does not cover every tool are all usage
+errors — exit 2 with `SKILL_POLICY_INVALID` or `SKILL_POLICY_INCOMPLETE`. A tool the objective did
+not unlock is denied before it runs and logged as a `permission/decision` with
+`reason: skill_gateway`. Without `--skill-policy` the runtime is unchanged: every tool stays exposed
+and only the P1 permission policy applies.
+
 #### Breaking changes and migration
 
 Misconfiguration that used to be ignored now exits 2 (usage) instead of running with defaults:

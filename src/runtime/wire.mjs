@@ -126,21 +126,61 @@ export function createRuntime(options = {}) {
   // Skill gateway (opt-in via a skill policy): closed-registry exposure plus per-call
   // authorization. Every registered tool needs a policy; risk has no default.
   let skillGateway = null;
-  if (options.skillPolicy) {
+  if (options.skillPolicy !== undefined) {
     if (options.risk === undefined || options.risk === null) {
       throw Object.assign(new Error('--skill-policy requires --risk low|medium|high|critical (no implicit default)'), {
         code: 'RISK_REQUIRED',
+        exit: 2,
       });
     }
-    const { gateway, taskDefaults } = gatewayFromPolicy(options.skillPolicy);
-    const covered = new Set(gateway.policyNames());
-    const missing = tools.names().filter((name) => !covered.has(name));
+    const policy = options.skillPolicy;
+    if (policy === null || typeof policy !== 'object' || Array.isArray(policy)) {
+      throw Object.assign(new Error('invalid skill policy: expected a JSON object'), {
+        code: 'SKILL_POLICY_INVALID',
+        exit: 2,
+      });
+    }
+    // Coverage is checked before construction so an incomplete policy is a typed usage error
+    // (exit 2) instead of a generic construction failure (exit 1).
+    const declared = new Set(
+      (Array.isArray(policy.tools) ? policy.tools : [])
+        .map((t) => t?.name)
+        .filter((name) => typeof name === 'string'),
+    );
+    const owned = new Set(
+      (Array.isArray(policy.skills) ? policy.skills : [])
+        .flatMap((s) => (Array.isArray(s?.tools) ? s.tools : []))
+        .filter((name) => typeof name === 'string'),
+    );
+    const missing = [
+      ...new Set([
+        ...tools.names().filter((name) => !declared.has(name)),
+        ...[...owned].filter((name) => !declared.has(name)),
+      ]),
+    ];
     if (missing.length > 0) {
       throw Object.assign(new Error(`skill policy has no entry for tool(s): ${missing.join(', ')}`), {
         code: 'SKILL_POLICY_INCOMPLETE',
+        exit: 2,
       });
     }
-    skillGateway = { gateway, taskDefaults, risk: parseRisk(options.risk), confirmed: options.gatewayConfirmed === true };
+    let gateway;
+    let taskDefaults;
+    try {
+      ({ gateway, taskDefaults } = gatewayFromPolicy(policy));
+    } catch (err) {
+      throw Object.assign(new Error(`invalid skill policy: ${err.message}`), {
+        code: 'SKILL_POLICY_INVALID',
+        exit: 2,
+      });
+    }
+    let risk;
+    try {
+      risk = parseRisk(options.risk);
+    } catch (err) {
+      throw Object.assign(new Error(err.message), { code: 'RISK_INVALID', exit: 2 });
+    }
+    skillGateway = { gateway, taskDefaults, risk, confirmed: options.gatewayConfirmed === true };
   }
 
   const sessionId = options.resumePath
