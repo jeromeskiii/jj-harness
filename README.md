@@ -100,7 +100,7 @@ A built-in, zero-dependency full-screen terminal UI (raw ANSI on the alternate s
 - **Session checklist (`todo_write`)**: multi-step plans written with `todo_write` persist in the event-sourced session log (`todo/update`, carried across `--resume` and `-c`/`--fork-session`) and render as a live pinned checklist panel (`☑ plan`) above the composer. Automatically collapses to a 1-line summary when an approval/autocomplete popup opens or terminal height is tight; press `Ctrl+T` to toggle or run `/todos [clear|toggle]`.
 - Editing keys: Enter send/queue, Shift+Enter / Alt+Enter / `\`+Enter newline (multiline composer), bracketed paste, Left/Right/Home/End, Backspace/Delete, Ctrl+U/K/W; Up/Down completion / composer lines / history; PgUp/PgDn & mouse wheel scroll; Ctrl+O toggle tool output; Ctrl+T toggle checklist.
 - Ctrl+C aborts the running turn (or exits when idle), Ctrl+D exits. The session is sealed and validated on exit, same as `chat`.
-- Commands: `/help`, `/todos [clear|toggle]`, `/status`, `/diff`, `/undo`, `/land [bookmark] [--remote <r>] [-m <msg>] [--dry-run]`, `/model [id]`, `/compact`, `/expand`, `/mcp`, `/session`, `/clear`, `/exit`.
+- Commands: `/help`, `/todos [clear|toggle]`, `/status`, `/diff`, `/undo`, `/land [bookmark] [--remote <r>] [-m <msg>] [--dry-run]`, `/commands`, `/model [id]`, `/compact`, `/expand`, `/mcp`, `/session`, `/clear`, `/exit` (plus any custom `.jjh/commands/*.md` or `~/.jjh/commands/*.md`).
 - Live token streaming comes from the runtime `onStreamDelta` observer; deltas are never written to the session log, so sessions stay deterministic and replayable.
 
 ## Layout — one codebase, six modules (D5)
@@ -128,6 +128,20 @@ test/          node:test suite (`npm test`) covering Week 1–4 acceptance, FIND
 Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/runtime/config.mjs` reads `process.env`.
 
 Harness state stays out of the workspace: by default session logs live under `~/.jjh/sessions/` and the confined child `HOME` is `~/.jjh/home/<workspace-hash>/` (never the host `HOME`, never inside the workspace), so `jj`/`git` status only shows workspace content. On the first `jj` call in a new confined `HOME`, `jj` may print `Per-repo config not found. Generating an empty one` to stderr; this is expected and harmless (see Remaining risks). `~/.jjh/home/` gains one small directory per workspace (tests that spawn processes in temporary repos add a few empty ones per `npm test` run); it is ordinary cache state and safe to `rm -rf ~/.jjh/home` at any time. Oversized tool results spill to `<workspace>/.jjh/spill/` by design (the model reads them back through the confined FS seam); the harness writes a self-ignoring `<workspace>/.jjh/.gitignore` (`*`) on first spill so git and jj status stay clean. `run` validates its own session log before exiting, so `validationOk` is reported for live providers as well as replay.
+
+## Custom slash commands & lifecycle hooks
+
+Extend `jjh` per project (or globally in `~/.jjh/`) without modifying source code:
+
+- **Custom slash commands (`.jjh/commands/*.md` & `~/.jjh/commands/*.md`)**:
+  - Drop Markdown prompt templates in `<workspace>/.jjh/commands/` (project overrides global `~/.jjh/commands/`). One-level namespaces like `.jjh/commands/pr/review.md` register as `/pr:review`.
+  - Optional YAML frontmatter sets `description` and `argument-hint`. Templates expand `$ARGUMENTS` and positional `$1`..`$9` (or append trailing arguments automatically if no placeholders are present).
+  - Appear live in the `jjh tui` `/` autocomplete palette, work in `jjh chat` and headless `jjh -p "/cmd args"`, and can be inspected via `/commands` or `jjh doctor`.
+- **Lifecycle hooks (`.jjh/hooks.json` or `hooks` in `~/.jjh/config.json`)**:
+  - Supports `pre-tool`, `post-tool`, and `on-stop` events with optional `tools` and `paths` glob filters, per-token `{tool}`/`{path}`/`{event}`/`{stopReason}`/`{workspace}`/`{sessionId}` expansion, and `JJH_HOOK_*` metadata env vars.
+  - **Confined & argv-only**: hooks take an `argv` array (never a shell), run with `childEnv` (no LLM API keys, confined `HOME`), enforce timeouts, redact output, and record replay-safe `hook/run` events.
+  - `pre-tool` hooks block by default (`blocking: true`) on non-zero exit (`HOOK_BLOCKED`); `post-tool` hooks run formatters/linters and can feed output back (`injectOutput: true`); `on-stop` hooks can run notifications or gate completion (`blocking: true`).
+  - Disable all user hooks at any time with `--no-hooks` or `JJH_HOOKS=off` (and hooks are disabled inside ephemeral subagents).
 
 ## Jujutsu shipping tools & `/land`
 

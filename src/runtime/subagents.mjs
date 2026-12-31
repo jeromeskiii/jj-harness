@@ -321,6 +321,7 @@ export function createSubagentRunner({
             execAllowlist: baseOptions.execAllowlist,
             configPath: 'none',
             mcpServers: {},
+            hooksEnabled: false,
             allowSubagents: false,
             allowedTools: filters.allowedTools,
             disallowedTools: filters.disallowedTools,

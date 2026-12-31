@@ -12,6 +12,8 @@ import { CompactionSubsystem } from './compaction.mjs';
 import { createHooks } from './hooks.mjs';
 import { createMcpManager } from './mcp-client.mjs';
 import { createSubagentRunner } from './subagents.mjs';
+import { loadCustomCommands } from './commands.mjs';
+import { countEnabledHooks, createUserHookRunner } from './user-hooks.mjs';
 import { gatewayFromPolicy, parseRisk } from './skill-gateway.mjs';
 import { SYSTEM_PROMPT, PROMPT_TEMPLATE_VERSION } from './prompts.mjs';
 import { SessionLog } from '../session/log.mjs';
@@ -399,6 +401,22 @@ export function createRuntime(options = {}) {
     (hasMcpServers
       ? createMcpManager({ servers: config.mcpServers, workspaceRoot: config.workspaceRoot, baseEnv: config.mcpEnv })
       : null);
+  const userHooks =
+    countEnabledHooks(config.userHooks) > 0
+      ? createUserHookRunner({
+          hooks: config.userHooks,
+          config,
+          session,
+          redactor,
+          spawnFn: options.spawnFn,
+        })
+      : null;
+  const reloadCommands = () =>
+    loadCustomCommands({
+      workspaceRoot: config.workspaceRoot,
+      userCommandsDir: config.userCommandsDir,
+    });
+  const customCommands = reloadCommands();
   const hooks = createHooks({
     session,
     fs,
@@ -413,6 +431,7 @@ export function createRuntime(options = {}) {
     mcp,
     mcpAllowed: allowedSet,
     mcpDisallowed: disallowedSet,
+    userHooks,
   });
   const loop = createLoop({ session, llm, tools, hooks, config, fs, process: proc });
 
@@ -520,6 +539,9 @@ export function createRuntime(options = {}) {
     loop,
     mcp,
     subagents,
+    userHooks,
+    customCommands,
+    reloadCommands,
     run,
     async close() {
       subagents?.abortAll?.();

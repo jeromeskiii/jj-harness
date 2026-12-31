@@ -8,6 +8,7 @@ import { deriveMessages, validateReplay } from '../session/derive.mjs';
 import { formatTodoLines, formatTodoSummary, summarizeTodos } from '../session/todos.mjs';
 import { approvalPreview } from './approval-preview.mjs';
 import { runLand } from './land.mjs';
+import { resolveCustomCommand } from '../runtime/commands.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
@@ -35,7 +36,7 @@ const FAILED_STOP_REASONS = new Set([
 ]);
 
 const HELP_LINES = [
-  'commands: /help  /todos [clear|toggle]  /status  /diff  /undo  /land [bookmark]  /model [id]  /compact  /expand  /mcp  /session  /clear  /exit',
+  'commands: /help  /todos [clear|toggle]  /status  /diff  /undo  /land [bookmark]  /commands  /model [id]  /compact  /expand  /mcp  /session  /clear  /exit',
   'keys: Enter send/queue  ·  Shift/Alt+Enter newline  ·  Tab complete (@file, /cmds)  ·  Ctrl+O toggle tools  ·  Ctrl+T toggle todos  ·  PgUp/PgDn/Wheel scroll  ·  Up/Down history  ·  Ctrl+C abort/exit  ·  Ctrl+D exit',
 ];
 
@@ -46,6 +47,7 @@ export const SLASH_COMMANDS = [
   { name: '/diff', desc: 'jj diff [args]' },
   { name: '/undo', desc: 'jj undo last operation' },
   { name: '/land', desc: 'describe, checkpoint, plan, and push' },
+  { name: '/commands', desc: 'list custom commands (.jjh/commands)' },
   { name: '/model', desc: 'show or switch model' },
   { name: '/compact', desc: 'compact the conversation now' },
   { name: '/expand', desc: 'toggle expanded tool output' },
@@ -762,6 +764,18 @@ export function ingestEvent(view, event) {
           }))
         : [];
       break;
+    case 'hook/run': {
+      const label = `hook ${data.name ?? 'unnamed'} (${data.event ?? 'hook'})`;
+      if (data.ok) {
+        view.blocks.push({ role: 'info', text: `${label}: ok (${data.durationMs ?? 0}ms)` });
+      } else {
+        const detail = String(data.stderr || data.error || '').split(/\r?\n/)[0]?.trim();
+        const verb = data.blocked ? 'blocked' : 'failed';
+        const exitInfo = data.exitCode != null ? ` (exit ${data.exitCode})` : '';
+        view.blocks.push({ role: 'error', text: `${label} ${verb}${exitInfo}${detail ? `: ${detail}` : ''}` });
+      }
+      break;
+    }
     case 'turn/end':
       view.stopReason = data.reason ?? null;
       if (Array.isArray(view.subagents) && view.subagents.every((w) => w.state !== 'running')) {
@@ -1299,11 +1313,26 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     return filesCache;
   };
 
+  const getCustomCommands = () => {
+    const cmds = runtime?.reloadCommands ? runtime.reloadCommands() : (runtime?.customCommands ?? []);
+    if (runtime) runtime.customCommands = cmds;
+    return cmds;
+  };
+
   const currentCompletion = () => {
     if (completionDismissed || pendingApproval) return null;
     const before = input.text.slice(0, input.cursor);
     const files = before.includes('@') ? getWorkspaceFiles() : [];
-    return completionFor(input.text, input.cursor, { files });
+    const custom = before.startsWith('/')
+      ? (runtime?.customCommands ?? []).map((c) => ({
+          name: c.name,
+          desc: `${c.argumentHint ? `${c.argumentHint} · ` : ''}${c.description} [${c.source}]`,
+        }))
+      : [];
+    return completionFor(input.text, input.cursor, {
+      files,
+      commands: custom.length ? [...SLASH_COMMANDS, ...custom] : SLASH_COMMANDS,
+    });
   };
 
   const resetCompletion = () => {
@@ -1569,6 +1598,18 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
       });
       render();
       return true;
+    } else if (name === '/commands') {
+      const cmds = getCustomCommands();
+      if (cmds.length === 0) {
+        view.blocks.push({ role: 'info', text: 'no custom commands found (add .jjh/commands/*.md or ~/.jjh/commands/*.md)' });
+      } else {
+        view.blocks.push({ role: 'info', text: `${cmds.length} custom command${cmds.length === 1 ? '' : 's'}:` });
+        const lines = cmds.map((c) => {
+          const hint = c.argumentHint ? ` ${c.argumentHint}` : '';
+          return `${c.name}${hint}  [${c.source}]  ${c.description}`;
+        });
+        view.blocks.push({ role: 'code', text: lines.join('\n') });
+      }
     } else if (name === '/compact') {
       if (!runtime?.compaction?.compact) {
         view.blocks.push({ role: 'error', text: '/compact: compaction unavailable' });
@@ -1631,17 +1672,27 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
       shutdown(lastOk ? 0 : 1);
       return;
     }
+    let promptText = text;
     if (text.startsWith('/')) {
-      input.text = '';
-      input.cursor = 0;
-      scroll = 0;
-      history.push(text);
-      historyIndex = history.length;
-      const cmdPromise = executeCommand(text).finally(() => {
-        if (activeRun === cmdPromise) activeRun = null;
-      });
-      activeRun = cmdPromise;
-      return;
+      const matched = resolveCustomCommand(text, getCustomCommands());
+      if (matched) {
+        view.blocks.push({
+          role: 'info',
+          text: `${matched.command.name} (${matched.command.source}: ${matched.command.relPath})`,
+        });
+        promptText = matched.prompt;
+      } else {
+        input.text = '';
+        input.cursor = 0;
+        scroll = 0;
+        history.push(text);
+        historyIndex = history.length;
+        const cmdPromise = executeCommand(text).finally(() => {
+          if (activeRun === cmdPromise) activeRun = null;
+        });
+        activeRun = cmdPromise;
+        return;
+      }
     }
     history.push(text);
     historyIndex = history.length;
@@ -1655,7 +1706,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     render();
     const runPromise = (async () => {
       try {
-        const result = await runtime.run({ text, signal: controller.signal, seal: false });
+        const result = await runtime.run({ text: promptText, signal: controller.signal, seal: false });
         lastOk = classicClassify(result);
       } catch (err) {
         if (!finished) {
