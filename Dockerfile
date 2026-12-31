@@ -7,6 +7,8 @@ ARG TARGETARCH
 # Keep JJ_VERSION and checksums in sync with scripts/install-jj.sh.
 ARG JJ_VERSION=0.48.0
 ARG BLOOD_VERSION=0.0.25
+ARG BLOOD_INSTALL_COMMIT=427981f4d5a53da52eaa1f70b75170bd23c2de46
+ARG BLOOD_INSTALL_SHA256=274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3
 
 ENV PATH="/opt/blood/bin:${PATH}"
 
@@ -27,7 +29,8 @@ RUN apt-get update \
   && tar -xzf /tmp/jj.tar.gz -C /usr/local/bin ./jj \
   && rm -f /tmp/jj.tar.gz \
   && chmod +x /usr/local/bin/jj \
-  && curl -fsSL --retry 3 -o /tmp/blood-install.sh "https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh" \
+  && curl -fsSL --retry 3 -o /tmp/blood-install.sh "https://raw.githubusercontent.com/anomalyco/blood/${BLOOD_INSTALL_COMMIT}/tools/install/install.sh" \
+  && echo "${BLOOD_INSTALL_SHA256}  /tmp/blood-install.sh" | sha256sum -c - \
   && sh /tmp/blood-install.sh --version "${BLOOD_VERSION}" --root /opt/blood \
   && rm -f /tmp/blood-install.sh \
   && jj --version \

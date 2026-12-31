@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 
 import { makeTempDir } from './tmp-helper.mjs';
 import { main } from '../src/cli/main.mjs';
@@ -601,7 +601,7 @@ test('tui footer sanitizes escape sequences and newlines in session path', async
   const afterLeave = full.slice(full.lastIndexOf('\x1b[?1049l'));
   assert.equal(afterLeave.includes('\x1b[2J'), false, 'footer must strip CSI');
   assert.equal(afterLeave.includes('\x1b]0;'), false, 'footer must strip OSC');
-  assert.ok(afterLeave.includes('/bad path.jsonl'), `unexpected footer: ${JSON.stringify(afterLeave)}`);
+  assert.ok(afterLeave.includes(`${sep}bad path.jsonl`), `unexpected footer: ${JSON.stringify(afterLeave)}`);
 });
 
 test('tui shutdown waits for active run before sealing on SIGTERM', async () => {

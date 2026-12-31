@@ -323,7 +323,24 @@ export function createHooks({
           // Spill files live inside the workspace; a self-ignoring .jjh/.gitignore keeps the
           // workspace's git/jj status clean. Best effort: a failure here never fails the tool.
           try {
-            fs.read('.jjh/.gitignore', { signal: ctx.signal });
+            const ignoreFile = fs.read('.jjh/.gitignore', { signal: ctx.signal });
+            const ignoreText = ignoreFile.content ?? '';
+            const coversSpill = ignoreText.split(/\r?\n/).some((line) => {
+              const entry = line.trim();
+              return (
+                entry === '*' ||
+                entry === 'spill' ||
+                entry === 'spill/' ||
+                entry === '/spill' ||
+                entry === '/spill/' ||
+                entry === '.jjh' ||
+                entry === '.jjh/'
+              );
+            });
+            if (!coversSpill) {
+              const next = ignoreText === '' || ignoreText.endsWith('\n') ? `${ignoreText}spill/\n` : `${ignoreText}\nspill/\n`;
+              fs.write('.jjh/.gitignore', next, { signal: ctx.signal, scope: ['.jjh'] });
+            }
           } catch {
             try {
               fs.write('.jjh/.gitignore', '*\n', { signal: ctx.signal, scope: ['.jjh'] });

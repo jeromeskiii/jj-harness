@@ -40,9 +40,11 @@ Every record names where it came from: the runs and steps that taught it and the
 its trust rests on. `knowledge show` returns them; cite the record id when you rely on one.
 
 ## Changing knowledge
-Never edit files under agent-qa-knowledge/ yourself; knowledge changes only through agent-qa.
-`agent_qa_change_knowledge` accepts, rejects or forgets a record, and the change applies at once.
+Never edit learned records under agent-qa-knowledge/ yourself; learned knowledge changes only through
+agent-qa. `agent_qa_change_knowledge` accepts, rejects or forgets a record, and the change applies at once.
 Wrong knowledge is corrected by new feedback (a run mark) or by forgetting the record.
+Policies under `agent-qa-knowledge/policies/` are authored by hand; edit them only when the brief
+authorizes it.
 
 The `agent-qa-knowledge` skill has the workflow, with the depth in its references/ folder;
 `npx agent-qa init` installs it in `.claude/skills` and `.agents/skills`.

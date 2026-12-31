@@ -16,6 +16,14 @@ function script(text = 'done') {
   return [{ kind: 'stream', text }];
 }
 
+function cleanEnv(extra = {}) {
+  return {
+    PATH: process.env.PATH ?? '/usr/bin:/bin',
+    HOME: process.env.HOME ?? '/tmp',
+    ...extra,
+  };
+}
+
 test('repo instructions: AGENTS.md is injected once as context and reaches the model', async () => {
   const ws = tempWs();
   writeFileSync(join(ws, 'AGENTS.md'), '# Rules\nAlways run blood check before finishing.\n');
@@ -24,6 +32,7 @@ test('repo instructions: AGENTS.md is injected once as context and reaches the m
     provider: 'mock',
     script: script(),
     sessionPath: join(ws, 's.jsonl'),
+    env: cleanEnv(),
   });
   const res = await rt.run({ text: 'hello' });
   assert.equal(res.ok, true);
@@ -48,6 +57,7 @@ test('repo instructions: absent file adds no event; instructions:"none" and --in
     provider: 'mock',
     script: script(),
     sessionPath: join(empty, 's.jsonl'),
+    env: cleanEnv(),
   });
   await rtEmpty.run({ text: 'hi' });
   assert.equal(rtEmpty.session.find('context/instructions').length, 0);
@@ -62,6 +72,7 @@ test('repo instructions: absent file adds no event; instructions:"none" and --in
     script: script(),
     sessionPath: join(named, 'named.jsonl'),
     instructions: 'TEAM.md',
+    env: cleanEnv(),
   });
   await rtNamed.run({ text: 'hi' });
   assert.equal(rtNamed.session.find('context/instructions')[0].data.path, 'TEAM.md');
@@ -75,26 +86,22 @@ test('repo instructions: absent file adds no event; instructions:"none" and --in
     script: script(),
     sessionPath: join(off, 'off.jsonl'),
     instructions: 'none',
+    env: cleanEnv(),
   });
   await rtOff.run({ text: 'hi' });
   assert.equal(rtOff.session.find('context/instructions').length, 0);
 
   const viaEnv = tempWs();
   writeFileSync(join(viaEnv, 'AGENTS.md'), 'env default');
-  const saved = process.env.JJH_INSTRUCTIONS;
-  delete process.env.JJH_INSTRUCTIONS;
-  try {
-    const rtEnv = createRuntime({
-      workspaceRoot: viaEnv,
-      provider: 'mock',
-      script: script(),
-      sessionPath: join(viaEnv, 'env.jsonl'),
-    });
-    await rtEnv.run({ text: 'hi' });
-    assert.equal(rtEnv.session.find('context/instructions').length, 1);
-  } finally {
-    if (saved !== undefined) process.env.JJH_INSTRUCTIONS = saved;
-  }
+  const rtEnv = createRuntime({
+    workspaceRoot: viaEnv,
+    provider: 'mock',
+    script: script(),
+    sessionPath: join(viaEnv, 'env.jsonl'),
+    env: cleanEnv({ JJH_INSTRUCTIONS: 'AGENTS.md' }),
+  });
+  await rtEnv.run({ text: 'hi' });
+  assert.equal(rtEnv.session.find('context/instructions').length, 1);
 });
 
 test('repo instructions: resume never duplicates the event; oversized files are marked truncated', async () => {
@@ -107,6 +114,7 @@ test('repo instructions: resume never duplicates the event; oversized files are 
     script: script(),
     sessionPath,
     seal: false,
+    env: cleanEnv(),
   });
   await first.run({ text: 'one', seal: false });
   assert.equal(first.session.find('context/instructions').length, 1);
@@ -118,6 +126,7 @@ test('repo instructions: resume never duplicates the event; oversized files are 
     provider: 'mock',
     script: script('two'),
     resumePath: sessionPath,
+    env: cleanEnv(),
   });
   await second.run({ text: 'two' });
   assert.equal(second.session.find('context/instructions').length, 1, 'resume must not append a second one');
@@ -137,6 +146,7 @@ test('repo skills: .agents/skills/*/SKILL.md inject a compact index after AGENTS
     script: script(),
     sessionPath,
     seal: false,
+    env: cleanEnv(),
   });
   const res = await rt.run({ text: 'hello', seal: false });
   assert.equal(res.ok, true);
@@ -160,6 +170,7 @@ test('repo skills: .agents/skills/*/SKILL.md inject a compact index after AGENTS
     provider: 'mock',
     script: script('two'),
     resumePath: sessionPath,
+    env: cleanEnv(),
   });
   await resumed.run({ text: 'two' });
   assert.equal(resumed.session.find('context/instructions').length, 2, 'resume must not duplicate the skill index');
@@ -174,6 +185,7 @@ test('repo skills: .agents/skills/*/SKILL.md inject a compact index after AGENTS
     script: script(),
     sessionPath: join(off, 'off.jsonl'),
     skills: 'none',
+    env: cleanEnv(),
   });
   await rtOff.run({ text: 'hi' });
   assert.equal(rtOff.session.find('context/instructions').length, 1);
@@ -187,6 +199,7 @@ test('repo instructions: compaction retains the instructions message like a pinn
     provider: 'mock',
     script: script(),
     sessionPath: join(ws, 's.jsonl'),
+    env: cleanEnv(),
   });
   await rt.run({ text: 'seed' });
   const entries = rt.session.entries();
