@@ -100,7 +100,7 @@ A built-in, zero-dependency full-screen terminal UI (raw ANSI on the alternate s
 - **Session checklist (`todo_write`)**: multi-step plans written with `todo_write` persist in the event-sourced session log (`todo/update`, carried across `--resume` and `-c`/`--fork-session`) and render as a live pinned checklist panel (`☑ plan`) above the composer. Automatically collapses to a 1-line summary when an approval/autocomplete popup opens or terminal height is tight; press `Ctrl+T` to toggle or run `/todos [clear|toggle]`.
 - Editing keys: Enter send/queue, Shift+Enter / Alt+Enter / `\`+Enter newline (multiline composer), bracketed paste, Left/Right/Home/End, Backspace/Delete, Ctrl+U/K/W; Up/Down completion / composer lines / history; PgUp/PgDn & mouse wheel scroll; Ctrl+O toggle tool output; Ctrl+T toggle checklist.
 - Ctrl+C aborts the running turn (or exits when idle), Ctrl+D exits. The session is sealed and validated on exit, same as `chat`.
-- Commands: `/help`, `/todos [clear|toggle]`, `/status`, `/diff`, `/undo`, `/model [id]`, `/compact`, `/expand`, `/mcp`, `/session`, `/clear`, `/exit`.
+- Commands: `/help`, `/todos [clear|toggle]`, `/status`, `/diff`, `/undo`, `/land [bookmark] [--remote <r>] [-m <msg>] [--dry-run]`, `/model [id]`, `/compact`, `/expand`, `/mcp`, `/session`, `/clear`, `/exit`.
 - Live token streaming comes from the runtime `onStreamDelta` observer; deltas are never written to the session log, so sessions stay deterministic and replayable.
 
 ## Layout — one codebase, six modules (D5)
@@ -110,7 +110,7 @@ src/session/   D1 event-sourced JSONL log, versioned derive, replay validator, r
 src/llm/       D2 LLM seam: normalized streaming deltas + raw JSON arg strings + usage, retry wrapper,
                mock / OpenAI-compatible / Anthropic Messages / Venice / K3 replay-record adapters
 src/tools/     D2 Tools seam: schema validation, canonical JSON results, typed errors, frozen schemas,
-               builtin tools (fs_read, fs_write, fs_edit, fs_glob, fs_grep, process_exec, task, todo_write, jj_status, jj_diff, jj_log, jj_show, jj_conflict_hunks, jj_describe, jj_checkpoint, jj_undo)
+               builtin tools (fs_read, fs_write, fs_edit, fs_glob, fs_grep, process_exec, task, todo_write, jj_status, jj_diff, jj_log, jj_show, jj_conflict_hunks, jj_describe, jj_checkpoint, jj_undo, jj_bookmark, jj_squash, jj_rebase, jj_git_push)
 src/loop/      D3 minimal Turn/Step loop (307 lines), four hooks only, no feature flags
 src/runtime/   composition root + hooks: beforeStep (assembly/injection/compaction/cache checks),
                beforeTool (permission policy), afterTool (truncate/spill/redact/delimit/track mutations),
@@ -128,6 +128,16 @@ test/          node:test suite (`npm test`) covering Week 1–4 acceptance, FIND
 Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/runtime/config.mjs` reads `process.env`.
 
 Harness state stays out of the workspace: by default session logs live under `~/.jjh/sessions/` and the confined child `HOME` is `~/.jjh/home/<workspace-hash>/` (never the host `HOME`, never inside the workspace), so `jj`/`git` status only shows workspace content. On the first `jj` call in a new confined `HOME`, `jj` may print `Per-repo config not found. Generating an empty one` to stderr; this is expected and harmless (see Remaining risks). `~/.jjh/home/` gains one small directory per workspace (tests that spawn processes in temporary repos add a few empty ones per `npm test` run); it is ordinary cache state and safe to `rm -rf ~/.jjh/home` at any time. Oversized tool results spill to `<workspace>/.jjh/spill/` by design (the model reads them back through the confined FS seam); the harness writes a self-ignoring `<workspace>/.jjh/.gitignore` (`*`) on first spill so git and jj status stay clean. `run` validates its own session log before exiting, so `validationOk` is reported for live providers as well as replay.
+
+## Jujutsu shipping tools & `/land`
+
+Four `process`-tier tools close the loop from editing to landing changes on a remote:
+
+- **`jj_bookmark`**: `create`, `set` (create or move to a revset), or `delete` bookmarks with strict git-ref validation and single-revision probing.
+- **`jj_squash`**: folds changes (`--from`, `--into`, optional `--message` / `--use-destination-message`, `--keep-emptied`, and workspace-relative `paths`), returning the list of folded files and any resulting conflicts.
+- **`jj_rebase`**: rebases via `-s` (source + descendants), `-b` (branch), or `-r` (revisions) onto `-d` (destination), rejecting dangerous whole-repo/immutable revsets (`all()`, `root()`, `immutable()`, `visible_heads()`, unbounded `..`/`::`) before prompting and returning structured conflict state.
+- **`jj_git_push`**: pushes `--bookmark` / `--change` / `--tracked` / `--deleted` (plus optional `--remote` and `--dry-run`) and classifies failures into structured `pushError` categories (`auth`, `rejected`, `conflicts`, `empty_description`, `no_remote`, `network`). **Remote-mutation guard:** `jj_git_push` is always gated per call and is never auto-approved by `--permission-mode bypass`, `--yes`, or `--auto-exec` (and is disabled inside subagents).
+- **`/land [bookmark] [--remote <name>] [-m <message>] [--dry-run]`** (in both `jjh tui` and `jjh chat`): describes dirty working-copy edits, checkpoints `@` into a fresh change, prints the stack + bookmark + exact push argv plan, and pushes only after explicit interactive confirmation.
 
 ## Parallel Jujutsu subagents (`task` tool)
 

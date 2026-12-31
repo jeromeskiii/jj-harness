@@ -7,6 +7,7 @@ import { createRuntime } from '../runtime/wire.mjs';
 import { deriveMessages, validateReplay } from '../session/derive.mjs';
 import { formatTodoLines, formatTodoSummary, summarizeTodos } from '../session/todos.mjs';
 import { approvalPreview } from './approval-preview.mjs';
+import { runLand } from './land.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
@@ -34,7 +35,7 @@ const FAILED_STOP_REASONS = new Set([
 ]);
 
 const HELP_LINES = [
-  'commands: /help  /todos [clear|toggle]  /status  /diff  /undo  /model [id]  /compact  /expand  /mcp  /session  /clear  /exit',
+  'commands: /help  /todos [clear|toggle]  /status  /diff  /undo  /land [bookmark]  /model [id]  /compact  /expand  /mcp  /session  /clear  /exit',
   'keys: Enter send/queue  ·  Shift/Alt+Enter newline  ·  Tab complete (@file, /cmds)  ·  Ctrl+O toggle tools  ·  Ctrl+T toggle todos  ·  PgUp/PgDn/Wheel scroll  ·  Up/Down history  ·  Ctrl+C abort/exit  ·  Ctrl+D exit',
 ];
 
@@ -44,6 +45,7 @@ export const SLASH_COMMANDS = [
   { name: '/status', desc: 'jj status' },
   { name: '/diff', desc: 'jj diff [args]' },
   { name: '/undo', desc: 'jj undo last operation' },
+  { name: '/land', desc: 'describe, checkpoint, plan, and push' },
   { name: '/model', desc: 'show or switch model' },
   { name: '/compact', desc: 'compact the conversation now' },
   { name: '/expand', desc: 'toggle expanded tool output' },
@@ -800,6 +802,9 @@ export function describeApproval(req) {
     return `approve write ${path} (${tool})  [y] once  [a] always  [p] path  [n] deny`;
   }
   const target = (req.argv ?? [req.tool]).map((part) => sanitizeTerminalText(part, { singleLine: true })).join(' ');
+  if (req.remoteMutating) {
+    return `approve REMOTE PUSH ${target}  [y] once  [n] deny`;
+  }
   return `approve ${tier} ${target}  [y] once  [n] deny`;
 }
 
@@ -807,7 +812,7 @@ export function approvalChoice(key, req) {
   if (key.key === 'text') {
     const ch = key.text[0]?.toLowerCase();
     if (ch === 'y') return 'allow_once';
-    if (ch === 'a') return req.tier === 'write' ? 'allow_tool' : 'allow_once';
+    if (ch === 'a' && !req?.remoteMutating) return req.tier === 'write' ? 'allow_tool' : 'allow_once';
     if (ch === 'p' && req.tier === 'write') return 'allow_path';
     if (ch === 'n') return 'deny';
   }
@@ -1376,7 +1381,8 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
       if (req.tier === 'write' && (opts.yes || opts['auto-write'] || mode === 'bypass' || mode === 'acceptEdits')) {
         return 'allow_tool';
       }
-      if ((req.tier === 'process' || req.tier === 'network') && (opts.yes || opts['auto-exec'] || mode === 'bypass')) {
+      // Remote-mutating tools (jj_git_push) always prompt explicitly even in bypass/--yes/--auto-exec.
+      if (!req.remoteMutating && (req.tier === 'process' || req.tier === 'network') && (opts.yes || opts['auto-exec'] || mode === 'bypass')) {
         return 'allow_once';
       }
       return askApproval(req);
@@ -1549,6 +1555,19 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
       return true;
     } else if (name === '/undo') {
       await runJjSlash('jj undo', ['undo']);
+      return true;
+    } else if (name === '/land') {
+      const rawLandArgs = rawText.trim().slice(parts[0].length).trim();
+      await runLand({
+        runtime,
+        rawArgs: rawLandArgs,
+        confirm: (req) => askApproval(req),
+        emit: (kind, text) => {
+          view.blocks.push({ role: kind, text });
+          render();
+        },
+      });
+      render();
       return true;
     } else if (name === '/compact') {
       if (!runtime?.compaction?.compact) {

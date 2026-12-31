@@ -177,6 +177,7 @@ export function createSubagentRunner({
       config.permissionMode === 'bypass' || baseOptions.autoExec || baseOptions.yes || baseOptions.gatewayConfirmed,
     );
     return async (req) => {
+      if (req.remoteMutating) return 'deny';
       if (req.tier === 'write') return 'allow_tool';
       if (req.tier === 'process' && parentAllowsExec) return 'allow_once';
       return 'deny';
@@ -186,6 +187,7 @@ export function createSubagentRunner({
   function workerToolFilters(task) {
     const deny = new Set(disallowedTools ? [...disallowedTools] : []);
     deny.add('task'); // Strict recursion guard: subagents cannot spawn subagents.
+    deny.add('jj_git_push'); // Workers operate locally in ephemeral checkouts; never push remotes.
     if (task.mode === 'readonly') {
       const allow = allowedTools
         ? READONLY_TOOLS.filter((name) => allowedTools.has(name) && !deny.has(name))

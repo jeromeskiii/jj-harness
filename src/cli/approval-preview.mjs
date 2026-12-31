@@ -57,8 +57,53 @@ export function approvalPreview(req, { maxLines = 6 } = {}) {
     }
     const argv = req.argv ?? args.argv;
     const out = [];
+    if (req.remoteMutating || req.tool === 'jj_git_push') {
+      out.push({
+        kind: args.dryRun ? 'meta' : 'del',
+        text: args.dryRun
+          ? 'remote push dry-run (explicit confirmation required)'
+          : 'REMOTE MUTATION: pushes to remote git repository (never auto-approved)',
+      });
+    }
     if (Array.isArray(argv) && argv.length) {
       out.push({ kind: 'cmd', text: argv.map((part) => String(part)).join(' ') });
+    }
+    if (req.tool === 'jj_bookmark') {
+      const target = args.action === 'delete' ? 'delete' : `${args.action ?? 'set'} -> ${args.revset ?? '@'}`;
+      if (args.name) out.push({ kind: 'meta', text: `bookmark: ${args.name} (${target})` });
+    } else if (req.tool === 'jj_squash') {
+      out.push({ kind: 'meta', text: `fold: ${args.from ?? '@'} -> ${args.into ?? '@-'}` });
+      if (Array.isArray(args.paths) && args.paths.length > 0) {
+        out.push({ kind: 'meta', text: `paths: ${args.paths.join(', ')}` });
+      }
+      if (args.message !== undefined) {
+        out.push({ kind: 'meta', text: `message: ${String(args.message).replace(/\s+/g, ' ').trim()}` });
+      } else if (args.useDestinationMessage) {
+        out.push({ kind: 'meta', text: 'description: keep destination message (-u)' });
+      }
+      if (args.keepEmptied) out.push({ kind: 'meta', text: 'keep-emptied: true' });
+    } else if (req.tool === 'jj_rebase') {
+      const what = args.source
+        ? `source ${args.source} (+descendants)`
+        : args.branch
+          ? `branch ${args.branch}`
+          : args.revisions
+            ? `revisions ${args.revisions}`
+            : 'branch @';
+      if (args.destination) out.push({ kind: 'meta', text: `rebase: ${what} onto ${args.destination}` });
+    } else if (req.tool === 'jj_git_push') {
+      const bits = [];
+      if (args.remote) bits.push(`remote=${args.remote}`);
+      if (Array.isArray(args.bookmarks) && args.bookmarks.length) bits.push(`bookmarks=${args.bookmarks.join(',')}`);
+      if (args.change) bits.push(`change=${args.change}`);
+      if (args.tracked) bits.push('tracked');
+      if (args.deleted) bits.push('deleted');
+      if (bits.length) out.push({ kind: 'meta', text: bits.join(' · ') });
+    }
+    if (Array.isArray(req.previewLines)) {
+      for (const line of req.previewLines) {
+        if (line && typeof line.text === 'string') out.push({ kind: line.kind ?? 'meta', text: line.text });
+      }
     }
     if (typeof args.cwd === 'string' && args.cwd && args.cwd !== '.') {
       out.push({ kind: 'meta', text: `cwd: ${args.cwd}` });
@@ -70,7 +115,7 @@ export function approvalPreview(req, { maxLines = 6 } = {}) {
       const formatted = splitLines(JSON.stringify(args, null, 2)).map((text) => ({ kind: 'meta', text }));
       return capPreview(formatted, cap);
     }
-    return out.slice(0, cap);
+    return capPreview(out, cap);
   }
   return [];
 }
