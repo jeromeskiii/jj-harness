@@ -22,6 +22,8 @@ node src/cli/main.mjs -c -p "Now add tests"               # headless continuatio
 node src/cli/main.mjs -r <id-prefix> --fork-session       # branch from any historical session
 node src/cli/main.mjs -p "Status" --output-format json    # single JSON object (vs --json / stream-json)
 node src/cli/main.mjs -p "Plan refactor" --permission-mode plan   # read-only mode (default|acceptEdits|plan|bypass)
+node src/cli/main.mjs -h                                  # concise core help (-h --all for every flag; <cmd> -h per subcommand)
+eval "$(node src/cli/main.mjs completion zsh)"            # shell completions: zsh | bash | fish
 
 # Deterministic offline replay of the recorded Week-1/2 session (writes hello.txt)
 node src/cli/main.mjs replay --fixture fixtures/week1-hello.jsonl --workspace /tmp/demo --yes --json

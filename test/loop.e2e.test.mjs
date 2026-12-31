@@ -983,9 +983,9 @@ test('cli: error output is redacted before it reaches stderr or --json', async (
   }
 });
 
-test('cli: --help lists --jj-bin and verify failure exits non-zero', async () => {
+test('cli: --help --all lists --jj-bin and verify failure exits non-zero', async () => {
   const capHelp = captureIo();
-  assert.equal(await main(['--help'], capHelp.io), 0);
+  assert.equal(await main(['--help', '--all'], capHelp.io), 0);
   assert.match(capHelp.stdoutText(), /--jj-bin <path>/);
 
   const ws = makeTempDir('jjh-verify-exit-');
