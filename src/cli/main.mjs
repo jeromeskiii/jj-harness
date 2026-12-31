@@ -769,15 +769,15 @@ function buildRuntimeOptions(opts, extra = {}) {
       .map((s) => s.trim())
       .filter(Boolean);
   }
-  const readJsonOption = (flag, filePath) => {
+  const readJsonOption = (flag, filePath, code = 'CLI_USAGE') => {
     try {
       return JSON.parse(readFileSync(filePath, 'utf8'));
     } catch (err) {
-      throw new CliError(`${flag} ${filePath}: ${err.code === 'ENOENT' ? 'file not found' : err.message}`);
+      throw new CliError(`${flag} ${filePath}: ${err.code === 'ENOENT' ? 'file not found' : err.message}`, EXIT.USAGE, code);
     }
   };
-  if (opts['skill-policy']) {
-    options.skillPolicy = readJsonOption('--skill-policy', opts['skill-policy']);
+  if (opts['skill-policy'] !== undefined) {
+    options.skillPolicy = readJsonOption('--skill-policy', opts['skill-policy'], 'SKILL_POLICY_INVALID');
   }
   if (opts.script) {
     options.script = readJsonOption('--script', opts.script);
@@ -1690,13 +1690,21 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
         throw new CliError(`unknown command: ${command}`);
     }
   } catch (err) {
+    // Gateway misconfiguration is a usage error (exit 2), not a run error.
+    const USAGE_CODES = new Set([
+      'CLI_USAGE',
+      'API_KEY_REQUIRED',
+      'MODEL_REQUIRED',
+      'JJ_BIN_NOT_FOUND',
+      'RISK_REQUIRED',
+      'RISK_INVALID',
+      'SKILL_POLICY_INVALID',
+      'SKILL_POLICY_INCOMPLETE',
+    ]);
     const exit =
       err instanceof CliError ||
       err instanceof ConfigError ||
-      err?.code === 'CLI_USAGE' ||
-      err?.code === 'API_KEY_REQUIRED' ||
-      err?.code === 'MODEL_REQUIRED' ||
-      err?.code === 'JJ_BIN_NOT_FOUND'
+      USAGE_CODES.has(err?.code)
         ? (err.exit ?? EXIT.USAGE)
         : EXIT.RUN_ERROR;
     const jsonErr = Boolean(opts.json) || opts['output-format'] === 'json' || opts['output-format'] === 'stream-json';
