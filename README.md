@@ -112,7 +112,7 @@ src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes;
 tui/           Go Bubble Tea v2 frontend (`jjh-tui`) driven by the Node CLI over a JSON-line protocol
 fixtures/      K3 golden fixture (versioned against prompt template; secrets scrubbed at capture)
 scripts/       record-fixtures.mjs, smoke.mjs, build-dist.mjs, build-tui-binaries.mjs, examples/
-.agents/skills/ project skills auto-indexed into context: Superpowers (25 skills) + Blood v0.0.25 + deterministic-guardrails + dev-disk-hygiene + gated-review-loop + caveman (7 skills) (sources: PROVENANCE.md)
+.agents/skills/ project skills auto-indexed into context: Superpowers (25 skills) + Blood v0.0.25 + deterministic-guardrails + dev-disk-hygiene + gated-review-loop + caveman (7 skills) + chonkie + headroom (sources: PROVENANCE.md)
 mcp-server/    published read-only MCP explorer (`jj-harness-explorer-mcp`, own package) — see [docs/jjh-mcp-integration.md](docs/jjh-mcp-integration.md)
 prompts/       17-step guide prompts used to build this harness
 suites/ tests/ example agent-qa journey suites (own config: `agent-qa.config.yaml`; see [docs/agent-qa-workflow.md](docs/agent-qa-workflow.md))
