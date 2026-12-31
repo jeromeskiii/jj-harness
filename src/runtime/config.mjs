@@ -229,6 +229,30 @@ export function resolveDefaultProvider({ configPath, env } = {}) {
   return userConfig.provider ?? null;
 }
 
+// Auto-detect a fast static check so edits feed diagnostics back to the model without
+// --verify-argv wiring. Conservative on purpose: only explicit `typecheck`/`check` npm scripts,
+// or a local TypeScript install with tsconfig.json — never `test` (slow/hanging watch modes).
+export function detectVerifyArgv(workspaceRoot) {
+  if (!workspaceRoot) return null;
+  let pkg = null;
+  try {
+    pkg = JSON.parse(readFileSync(join(workspaceRoot, 'package.json'), 'utf8'));
+  } catch {
+    pkg = null;
+  }
+  const scripts = pkg && typeof pkg.scripts === 'object' && pkg.scripts ? pkg.scripts : {};
+  for (const name of ['typecheck', 'check']) {
+    if (typeof scripts[name] === 'string' && scripts[name].trim()) {
+      return [process.platform === 'win32' ? 'npm.cmd' : 'npm', 'run', '--silent', name];
+    }
+  }
+  if (!existsSync(join(workspaceRoot, 'tsconfig.json'))) return null;
+  const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) };
+  if (!Object.hasOwn(deps, 'typescript')) return null;
+  if (!existsSync(join(workspaceRoot, 'node_modules', 'typescript', 'bin', 'tsc'))) return null;
+  return ['node', 'node_modules/typescript/bin/tsc', '--noEmit'];
+}
+
 export class Config {
   static load(options = {}) {
     const env = options.env ?? process.env;
@@ -297,8 +321,11 @@ export class Config {
     // A user-supplied verification command is trusted config, not a model-generated tool call.
     // Add its argv[0] so the (model-facing) allowlist does not silently veto the verifier — which
     // would fail every verify and, with rollback enabled, could roll back otherwise-good edits.
-    if (Array.isArray(options.verifyArgv) && typeof options.verifyArgv[0] === 'string' && options.verifyArgv[0]) {
-      allowlist.push(options.verifyArgv[0]);
+    const autoVerifyRaw = options.autoVerify ?? env.JJH_AUTO_VERIFY;
+    const autoVerify = !(autoVerifyRaw === false || /^(off|0|false|no)$/i.test(String(autoVerifyRaw ?? '')));
+    const verifyArgv = options.verifyArgv ?? (autoVerify ? detectVerifyArgv(workspaceRoot) : null);
+    if (Array.isArray(verifyArgv) && typeof verifyArgv[0] === 'string' && verifyArgv[0]) {
+      allowlist.push(verifyArgv[0]);
     }
     const secretValues = [apiKey];
     for (const [key, value] of Object.entries(env)) {
@@ -340,7 +367,7 @@ export class Config {
       toolResultMaxBytes: options.toolResultMaxBytes ?? 4096,
       maxSteps: options.maxSteps ?? 16,
       maxContinuations: options.maxContinuations ?? 2,
-      verifyArgv: options.verifyArgv ?? null,
+      verifyArgv,
       jjSnapshot: Boolean(options.jjSnapshot || options.rollbackOnVerifyFail),
       rollbackOnVerifyFail: Boolean(options.rollbackOnVerifyFail),
       rollbackScope: options.rollbackScope === 'mutation' ? 'mutation' : 'turn',

@@ -1,9 +1,11 @@
 // Full-screen terminal UI for jjh chat. Zero dependencies: raw ANSI on the alternate screen.
 // The view is a pure reducer over session events (`ingestEvent`), so rendering and keys can be tested
 // without a terminal. Live tokens arrive through the runtime `onStreamDelta` observer, never the log.
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { createRuntime } from '../runtime/wire.mjs';
 import { deriveMessages, validateReplay } from '../session/derive.mjs';
+import { approvalPreview } from './approval-preview.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
@@ -32,7 +34,20 @@ const FAILED_STOP_REASONS = new Set([
 
 const HELP_LINES = [
   'commands: /help  /status  /diff  /undo  /model [id]  /compact  /expand  /session  /clear  /exit',
-  'keys: Enter send  ·  Shift/Alt+Enter newline  ·  Ctrl+O toggle tools  ·  PgUp/PgDn/Wheel scroll  ·  Up/Down history  ·  Ctrl+C abort/exit  ·  Ctrl+D exit',
+  'keys: Enter send/queue  ·  Shift/Alt+Enter newline  ·  Tab complete (@file, /cmds)  ·  Ctrl+O toggle tools  ·  PgUp/PgDn/Wheel scroll  ·  Up/Down history  ·  Ctrl+C abort/exit  ·  Ctrl+D exit',
+];
+
+export const SLASH_COMMANDS = [
+  { name: '/help', desc: 'show commands and keys' },
+  { name: '/status', desc: 'jj status' },
+  { name: '/diff', desc: 'jj diff [args]' },
+  { name: '/undo', desc: 'jj undo last operation' },
+  { name: '/model', desc: 'show or switch model' },
+  { name: '/compact', desc: 'compact the conversation now' },
+  { name: '/expand', desc: 'toggle expanded tool output' },
+  { name: '/session', desc: 'show session log path' },
+  { name: '/clear', desc: 'clear the transcript' },
+  { name: '/exit', desc: 'save and exit' },
 ];
 
 // ---------- pure text helpers ----------
@@ -257,6 +272,145 @@ export function wrapProse(text, width) {
   return lines;
 }
 
+// ---------- completion, pricing, workspace files ----------
+
+const COMPLETION_SKIP_DIRS = new Set([
+  '.git', '.jj', 'node_modules', '.jjh', '.beads', '.next', '.turbo', 'coverage', 'dist', 'build', 'target',
+]);
+
+// Bounded, deterministic workspace file listing for the @file picker (skips heavy/ignored dirs).
+export function listWorkspaceFiles(root, { limit = 2000 } = {}) {
+  const out = [];
+  if (!root) return out;
+  const stack = [''];
+  while (stack.length && out.length < limit) {
+    const rel = stack.pop();
+    let entries;
+    try {
+      entries = readdirSync(rel ? join(root, rel) : root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    const dirs = [];
+    for (const entry of entries) {
+      const path = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (!COMPLETION_SKIP_DIRS.has(entry.name)) dirs.push(path);
+      } else if (entry.isFile()) {
+        out.push(path);
+        if (out.length >= limit) break;
+      }
+    }
+    for (let i = dirs.length - 1; i >= 0; i--) stack.push(dirs[i]);
+  }
+  return out;
+}
+
+// Subsequence fuzzy score: higher is better, null when `query` is not a subsequence of `target`.
+export function fuzzyScore(query, target) {
+  const q = String(query ?? '').toLowerCase();
+  const t = String(target ?? '').toLowerCase();
+  if (!q) return 0;
+  let qi = 0;
+  let score = 0;
+  let streak = 0;
+  let last = -2;
+  for (let i = 0; i < t.length && qi < q.length; i++) {
+    if (t[i] !== q[qi]) continue;
+    streak = i === last + 1 ? streak + 1 : 1;
+    score += 1 + streak * 2;
+    if (i === 0) score += 4;
+    const prev = t[i - 1];
+    if (prev === '/' || prev === '_' || prev === '-' || prev === '.') score += 3;
+    last = i;
+    qi += 1;
+  }
+  return qi === q.length ? score - t.length * 0.01 : null;
+}
+
+function rankCandidates(items, query, keyOf, limit) {
+  const ranked = [];
+  for (const item of items) {
+    const key = keyOf(item);
+    const base = key.split('/').at(-1) ?? key;
+    const score = query ? Math.max(fuzzyScore(query, key) ?? -Infinity, fuzzyScore(query, base) ?? -Infinity) : 0;
+    if (score === -Infinity) continue;
+    ranked.push({ item, score });
+  }
+  ranked.sort((a, b) => b.score - a.score);
+  return ranked.slice(0, limit).map((r) => r.item);
+}
+
+// Returns the active completion for the composer, or null: `/` opens the command palette,
+// `@token` opens the fuzzy file picker. Pure so it is testable without a terminal.
+export function completionFor(text, cursor, { files = [], commands = SLASH_COMMANDS, limit = 6 } = {}) {
+  const value = String(text ?? '');
+  const pos = Math.min(Math.max(0, cursor ?? 0), value.length);
+  const before = value.slice(0, pos);
+  // Slash palette: whole input is a single `/command` token being typed at the end.
+  const slash = /^\/(\S*)$/.exec(before);
+  if (slash && pos === value.length) {
+    const matches = rankCandidates(commands, slash[1], (c) => c.name.replace(/^\//, ''), limit);
+    if (matches.length === 0) return null;
+    return {
+      type: 'command',
+      query: slash[1],
+      start: 0,
+      end: pos,
+      items: matches.map((c) => ({ label: c.name, detail: c.desc, insert: `${c.name} ` })),
+    };
+  }
+  // File picker: current whitespace-delimited token starts with `@`.
+  const at = /(?:^|\s)@(\S*)$/.exec(before);
+  if (at) {
+    const lead = at[0].startsWith('@') ? 0 : 1;
+    const start = at.index + lead;
+    const matches = rankCandidates(files, at[1], (f) => f, limit);
+    if (matches.length === 0) return null;
+    return {
+      type: 'file',
+      query: at[1],
+      start,
+      end: pos,
+      items: matches.map((f) => ({ label: `@${f}`, detail: '', insert: `${f} ` })),
+    };
+  }
+  return null;
+}
+
+const MODEL_PRICING = {
+  'gpt-4o-mini': { input: 0.15, output: 0.6 },
+  'gpt-4o': { input: 2.5, output: 10 },
+  'gpt-4.1-mini': { input: 0.4, output: 1.6 },
+  'gpt-4.1': { input: 2, output: 8 },
+  'claude-3-5-haiku': { input: 0.8, output: 4 },
+  'claude-3-5-sonnet': { input: 3, output: 15 },
+  'claude-3-7-sonnet': { input: 3, output: 15 },
+  'claude-sonnet-4': { input: 3, output: 15 },
+};
+
+// Returns estimated session cost in USD for known models, or null when pricing is unknown.
+export function estimateCostUsd(model, usage) {
+  const name = String(model ?? '').toLowerCase();
+  if (!name || !usage) return null;
+  const key = Object.keys(MODEL_PRICING)
+    .filter((candidate) => name === candidate || name.startsWith(candidate))
+    .sort((a, b) => b.length - a.length)[0];
+  if (!key) return null;
+  const price = MODEL_PRICING[key];
+  const input = Math.max(0, usage.input ?? 0);
+  const output = Math.max(0, usage.output ?? 0);
+  return (input * price.input + output * price.output) / 1_000_000;
+}
+
+export function formatTokens(n) {
+  const value = Math.max(0, Number(n) || 0);
+  if (value < 1000) return String(Math.round(value));
+  if (value < 1_000_000) return `${(value / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+}
+
 // ---------- key parsing ----------
 
 const SEQUENCES = [
@@ -274,7 +428,7 @@ const CONTROL = {
   '\r': 'enter', '\n': 'enter', '\x7f': 'backspace', '\b': 'backspace',
   '\x03': 'ctrl-c', '\x04': 'ctrl-d', '\x01': 'home', '\x05': 'end',
   '\x0f': 'toggle-tools',
-  '\x15': 'kill-start', '\x0b': 'kill-end', '\x17': 'kill-word',
+  '\x15': 'kill-start', '\x0b': 'kill-end', '\x17': 'kill-word', '\t': 'tab',
 };
 
 function parseKeysInner(text, state = null) {
@@ -388,6 +542,7 @@ export function createView() {
     stopReason: null,
     lastErrorCode: null,
     usage: { input: 0, output: 0, cacheRead: 0 },
+    contextTokens: 0,
   };
 }
 
@@ -517,6 +672,8 @@ export function ingestEvent(view, event) {
       view.usage.input += data.inputTokens ?? 0;
       view.usage.output += data.outputTokens ?? 0;
       view.usage.cacheRead += data.cacheReadTokens ?? 0;
+      // Latest prompt+completion size approximates the live context occupancy.
+      view.contextTokens = (data.inputTokens ?? 0) + (data.outputTokens ?? 0);
       break;
     case 'compaction':
       if (data.reason === 'fork' && Array.isArray(data.postMessages)) {
@@ -769,6 +926,32 @@ function layoutComposer(input, width, maxRows) {
   };
 }
 
+function renderApprovalLines(req, W, maxPreview) {
+  const header = paint(
+    `${BOLD};${YELLOW}`,
+    ' ' + padEndWidth(truncate(describeApproval(req), W - 1), W - 1),
+  );
+  const out = [header];
+  if (maxPreview <= 0) return out;
+  for (const item of approvalPreview(req, { maxLines: maxPreview })) {
+    let prefix = '  ';
+    let color = DIM;
+    if (item.kind === 'add') {
+      prefix = '  + ';
+      color = GREEN;
+    } else if (item.kind === 'del') {
+      prefix = '  - ';
+      color = RED;
+    } else if (item.kind === 'cmd') {
+      prefix = '  $ ';
+      color = CYAN;
+    }
+    const text = sanitizeTerminalText(item.text, { singleLine: true });
+    out.push(paint(color, truncate(prefix + text, W)));
+  }
+  return out;
+}
+
 export function renderScreen({
   view,
   width = 100,
@@ -780,6 +963,10 @@ export function renderScreen({
   version = VERSION,
   providerLabel = '',
   sessionLabel = '',
+  completion = null,
+  queue = [],
+  model = '',
+  contextWindow = 128000,
 }) {
   const W = Math.max(24, Math.floor(width));
   const H = Math.max(6, Math.floor(height));
@@ -790,12 +977,32 @@ export function renderScreen({
   const headerText = ` jjh ${cleanVersion}${cleanProvider ? `  ·  ${cleanProvider}` : ''}${cleanSession ? `  ·  ${cleanSession}` : ''}`;
   lines[0] = paint(`${INVERSE};${BOLD}`, padEndWidth(truncate(headerText, W), W));
 
-  const maxComposerRows = Math.min(6, Math.max(1, Math.floor((H - (approval ? 4 : 3)) / 3)));
+  const completionItems = completion?.items ? completion.items.slice(0, 6) : [];
+  let completionCount = Math.min(completionItems.length, Math.max(0, Math.min(6, H - 9)));
+  const queueItems = Array.isArray(queue) ? queue : [];
+  const queueCount = queueItems.length ? 1 : 0;
+
+  // Approval panel shows the actual change (diff lines / full command) before you answer.
+  const maxPreview = approval ? Math.max(0, Math.min(6, H - 8)) : 0;
+  const approvalLines = approval ? renderApprovalLines(approval, W, maxPreview) : [];
+  const approvalHeight = approvalLines.length;
+  const reserved = approvalHeight + completionCount + queueCount;
+  const maxComposerRows = Math.min(6, Math.max(1, Math.floor((H - 3 - reserved) / 3)));
   const composer = layoutComposer(input, W, maxComposerRows);
   const composerHeight = composer.rows.length;
   const inputTop = H - 1 - composerHeight;
-  const approvalRow = approval ? inputTop - 1 : -1;
-  const bodyBottom = approval ? approvalRow - 1 : inputTop - 1; // rows 1..bodyBottom-1 hold transcript
+
+  // Clamp popup rows so the header, one transcript row, and blocks still fit.
+  const maxAbove = Math.max(0, inputTop - 4);
+  completionCount = Math.min(completionCount, Math.max(0, maxAbove - approvalHeight - queueCount));
+
+  let cursor = inputTop;
+  const queueRow = queueCount ? --cursor : -1;
+  const completionTop = completionCount ? cursor - completionCount : cursor;
+  if (completionCount) cursor = completionTop;
+  const approvalTop = approvalHeight ? cursor - approvalHeight : cursor;
+  if (approvalHeight) cursor = approvalTop;
+  const bodyBottom = cursor - 1;
   const bodyHeight = Math.max(1, bodyBottom - 1);
   const body = renderBody(view, W);
   const maxScroll = Math.max(0, body.length - bodyHeight);
@@ -803,10 +1010,31 @@ export function renderScreen({
   const end = body.length - offset;
   const start = Math.max(0, end - bodyHeight);
   const visible = body.slice(start, end);
-  for (let i = 0; i < visible.length; i++) lines[1 + i] = visible[i];
+  for (let i = 0; i < visible.length && 1 + i < H - 1; i++) lines[1 + i] = visible[i];
 
-  if (approval && approvalRow >= 1) {
-    lines[approvalRow] = paint(`${BOLD};${YELLOW}`, ' ' + padEndWidth(truncate(describeApproval(approval), W - 1), W - 1));
+  if (approvalHeight) {
+    for (let i = 0; i < approvalHeight && approvalTop + i >= 1 && approvalTop + i < H - 1; i++) {
+      lines[approvalTop + i] = approvalLines[i];
+    }
+  }
+
+  if (completionCount) {
+    const selected = Math.min(Math.max(0, completion?.selected ?? 0), completionCount - 1);
+    for (let i = 0; i < completionCount; i++) {
+      const item = completionItems[i];
+      const raw = `${item.label ?? ''}${item.detail ? `  ${item.detail}` : ''}`;
+      const content = truncate(` ${sanitizeTerminalText(raw, { singleLine: true })}`, W);
+      lines[completionTop + i] =
+        i === selected
+          ? paint(INVERSE, padEndWidth(content, W))
+          : paint(DIM, padEndWidth(content, W));
+    }
+  }
+
+  if (queueCount) {
+    const first = sanitizeTerminalText(queueItems[0], { singleLine: true }).replace(/\s+/g, ' ').trim();
+    const more = queueItems.length > 1 ? `  (+${queueItems.length - 1} more)` : '';
+    lines[queueRow] = paint(YELLOW, truncate(`  ↳ queued: ${first}${more}`, W));
   }
 
   for (let i = 0; i < composerHeight; i++) {
@@ -820,7 +1048,12 @@ export function renderScreen({
   const left = view.running
     ? `${SPINNER[Math.abs(spinner) % SPINNER.length]} working… (Ctrl+C abort)${scrollBadge}`
     : ` ready${scrollBadge}`;
-  const right = `turn ${view.turn} step ${view.step} · in ${usage.input} out ${usage.output}${usage.cacheRead ? ` cache ${usage.cacheRead}` : ''} · /help `;
+  const windowTokens = Math.max(1, Number(contextWindow) || 128000);
+  const ctxPct = Math.min(999, Math.round((100 * (view.contextTokens ?? 0)) / windowTokens));
+  const cost = estimateCostUsd(model, usage);
+  const costText = cost != null && (usage.input > 0 || usage.output > 0) ? ` · $${cost.toFixed(4)}` : '';
+  const cacheText = usage.cacheRead ? ` cache ${formatTokens(usage.cacheRead)}` : '';
+  const right = `turn ${view.turn} step ${view.step} · ctx ${ctxPct}% · ${formatTokens(usage.input)} in ${formatTokens(usage.output)} out${cacheText}${costText} · /help `;
   const gap = Math.max(1, W - displayWidth(left) - displayWidth(right));
   const statusText = padEndWidth(truncate(`${left}${' '.repeat(gap)}${right}`, W), W);
   lines[H - 1] = paint(`${INVERSE};${DIM}`, statusText);
@@ -860,6 +1093,11 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
   let renderTimer = null;
   let finished = false;
   let finalized = false;
+  const queue = [];
+  let completionIndex = 0;
+  let completionDismissed = false;
+  let filesCache = null;
+  let filesCacheAt = 0;
   const parseChunk = createKeyParser();
   let resolveExit;
   const exited = new Promise((resolve) => {
@@ -890,11 +1128,32 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     return [folder, id && `session ${id}`].filter(Boolean).join(' · ');
   };
 
+  const getWorkspaceFiles = () => {
+    const now = Date.now();
+    if (filesCache && now - filesCacheAt < 5000) return filesCache;
+    const root = runtime?.config?.workspaceRoot ?? options.workspaceRoot ?? options.workspace ?? process.cwd();
+    filesCache = listWorkspaceFiles(root);
+    filesCacheAt = now;
+    return filesCache;
+  };
+
+  const currentCompletion = () => {
+    if (completionDismissed || pendingApproval) return null;
+    const before = input.text.slice(0, input.cursor);
+    const files = before.includes('@') ? getWorkspaceFiles() : [];
+    return completionFor(input.text, input.cursor, { files });
+  };
+
+  const resetCompletion = () => {
+    completionIndex = 0;
+    completionDismissed = false;
+  };
+
   const render = () => {
     if (finished || !screenEntered) return;
     const W = width();
     const H = height();
-    const activeModel = runtime?.config?.model ?? options.model;
+    const activeModel = runtime?.config?.model ?? options.model ?? '';
     const activeProvider = runtime?.config?.provider ?? options.provider;
     const providerLabel = activeModel && activeProvider
       ? `${activeProvider}:${activeModel}`
@@ -903,6 +1162,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     if (scroll > 0 && currentBodyLen > lastBodyLength) {
       scroll += currentBodyLen - lastBodyLength;
     }
+    const completion = currentCompletion();
     const screen = renderScreen({
       view,
       width: W,
@@ -913,6 +1173,10 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
       spinner,
       providerLabel,
       sessionLabel: sessionInfo(),
+      completion: completion ? { ...completion, selected: completionIndex } : null,
+      queue,
+      model: activeModel,
+      contextWindow: runtime?.config?.contextWindow ?? 128000,
     });
     scroll = screen.scroll;
     lastBodyLength = screen.bodyLength;
@@ -1113,11 +1377,29 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
 
   const submit = (raw) => {
     const text = raw.trim();
-    if (view.running || finished) return;
+    if (finished) return;
+    if (view.running) {
+      if (!text) {
+        render();
+        return;
+      }
+      // Mid-turn steering: queue the next prompt and run it as soon as this turn settles.
+      if (queue.length >= 16) queue.shift();
+      queue.push(text);
+      history.push(text);
+      historyIndex = history.length;
+      historyDraft = '';
+      input.text = '';
+      input.cursor = 0;
+      resetCompletion();
+      render();
+      return;
+    }
     if (!text) {
       render();
       return;
     }
+    if (text.startsWith('/')) resetCompletion();
     const name = text.split(/\s+/)[0].toLowerCase();
     if (name === '/exit' || name === '/quit' || name === '/q') {
       shutdown(lastOk ? 0 : 1);
@@ -1161,6 +1443,9 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
         view.draftTools = [];
         if (activeRun === runPromise) activeRun = null;
         render();
+        if (!finished && !finalized && queue.length > 0) {
+          submit(queue.shift());
+        }
       }
     })();
     activeRun = runPromise;
@@ -1173,6 +1458,15 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     list.splice(input.cursor, 0, ...pieces);
     input.text = list.join('');
     input.cursor += pieces.length;
+    resetCompletion();
+  };
+
+  const applyCompletion = (completion, item) => {
+    const before = input.text.slice(0, Math.max(0, completion.start));
+    const after = input.text.slice(Math.min(input.text.length, completion.end));
+    input.text = `${before}${item.insert}${after}`;
+    input.cursor = [...`${before}${item.insert}`].length;
+    resetCompletion();
   };
 
   const browseHistory = (direction) => {
@@ -1185,6 +1479,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     }
     input.text = historyIndex === history.length ? historyDraft : history[historyIndex];
     input.cursor = chars().length;
+    resetCompletion();
   };
 
   const moveVerticalInComposer = (direction) => {
@@ -1210,6 +1505,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     if (pendingApproval) {
       const approvalId = pendingApproval.id;
       if (key.key === 'ctrl-c') {
+        queue.length = 0;
         resolvePendingApproval(approvalId, 'deny');
         controller?.abort();
         render();
@@ -1227,7 +1523,9 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     }
     if (key.key === 'ctrl-c') {
       if (view.running && controller) {
+        queue.length = 0;
         controller.abort();
+        render();
       } else {
         shutdown(lastOk ? 0 : 1);
       }
@@ -1235,6 +1533,22 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     }
     if (key.key === 'ctrl-d') {
       if (!input.text && !view.running) shutdown(lastOk ? 0 : 1);
+      return;
+    }
+    if (key.key === 'escape') {
+      if (!completionDismissed) {
+        completionDismissed = true;
+        render();
+      }
+      return;
+    }
+    if (key.key === 'tab') {
+      const completion = currentCompletion();
+      if (completion && completion.items.length) {
+        const index = Math.min(Math.max(0, completionIndex), completion.items.length - 1);
+        applyCompletion(completion, completion.items[index]);
+        render();
+      }
       return;
     }
     if (key.key === 'toggle-tools') {
@@ -1271,6 +1585,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
       if (input.cursor > 0 && list[input.cursor - 1] === '\\') {
         list.splice(input.cursor - 1, 1, '\n');
         input.text = list.join('');
+        resetCompletion();
         render();
         return;
       }
@@ -1286,16 +1601,20 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
         input.text = list.join('');
         input.cursor -= 1;
       }
+      resetCompletion();
     } else if (key.key === 'delete') {
       const list = chars();
       if (input.cursor < list.length) {
         list.splice(input.cursor, 1);
         input.text = list.join('');
       }
+      resetCompletion();
     } else if (key.key === 'left') {
       input.cursor = Math.max(0, input.cursor - 1);
+      resetCompletion();
     } else if (key.key === 'right') {
       input.cursor = Math.min(chars().length, input.cursor + 1);
+      resetCompletion();
     } else if (key.key === 'home' || key.key === 'kill-start') {
       if (key.key === 'kill-start') {
         const list = chars();
@@ -1303,10 +1622,12 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
         input.text = list.join('');
       }
       input.cursor = 0;
+      resetCompletion();
     } else if (key.key === 'end' || key.key === 'kill-end') {
       const list = chars();
       if (key.key === 'kill-end') input.text = list.slice(0, input.cursor).join('');
       input.cursor = chars().length;
+      resetCompletion();
     } else if (key.key === 'kill-word') {
       const list = chars();
       let i = input.cursor;
@@ -1315,8 +1636,16 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
       list.splice(i, input.cursor - i);
       input.text = list.join('');
       input.cursor = i;
+      resetCompletion();
     } else if (key.key === 'up' || key.key === 'down') {
-      if (!moveVerticalInComposer(key.key) && !view.running) browseHistory(key.key);
+      const completion = currentCompletion();
+      if (completion && completion.items.length) {
+        const count = completion.items.length;
+        const delta = key.key === 'up' ? -1 : 1;
+        completionIndex = (Math.min(Math.max(0, completionIndex), count - 1) + delta + count) % count;
+      } else if (!moveVerticalInComposer(key.key) && !view.running) {
+        browseHistory(key.key);
+      }
     } else if (key.key === 'pageup') {
       scroll += Math.max(1, Math.floor(height() / 2));
     } else if (key.key === 'pagedown') {
