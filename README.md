@@ -1,6 +1,6 @@
 # jj-harness (`jjh`)
 
-A confined coding-agent harness implementing `TheHarnesGuide.md` for **Jujutsu (jj)** workspaces. Zero dependencies, Node 24 ESM, headless CLI first.
+A confined coding-agent harness implementing `TheHarnesGuide.md` for **Jujutsu (jj)** workspaces. Zero runtime dependencies, Node 24 ESM, headless CLI first.
 
 Requires Node 24+ and the `jj` binary. Install `jj` on macOS with `brew install jj` (other platforms: https://github.com/jj-vcs/jj#installation). Then put `jj` on `PATH` or set `JJH_JJ_BIN` / `--jj-bin`. Live `jj status` needs a colocated jj workspace (`.jj` present).
 
@@ -50,6 +50,24 @@ JJH_API_KEY=... node src/cli/main.mjs chat --provider openai --workspace . --yes
 JJH_API_KEY=... node src/cli/main.mjs tui --provider openai --workspace . --yes
 ```
 
+### Quick commands
+
+| Task | Command |
+|---|---|
+| Run tests | `npm test` |
+| Import lint | `npm run lint:imports` |
+| Offline replay demo | `node src/cli/main.mjs replay --fixture fixtures/week1-hello.jsonl --workspace /tmp/demo --yes --json` |
+| Environment check | `node src/cli/main.mjs doctor --provider venice` |
+| List tools | `node src/cli/main.mjs tools` |
+| One live turn (venice) | `JJH_API_KEY=… node src/cli/main.mjs run "Summarize README.md" --provider venice --workspace . --yes` |
+| Interactive REPL | `JJH_API_KEY=… node src/cli/main.mjs chat --provider venice --workspace . --yes` |
+| Full-screen TUI | `JJH_API_KEY=… node src/cli/main.mjs tui --provider venice --workspace . --yes` |
+| Validate a session | `node src/cli/main.mjs validate ~/.jjh/sessions/<id>.jsonl` |
+| List / prune sessions | `node src/cli/main.mjs sessions list --older-than 30` · `sessions prune --apply` |
+| Live smoke (release gate) | `npm run smoke` |
+| Build release | `npm run build` |
+| Build Go TUI | `npm run tui:build` · `npm run tui:test` |
+
 ### `jjh tui`
 
 A full-screen terminal UI over the same session event stream. `jjh tui` uses the Go Bubble Tea binary in `tui/` when it is built (`npm run tui:build`), and falls back to the built-in zero-dependency JS renderer otherwise; `--tui-engine auto|go|js` selects explicitly.
@@ -80,23 +98,32 @@ npm run tui:test              # go test ./...
 ```
 src/session/   D1 event-sourced JSONL log, versioned derive, replay validator, retention, K2 pairing
 src/llm/       D2 LLM seam: normalized streaming deltas + raw JSON arg strings + usage, retry wrapper,
-               mock / OpenAI-compatible / Anthropic Messages / K3 replay-record adapters
+               mock / OpenAI-compatible / Anthropic Messages / Venice / K3 replay-record adapters
 src/tools/     D2 Tools seam: schema validation, canonical JSON results, typed errors, frozen schemas,
-               builtin tools (fs_read, fs_write, fs_edit, fs_glob, fs_grep, process_exec, jj_status, jj_diff, jj_log, jj_checkpoint, jj_undo)
-src/loop/      D3 minimal Turn/Step loop (~299 lines), four hooks only, no feature flags
+               builtin tools (fs_read, fs_write, fs_edit, fs_glob, fs_grep, process_exec, jj_status, jj_diff, jj_log, jj_show, jj_conflict_hunks, jj_describe, jj_checkpoint, jj_undo)
+src/loop/      D3 minimal Turn/Step loop (307 lines), four hooks only, no feature flags
 src/runtime/   composition root + hooks: beforeStep (assembly/injection/compaction/cache checks),
                beforeTool (permission policy), afterTool (truncate/spill/redact/delimit/track mutations),
                beforeStop (continuation/verification/max steps); FS, Process, Docker sandbox, Config/Secrets
 src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes; `chat` REPL and `tui` full-screen UI over the same event stream (Go Bubble Tea bridge + JS fallback)
 tui/           Go Bubble Tea v2 frontend (`jjh-tui`) driven by the Node CLI over a JSON-line protocol
 fixtures/      K3 golden fixture (versioned against prompt template; secrets scrubbed at capture)
-scripts/       record-fixtures.mjs, smoke.mjs, build-dist.mjs
-test/          192 node:test cases (`npm test`) covering Week 1–4 acceptance, FIND-1, CLI option parsing, jj integration, TUI (both engines), hardening + static import/env gates
+scripts/       record-fixtures.mjs, smoke.mjs, build-dist.mjs, build-tui-binaries.mjs, examples/
+.agents/skills/ project skills auto-indexed into context: Superpowers (25 skills) + Blood v0.0.25
+mcp-server/    published read-only MCP explorer (`jj-harness-explorer-mcp`, own package) — see [docs/jjh-mcp-integration.md](docs/jjh-mcp-integration.md)
+prompts/       17-step guide prompts used to build this harness
+suites/ tests/ example agent-qa journey suites (own config: `agent-qa.config.yaml`; see [docs/agent-qa-workflow.md](docs/agent-qa-workflow.md))
+test/          210 node:test cases (`npm test`) covering Week 1–4 acceptance, FIND-1, CLI option parsing, jj integration, TUI (both engines), MCP server, instructions + project-skill injection, redaction, hardening + static import/env gates
 ```
 
 Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/runtime/config.mjs` reads `process.env`.
 
 Harness state stays out of the workspace: by default session logs live under `~/.jjh/sessions/` and the confined child `HOME` is `~/.jjh/home/<workspace-hash>/` (never the host `HOME`, never inside the workspace), so `jj`/`git` status only shows workspace content. On the first `jj` call in a new confined `HOME`, `jj` may print `Per-repo config not found. Generating an empty one` to stderr; this is expected and harmless (see Remaining risks). `~/.jjh/home/` gains one small directory per workspace (tests that spawn processes in temporary repos add a few empty ones per `npm test` run); it is ordinary cache state and safe to `rm -rf ~/.jjh/home` at any time. Oversized tool results spill to `<workspace>/.jjh/spill/` by design (the model reads them back through the confined FS seam); the harness writes a self-ignoring `<workspace>/.jjh/.gitignore` (`*`) on first spill so git and jj status stay clean. `run` validates its own session log before exiting, so `validationOk` is reported for live providers as well as replay.
+
+## MCP explorer and agent-qa scaffolding
+
+- `mcp-server/` is a separate published package, `jj-harness-explorer-mcp` (`io.github.jeromeskiii/jj-harness-explorer`): read-only MCP servers that describe the built-in tool declarations and read `src/` (paths confined to the repo root; nothing is executed). Build with `cd mcp-server && npm ci && npm run build:jjh`. Setup and client config: [`docs/jjh-mcp-integration.md`](docs/jjh-mcp-integration.md); integration test notes: [`docs/jjh-mcp-integration-tests.md`](docs/jjh-mcp-integration-tests.md).
+- `agent-qa.config.yaml`, `suites/examples.suite.yaml`, `tests/examples/`, `scripts/examples/` and `agent-qa-knowledge/` are the agent-qa scaffolding (`devDependencies`: `agent-qa`, `@vostride/agent-qa-subscription-auth`). Workflow: [`docs/agent-qa-workflow.md`](docs/agent-qa-workflow.md).
 
 ## Release build
 
@@ -113,7 +140,7 @@ The seed lives in `.blarc` so release builds are reproducible.
 | **D1** event-sourced log | `session/log.mjs` append-only JSONL, header `deriveVersion`, no authoritative `messages[]`; `session/derive.mjs` versioned derive; compaction events carry `postMessages` snapshot + pre/post hashes; replay validator checks every `llm/request` fingerprint, compaction snapshots and seal | `session.test.mjs`; perturbed log and perturbed derive both fail |
 | **D1** retention | `session/retention.mjs`: raw streams 7d, tool results 30d, skeleton/snapshots 1y, pinned exempt from body windows capped at 90d. Windows are a validated policy (`resolveRetentionPolicy`), overridable via `JJH_RETENTION_POLICY` (JSON) or `scrub --retention <file>`; invalid or out-of-order windows fail closed | `session.test.mjs`, `retention.test.mjs` |
 | **D2** seams | LLM (`llm/`), FS (`runtime/fs-local.mjs`), Process/Sandbox (`runtime/process-local.mjs`, `runtime/sandbox-docker.mjs`), Tools (`tools/`), Config/Secrets (`runtime/config.mjs`); `AbortSignal` threaded; audit events for every seam side effect | `seams.test.mjs` |
-| **D3** loop + 4 hooks | `loop/loop.mjs` (~299 lines) calls only `beforeStep`, `beforeTool`, `afterTool`, `beforeStop` in `runtime/hooks.mjs` | import-boundaries + e2e |
+| **D3** loop + 4 hooks | `loop/loop.mjs` (307 lines) calls only `beforeStep`, `beforeTool`, `afterTool`, `beforeStop` in `runtime/hooks.mjs` | import-boundaries + e2e |
 | **D4** headless CLI | `cli/main.mjs`: `--json` bounded NDJSON event stream, strict exit codes (0 ok, 1 run/validation, 2 usage, 130 aborted), commands `run/chat/tui/replay/validate/scrub/sessions/doctor/tools/smoke` | e2e |
 | **D5** modules not packages | single repo, six modules, explicit wiring in `runtime/wire.mjs`, import lint static test | `import-boundaries.test.mjs` |
 | **P1** permissions | `runtime/permissions.mjs` policy object: read-only auto-approve; write gates with persistable `allow_tool` / `allow_path` grants; process/network always gate per call with allowlist; grants/approvals logged as events; throwing check = deny + log + typed error | `tools-permissions.test.mjs` |
@@ -143,14 +170,14 @@ Built for jj repositories specifically:
 - `jj_undo` with no arguments (or `target: "last_mutation"`) restores the checkpoint taken before the most recent mutation, undoing just that edit, and reports which tool call it undid. It falls back to plain `jj undo` only when no checkpoint exists; `target: "last_mutation"` with none recorded fails instead. `opId` restores a specific operation. An `opId` that is not a recorded checkpoint does not update the pending stack.
 - `--rollback-scope turn|mutation` (with `--rollback-on-verify-fail`): `turn` (default) restores the turn baseline when verification exhausts its budget. `mutation` walks back newest-first, restoring one checkpoint at a time and re-running `--verify-argv` (`verify/result` with `phase: "rollback_probe"`) until a state verifies, so edits before the bad one are kept. Edits made after the bad one are lost with it. Cost: up to one extra verification run per checkpoint. If nothing verifies it ends at the turn baseline, which is not re-verified. Abort and max-steps rollbacks always restore the turn baseline.
 - `jj_status` returns structured conflict state next to the raw status text: `hasConflicts` (`null` if the check failed, never silently clean), `conflicts[{path, description}]` for the working copy, and `conflictedRevisions[{changeId, description}]` for mutable revisions.
-- All jj commands go through the confined Process seam (argv arrays, allowlist, workspace-contained cwd, audit events). Build the included `Dockerfile` (`docker build -t jj-harness-sandbox .`) to run `jj_*` tools inside `--sandbox docker --docker-image jj-harness-sandbox`. The container's `HOME` is the same confined host `HOME` as local runs, bind-mounted at `/home/jjh`, so jj's per-repo config stays out of the worktree (with `HOME=/workspace` jj tracked `.config/jj/repos/...` as working-copy changes) and the first-run note appears once per repo, not on every call.
+- All jj commands go through the confined Process seam (argv arrays, allowlist, workspace-contained cwd, audit events). Build the included `Dockerfile` (`docker build -t jj-harness-sandbox .`) to run `jj_*` tools inside `--sandbox docker --docker-image jj-harness-sandbox`. The image is Debian `node:24-trixie-slim` with jj 0.48.0, Clang, and Blood (`BLOOD_VERSION=0.0.25`, installed under `/opt/blood`), so `blood check`/`blood test` also run in the sandbox with zero tool changes (`TMPDIR` points at the confined `HOME` because `/tmp` stays `noexec` and Blood's test runner executes a compiled binary). The container's `HOME` is the same confined host `HOME` as local runs, bind-mounted at `/home/jjh`, so jj's per-repo config stays out of the worktree (with `HOME=/workspace` jj tracked `.config/jj/repos/...` as working-copy changes) and the first-run note appears once per repo, not on every call.
 - Integration tests initialize temporary jj repos (locally and inside Docker), exercise status/diff/log/checkpoint/undo and automatic rollback, and assert replay validation passes.
 
 ## Local process mode is not a sandbox
 
 `--sandbox local` (the default) is an **argv[0] allowlist plus per-call approval**, nothing more.
 
-- `isCommandAllowed` checks only `argv[0]`. The default allowlist includes `node`, `git` and `jj`. Arguments are not inspected.
+- `isCommandAllowed` checks only `argv[0]`. The default allowlist includes `node`, `git`, `jj`, `blood` and `blood-dev`. Arguments are not inspected.
 - An allowlisted binary can do anything the user can do: `node -e "..."`, `git -c core.sshCommand=... `, `jj util exec` and similar can use the network, write to absolute paths and read secrets.
 - cwd confinement controls only where the process **starts**. It does not restrict what the process touches afterwards. Filesystem containment applies to the FS seam (`fs_*` tools), not to child processes.
 - Every `process`/`network` call is gated and logged (`permission/approval`, `permission/decision`, including `argv`), unless you pass `--yes` or `--auto-exec`, which auto-approve allowlisted calls. Treat those flags as running the agent with your full user privileges.
@@ -159,7 +186,7 @@ Built for jj repositories specifically:
 
 ## Options worth knowing
 
-`run` / `chat` / `tui` / `replay`: `--workspace <dir>`, `--provider mock|replay|openai|anthropic|venice`, `--fixture <file>`, `--script <json>`, `--session <file>`, `--resume <file>`, `--record <file>`, `--yes` / `--auto-write` / `--auto-exec`, `--sandbox local|docker`, `--docker-image <img>`, `--exec-allowlist a,b,c` (adds to the defaults: `jj`, `git`, `node`, `rg`, `ls`, `cat`), `--pin <file>` (repeatable), `--pinned`, `--instructions <file|none>` (repo instruction file injected as `<repo_instructions>`; default `AGENTS.md`, `JJH_INSTRUCTIONS` overrides), `--context-window`, `--compaction-margin`, `--recent-turns`, `--tool-result-max-bytes`, `--max-steps`, `--verify-argv '<json array>'`, `--jj-snapshot`, `--rollback-on-verify-fail`, `--rollback-scope turn|mutation`, `--goal <text>`, `--json`. Anthropic requests send explicit `cache_control` breakpoints on the frozen system prefix and last tool (`CACHE_BREAKPOINTS`, 1h TTL) and round-trip thinking/tool_use blocks via `providerContent`. `chat` keeps one unsealed session across turns and seals on `/exit`, `/quit`, or EOF; `tui` does the same and seals on `/exit`, Ctrl+C (idle), Ctrl+D, or EOF.
+`run` / `chat` / `tui` / `replay`: `--workspace <dir>`, `--provider mock|replay|openai|anthropic|venice`, `--fixture <file>`, `--script <json>`, `--session <file>`, `--resume <file>`, `--record <file>`, `--yes` / `--auto-write` / `--auto-exec`, `--sandbox local|docker`, `--docker-image <img>`, `--exec-allowlist a,b,c` (adds to the defaults: `jj`, `git`, `node`, `rg`, `ls`, `cat`, `blood`, `blood-dev`), `--pin <file>` (repeatable), `--pinned`, `--instructions <file|none>` (repo instruction file injected as `<repo_instructions>`; default `AGENTS.md`, `JJH_INSTRUCTIONS` overrides), `--skills <glob|none>` (project skill index — name, description, path from each `SKILL.md` frontmatter — injected once after instructions as `<repo_instructions>`; the model reads a matching `SKILL.md` on demand; default `.agents/skills/*/SKILL.md`, `JJH_SKILLS` overrides), `--base-url <url>` (LLM endpoint override; `JJH_BASE_URL`), `--headroom-url <url>` (optional Headroom proxy; `JJH_HEADROOM_URL`; non-`/v1` URLs get `/v1` appended except for Anthropic), `--context-window`, `--compaction-margin`, `--recent-turns`, `--tool-result-max-bytes`, `--max-steps`, `--verify-argv '<json array>'`, `--jj-snapshot`, `--rollback-on-verify-fail`, `--rollback-scope turn|mutation`, `--goal <text>`, `--json`. Anthropic requests send explicit `cache_control` breakpoints on the frozen system prefix and last tool (`CACHE_BREAKPOINTS`, 1h TTL) and round-trip thinking/tool_use blocks via `providerContent`. `chat` keeps one unsealed session across turns and seals on `/exit`, `/quit`, or EOF; `tui` does the same and seals on `/exit`, Ctrl+C (idle), Ctrl+D, or EOF.
 
 `run` and `chat` require an explicit `--provider` (use `--provider mock` for an offline stub), unknown options are a usage error (exit 2), and `openai`/`anthropic`/`venice` without an API key exit 2 before any session file is created or request is sent. `venice` reuses the OpenAI-compatible adapter against `https://api.venice.ai/api/v1` (`VENICE_BASE_URL` or `--base-url` to override) and redacts `VENICE_INFERENCE_KEY_`/`VENICE_ADMIN_KEY_` keys from logs and errors.
 
@@ -325,6 +352,22 @@ path, and the workspace was not hashed before the turn.
 The two live rows require `JJH_API_KEY`. Disposable workspaces were `/tmp` jj repos; the existing
 demo jj workspace was used only for the read-only row.
 
+## Validation (2026-12-31)
+
+Follow-up on branch `feat/venice-instructions-agent-qa` (adds the `venice` provider, Headroom proxy URL, repo instruction injection, MCP server and agent-qa scaffolding). Earlier measurements are unchanged.
+
+| Criterion | Command | Result |
+|---|---|---|
+| Unit/e2e suite | `npm test` | **Pass** — 210/210 |
+| Docker sandbox with Blood | `JJH_DOCKER_JJ_IMAGE=jj-harness-sandbox:blood-test npm test` | **Pass** — image built from `Dockerfile` (Debian trixie + jj 0.48.0 + Blood 0.0.25 + Clang); in `--sandbox docker`, `blood check` returned `ok: check` and `blood test` returned `passed=1` (exit 0) |
+| Project skill auto-injection | `run` in this repo (`--provider mock`) | **Pass** — session log has `context/instructions` for `AGENTS.md` (1158 B) then a 4837 B index of 26 skills (Superpowers 25 + Blood); full `SKILL.md` is read on demand; `--skills none` disables |
+| Import boundaries | `npm run lint:imports` | **Pass** — 2/2 |
+| Deterministic replay | `node src/cli/main.mjs replay --fixture fixtures/week1-hello.jsonl --workspace /tmp/demo --yes --json` | **Pass** — `validationOk: true`, 3 steps, wrote `hello.txt` |
+| Tool inventory | `node src/cli/main.mjs tools` | **Pass** — 14 tools listed |
+| Doctor (Venice) | `node src/cli/main.mjs doctor --provider venice` | **Pass** — all required checks green; model `deepseek-v4-1-flash-1017-uncensored`; workspace is a jj workspace |
+
+The doctor row requires no network (`--online` validates the key). The live provider smoke remains the separate credentialed release check.
+
 ## Remaining risks
 
 - **Low — jj workspace prerequisites.** Live jj demos need a colocated jj workspace (`.jj` present), not a plain git clone. Automatically initializing a repository would mutate the workspace, so it is not done implicitly. Follow-up: use the demo setup above; if `jj` is not on `PATH`, pass `--jj-bin` or set `JJH_JJ_BIN`.
@@ -333,7 +376,7 @@ demo jj workspace was used only for the read-only row.
 - **Medium — test environment constraints.** Restricted sandboxes can cause `jj git init` to fail with `EPERM`; the suite cannot grant itself filesystem access. Follow-up: rerun with suitable permissions. Real Docker tests also run locally when Docker and their respective images are available; otherwise they are skipped. `JJH_DOCKER_TEST=1` forces the basic container test, while `JJH_DOCKER_JJ_IMAGE` selects and enables the jj container test.
 - **High — sensitive local data.** `.env.local`, API keys, live session logs and scrubbed outputs may contain secrets or prompt text. Ignore rules and capture-time fixture scrubbing cannot guarantee that data is safe to publish. Follow-up: keep these files out of Git and review any shared output manually.
 - **Low — fixture freshness.** Replay fixtures pin the builtin tool schema fingerprint (`toolsHash`) and fail closed with `FIXTURE_DERIVATION_MISMATCH` after schema changes. This protects replay integrity. Follow-up: re-record affected fixtures when tool schemas change.
-- **Medium — deferred surfaces and retention enforcement.** TUI/Web/SDK surfaces (D4/D5) are not implemented; they are outside the current headless scope. Retention windows are now configurable and validated (`JJH_RETENTION_POLICY`, `scrub --retention`), but the runtime never applies them on its own. Enforcement is opt-in and explicit: `scrub` for one log, `sessions prune --apply` for a whole session directory (dry run by default; sealed sessions only unless `--include-unsealed`). Pruning is destructive: scrubbed bodies cannot be replay-verified afterwards, so the header is stamped `retentionScrubbedAt` and `sessions validate` then checks structure only. Follow-up: a hosted service must set its policy and run `sessions prune --apply` on its own schedule before any hosted deployment.
+- **Medium — deferred surfaces and retention enforcement.** Web/SDK surfaces (D4/D5) are not implemented; they are outside the current CLI scope. Retention windows are now configurable and validated (`JJH_RETENTION_POLICY`, `scrub --retention`), but the runtime never applies them on its own. Enforcement is opt-in and explicit: `scrub` for one log, `sessions prune --apply` for a whole session directory (dry run by default; sealed sessions only unless `--include-unsealed`). Pruning is destructive: scrubbed bodies cannot be replay-verified afterwards, so the header is stamped `retentionScrubbedAt` and `sessions validate` then checks structure only. Follow-up: a hosted service must set its policy and run `sessions prune --apply` on its own schedule before any hosted deployment.
 
 ## Notes / open items (from the guide)
 
