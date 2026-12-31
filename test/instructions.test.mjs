@@ -191,6 +191,32 @@ test('repo skills: .agents/skills/*/SKILL.md inject a compact index after AGENTS
   assert.equal(rtOff.session.find('context/instructions').length, 1);
 });
 
+test('repo skills: YAML folded/literal block descriptions are folded into the index line', async () => {
+  const ws = tempWs();
+  mkdirSync(join(ws, '.agents/skills/folded'), { recursive: true });
+  mkdirSync(join(ws, '.agents/skills/literal'), { recursive: true });
+  writeFileSync(
+    join(ws, '.agents/skills/folded/SKILL.md'),
+    '---\nname: folded\ndescription: >\n  First line of the\n  folded description.\n---\n\nBODY',
+  );
+  writeFileSync(
+    join(ws, '.agents/skills/literal/SKILL.md'),
+    '---\nname: literal\ndescription: |\n  Literal line one\n  literal line two\n---\n\nBODY',
+  );
+  const rt = createRuntime({
+    workspaceRoot: ws,
+    provider: 'mock',
+    script: script(),
+    sessionPath: join(ws, 's.jsonl'),
+    env: cleanEnv(),
+  });
+  await rt.run({ text: 'hi' });
+  const index = rt.session.find('context/instructions')[0].data.content;
+  assert.match(index, /- folded: First line of the folded description\. \[\.agents\/skills\/folded\/SKILL\.md\]/);
+  assert.match(index, /- literal: Literal line one literal line two \[\.agents\/skills\/literal\/SKILL\.md\]/);
+  assert.doesNotMatch(index, /: [>|]/);
+});
+
 test('repo instructions: compaction retains the instructions message like a pinned file', async () => {
   const ws = tempWs();
   writeFileSync(join(ws, 'AGENTS.md'), 'KEEP THESE RULES');

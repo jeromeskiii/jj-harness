@@ -66,7 +66,21 @@ function parseSkillSummary(content, skillPath) {
       }
       const m = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
       if (!m) continue;
-      const value = m[2].trim().replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1');
+      let value = m[2].trim();
+      // YAML block scalar (`description: >` or `|` followed by indented lines): fold to one
+      // compact index line instead of indexing the literal ">" character.
+      if (/^[>|][+-]?$/.test(value)) {
+        const parts = [];
+        let j = i + 1;
+        while (j < lines.length && (lines[j].trim() === '' || /^\s/.test(lines[j]))) {
+          if (lines[j].trim() !== '') parts.push(lines[j].trim());
+          j++;
+        }
+        value = parts.join(' ');
+        i = j - 1;
+      } else {
+        value = value.replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1');
+      }
       if (m[1] === 'name' && !name) name = value;
       if (m[1] === 'description' && !description) description = value;
     }
