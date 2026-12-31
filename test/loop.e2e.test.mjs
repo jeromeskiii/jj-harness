@@ -745,12 +745,19 @@ test('cli: misconfiguration fails fast with exit 2 before any session or request
         }
       }
     };
-    const noKeys = { JJH_API_KEY: undefined, OPENAI_API_KEY: undefined, ANTHROPIC_API_KEY: undefined, VENICE_API_KEY: undefined };
+    const noKeys = {
+      JJH_API_KEY: undefined,
+      JJH_PROVIDER: undefined,
+      JJH_CONFIG: 'none',
+      OPENAI_API_KEY: undefined,
+      ANTHROPIC_API_KEY: undefined,
+      VENICE_API_KEY: undefined,
+    };
 
-    const noProvider = await attempt(['run', 'summarize']);
+    const noProvider = await attempt(['run', 'summarize'], noKeys);
     assert.equal(noProvider.exit, 2);
     assert.match(noProvider.cap.stdoutText(), /missing --provider/);
-    assert.equal((await attempt(['chat'])).exit, 2);
+    assert.equal((await attempt(['chat'], noKeys)).exit, 2);
 
     const badProvider = await attempt(['run', 'x', '--provider', 'opeani']);
     assert.equal(badProvider.exit, 2);
@@ -976,9 +983,9 @@ test('cli: error output is redacted before it reaches stderr or --json', async (
   }
 });
 
-test('cli: --help lists --jj-bin and verify failure exits non-zero', async () => {
+test('cli: --help --all lists --jj-bin and verify failure exits non-zero', async () => {
   const capHelp = captureIo();
-  assert.equal(await main(['--help'], capHelp.io), 0);
+  assert.equal(await main(['--help', '--all'], capHelp.io), 0);
   assert.match(capHelp.stdoutText(), /--jj-bin <path>/);
 
   const ws = makeTempDir('jjh-verify-exit-');

@@ -43,6 +43,7 @@ export function validateSchema(schema, value, path = '$') {
         return;
       }
       if (s.minItems !== undefined && v.length < s.minItems) errors.push({ path: p, message: `must have at least ${s.minItems} items` });
+      if (s.maxItems !== undefined && v.length > s.maxItems) errors.push({ path: p, message: `must have at most ${s.maxItems} items` });
       v.forEach((item, i) => walk(s.items, item, `${p}[${i}]`));
     } else if (s.type === 'string') {
       if (typeof v !== 'string') {
@@ -70,17 +71,31 @@ export function validateSchema(schema, value, path = '$') {
 
 export function createToolRegistry(tools) {
   const map = new Map();
-  for (const tool of tools) {
+  const freezeDefinitions = () =>
+    Object.freeze(
+      JSON.parse(
+        canonicalJson(
+          [...map.values()]
+            .map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }))
+            .sort((a, b) => a.name.localeCompare(b.name)),
+        ),
+      ).map((d) => Object.freeze(d)),
+    );
+  // K1: freeze deterministic tool schema list for a request series. Tools may be added after
+  // construction (MCP servers connect asynchronously before the first step), so rebuild on add.
+  let frozenSchemas = freezeDefinitions();
+  const add = (tool) => {
+    if (!tool || typeof tool.name !== 'string' || !tool.name) throw new Error('tool requires a non-empty name');
     if (map.has(tool.name)) throw new Error(`duplicate tool ${tool.name}`);
     map.set(tool.name, tool);
-  }
-  // K1: freeze deterministic tool schema list for a request series.
-  const definitions = [...map.values()]
-    .map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }))
-    .sort((a, b) => a.name.localeCompare(b.name));
-  const frozenSchemas = Object.freeze(JSON.parse(canonicalJson(definitions)).map((d) => Object.freeze(d)));
+    frozenSchemas = freezeDefinitions();
+  };
+  for (const tool of tools) add(tool);
 
   return {
+    addTool(tool) {
+      add(tool);
+    },
     names() {
       return [...map.keys()].sort();
     },
@@ -100,7 +115,12 @@ export function createToolRegistry(tools) {
       const tool = map.get(name);
       if (!tool) return { ok: false, errors: [{ path: '$', message: `unknown tool ${name}` }], code: TOOL_CODES.NOT_FOUND };
       const res = validateSchema(tool.parameters, args);
-      return { ...res, code: res.ok ? undefined : TOOL_CODES.INVALID_ARGS };
+      if (!res.ok) return { ...res, code: TOOL_CODES.INVALID_ARGS };
+      if (typeof tool.validate === 'function') {
+        const extra = tool.validate(args) ?? [];
+        if (extra.length > 0) return { ok: false, errors: extra, code: TOOL_CODES.INVALID_ARGS };
+      }
+      return { ok: true, errors: [], code: undefined };
     },
     renderUi(name, result) {
       const tool = map.get(name);

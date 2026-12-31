@@ -199,7 +199,7 @@ test('exposedTools(task) drops activations that do not match the task', () => {
 test('example policy covers every builtin tool and loads', () => {
   const policy = JSON.parse(readFileSync(join(ROOT, 'docs/skill-gateway.example.json'), 'utf8'));
   const { gateway } = gatewayFromPolicy(policy);
-  assert.equal(gateway.policyNames().length, 14);
+  assert.equal(gateway.policyNames().length, 20);
 });
 
 test('policy field types are rejected at load time so typos cannot widen access', () => {

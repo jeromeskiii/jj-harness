@@ -81,26 +81,33 @@ test('doctor: session dir writable, missing-but-creatable, and unwritable', () =
   assert.equal(checkSessionDir(cfg({ sessionDir: dir }), () => { throw new Error('EACCES'); }).status, 'fail');
 });
 
-test('doctor: api key checks never leak the key and only go online on request', async () => {
+test('doctor: api key checks report source, never leak the key, and only go online on request', async () => {
   const mock = cfg({ provider: 'mock' });
   assert.equal((await checkApiKey(mock)).status, 'skip');
   const keyless = cfg({ provider: 'openai' });
-  assert.equal((await checkApiKey(keyless)).status, 'fail');
+  const keylessRes = await checkApiKey(keyless);
+  assert.equal(keylessRes.status, 'fail');
+  assert.match(keylessRes.detail, /OPENAI_API_KEY or JJH_API_KEY/);
 
   const secret = 'sk-doctor-secret-123456';
   const withKey = cfg({ provider: 'openai', apiKey: secret });
   let calls = 0;
   const present = await checkApiKey(withKey, { fetchImpl: () => { calls++; } });
   assert.equal(present.status, 'ok');
+  assert.match(present.detail, /present \(--api-key\)/);
+  assert.ok(!present.detail.includes(secret));
   assert.equal(calls, 0, 'offline check makes no request');
 
   const seen = [];
   const fetchStatus = (status) => async (url, init) => { seen.push({ url, init }); return { status, ok: status >= 200 && status < 300 }; };
-  assert.equal((await checkApiKey(withKey, { online: true, fetchImpl: fetchStatus(200) })).status, 'ok');
+  const accepted = await checkApiKey(withKey, { online: true, fetchImpl: fetchStatus(200) });
+  assert.equal(accepted.status, 'ok');
+  assert.match(accepted.detail, /\(--api-key\)/);
   assert.equal(seen[0].url, 'https://api.openai.com/v1/models');
   assert.equal(seen[0].init.headers.authorization, `Bearer ${secret}`);
   const rejected = await checkApiKey(withKey, { online: true, fetchImpl: fetchStatus(401) });
   assert.equal(rejected.status, 'fail');
+  assert.match(rejected.detail, /\(--api-key\)/);
   assert.ok(!JSON.stringify(rejected).includes(secret));
   assert.equal((await checkApiKey(withKey, { online: true, fetchImpl: fetchStatus(500) })).status, 'warn');
   assert.equal((await checkApiKey(withKey, { online: true, fetchImpl: async () => { throw new Error('offline'); } })).status, 'warn');
@@ -110,11 +117,22 @@ test('doctor: api key checks never leak the key and only go online on request', 
   assert.equal(seen.at(-1).url, 'https://api.anthropic.com/v1/models');
   assert.equal(seen.at(-1).init.headers['x-api-key'], secret);
 
-  const venice = cfg({ provider: 'venice', apiKey: secret });
-  assert.equal((await checkApiKey(venice)).status, 'ok');
-  await checkApiKey(venice, { online: true, fetchImpl: fetchStatus(200) });
+  const veniceEnv = cfg({ provider: 'venice', env: { PATH: '/usr/bin', HOME: '/tmp', JJH_API_KEY: 'sk-other', VENICE_API_KEY: secret } });
+  const veniceOffline = await checkApiKey(veniceEnv);
+  assert.equal(veniceOffline.status, 'ok');
+  assert.match(veniceOffline.detail, /present \(VENICE_API_KEY\)/);
+  assert.ok(!veniceOffline.detail.includes(secret));
+  const veniceOnline = await checkApiKey(veniceEnv, { online: true, fetchImpl: fetchStatus(200) });
+  assert.equal(veniceOnline.status, 'ok');
+  assert.match(veniceOnline.detail, /\(VENICE_API_KEY\)/);
   assert.equal(seen.at(-1).url, 'https://api.venice.ai/api/v1/models');
   assert.equal(seen.at(-1).init.headers.authorization, `Bearer ${secret}`);
+
+  const fallbackEnv = cfg({ provider: 'venice', env: { PATH: '/usr/bin', HOME: '/tmp', JJH_API_KEY: secret } });
+  const fallbackOffline = await checkApiKey(fallbackEnv);
+  assert.equal(fallbackOffline.status, 'ok');
+  assert.match(fallbackOffline.detail, /present \(JJH_API_KEY\)/);
+  assert.ok(!fallbackOffline.detail.includes(secret));
 });
 
 test('doctor: model check fails only for anthropic without a model', () => {

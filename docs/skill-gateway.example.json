@@ -14,9 +14,21 @@
       "minRisk": "MEDIUM"
     },
     {
+      "name": "jj_shipping",
+      "tools": ["jj_bookmark", "jj_squash", "jj_rebase", "jj_git_push"],
+      "triggers": ["bookmark", "squash", "rebase", "push", "land", "ship"],
+      "minRisk": "MEDIUM"
+    },
+    {
       "name": "shell",
       "tools": ["process_exec"],
       "triggers": ["run", "test", "tests", "build", "lint", "install", "execute"],
+      "minRisk": "MEDIUM"
+    },
+    {
+      "name": "subagents",
+      "tools": ["task"],
+      "triggers": ["parallel", "subagent", "subagents", "delegate", "workers"],
       "minRisk": "MEDIUM"
     }
   ],
@@ -29,11 +41,17 @@
     { "name": "jj_log", "baseline": true },
     { "name": "jj_show", "baseline": true },
     { "name": "jj_conflict_hunks", "baseline": true },
+    { "name": "todo_write", "baseline": true },
     { "name": "fs_write", "minRisk": "MEDIUM", "requireStringArgs": ["path"] },
     { "name": "fs_edit", "minRisk": "MEDIUM", "requireStringArgs": ["path"] },
     { "name": "jj_describe", "minRisk": "MEDIUM" },
     { "name": "jj_checkpoint", "minRisk": "MEDIUM" },
     { "name": "jj_undo", "minRisk": "MEDIUM", "requiresConfirmation": true },
-    { "name": "process_exec", "minRisk": "MEDIUM" }
+    { "name": "jj_bookmark", "minRisk": "MEDIUM" },
+    { "name": "jj_squash", "minRisk": "MEDIUM" },
+    { "name": "jj_rebase", "minRisk": "MEDIUM" },
+    { "name": "jj_git_push", "minRisk": "HIGH", "requiresConfirmation": true },
+    { "name": "process_exec", "minRisk": "MEDIUM" },
+    { "name": "task", "minRisk": "MEDIUM" }
   ]
 }

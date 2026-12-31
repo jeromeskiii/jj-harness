@@ -13,6 +13,7 @@ import { validateReplay } from '../src/session/derive.mjs';
 import {
   applyDelta,
   approvalChoice,
+  createKeyParser,
   createView,
   describeApproval,
   displayWidth,
@@ -24,6 +25,7 @@ import {
   runTui,
   sanitizeTerminalText,
   truncate,
+  wrapProse,
   wrapText,
 } from '../src/cli/tui.mjs';
 
@@ -296,8 +298,14 @@ test('jjh tui: refuses non-TTY stdio and missing --provider with usage exit 2', 
     stdout: new FakeOutput(),
     stderr: { write: (s) => err2.push(s) },
   };
-  assert.equal(await main(['tui'], errIo), 2);
-  assert.match(err2.join(''), /missing --provider/);
+  const savedProvider = process.env.JJH_PROVIDER;
+  delete process.env.JJH_PROVIDER;
+  try {
+    assert.equal(await main(['tui', '--config', 'none'], errIo), 2);
+    assert.match(err2.join(''), /missing --provider/);
+  } finally {
+    if (savedProvider !== undefined) process.env.JJH_PROVIDER = savedProvider;
+  }
 });
 
 test('tui reducer: llm/retry clears stale draft and turn/end deduplicates llm/error', () => {
@@ -701,4 +709,251 @@ test('tui shutdown waits for active run before sealing on SIGTERM', async () => 
     release();
     srv.close();
   }
+});
+
+test('tui double-tap y during approval only approves the current write, never a back-to-back write', async () => {
+  const ws = makeTempDir('jjh-tui-double-tap-');
+  const session = join(ws, 'double-tap.jsonl');
+  const script = join(ws, 'script.json');
+  writeFileSync(
+    script,
+    JSON.stringify([
+      {
+        kind: 'stream',
+        toolCalls: [
+          { id: 'w1', name: 'fs_write', argsRaw: JSON.stringify({ path: 'a.txt', content: 'first\n' }) },
+          { id: 'w2', name: 'fs_write', argsRaw: JSON.stringify({ path: 'b.txt', content: 'second\n' }) },
+        ],
+      },
+      { kind: 'stream', text: 'finished both' },
+    ]),
+  );
+  const input = new FakeInput();
+  const output = new FakeOutput(110, 30);
+  const running = main(
+    ['tui', '--provider', 'mock', '--script', script, '--workspace', ws, '--session', session],
+    { stdin: input, stdout: output, stderr: { write() {} } },
+  );
+
+  await waitFor(() => output.chunks.length > 0, 'first frame');
+  input.send('write two files\r');
+  await waitFor(() => output.text().includes('approve write a.txt'), 'first approval prompt');
+
+  // Double-tap "yy" in one chunk: must approve only a.txt and still gate b.txt.
+  input.send('yy');
+  await waitFor(() => output.text().includes('approve write b.txt'), 'second approval prompt');
+  assert.equal(readFileSync(join(ws, 'a.txt'), 'utf8'), 'first\n');
+  assert.equal(existsSync(join(ws, 'b.txt')), false, 'second write must still wait for explicit approval');
+
+  input.send('n');
+  await waitFor(() => output.text().includes('finished both'), 'turn completion');
+  assert.equal(existsSync(join(ws, 'b.txt')), false, 'denied second write must not exist');
+
+  input.send('/exit\r');
+  assert.equal(await running, 0);
+  const entries = readFileSync(session, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(validateReplay(entries).ok, true);
+});
+
+test('tui restores terminal modes and exits 130 on external SIGINT', async () => {
+  const ws = makeTempDir('jjh-tui-sigint-');
+  const input = new FakeInput();
+  const output = new FakeOutput(80, 20);
+  const proc = new EventEmitter();
+  const running = runTui({
+    options: { provider: 'mock', workspaceRoot: ws, sessionPath: join(ws, 'sigint.jsonl') },
+    io: { stdin: input, stdout: output, process: proc },
+  });
+  await waitFor(() => output.chunks.length > 0, 'first frame');
+  proc.emit('SIGINT');
+  const code = await running;
+  assert.equal(code, 130);
+  assert.equal(input.raw, false, 'raw mode restored on SIGINT');
+  assert.ok(output.chunks.join('').includes('\x1b[?1049l'), 'alt screen left on SIGINT');
+  assert.equal(proc.listenerCount('SIGINT'), 0, 'SIGINT listener removed on exit');
+});
+
+test('tui pure: wrapProse word-wraps, parseKeys handles paste/newline/mouse, cursor never overflows', () => {
+  assert.deepEqual(wrapProse('hello world again', 11), ['hello world', 'again']);
+  assert.deepEqual(wrapProse('superlongword ok', 6), ['superl', 'ongwor', 'd ok']);
+
+  const pasted = parseKeys('\x1b[200~line1\r\nline2\x1b[201~');
+  assert.deepEqual(pasted, [{ key: 'paste', text: 'line1\nline2' }]);
+
+  // Split bracketed paste across chunks via createKeyParser.
+  const parseChunk = createKeyParser();
+  assert.deepEqual(parseChunk('\x1b[200~first\n'), []);
+  assert.deepEqual(parseChunk('second\x1b[201~\r'), [
+    { key: 'paste', text: 'first\nsecond' },
+    { key: 'enter' },
+  ]);
+
+  // Multiline newline keys & SGR mouse wheel + Ctrl+O.
+  assert.deepEqual(
+    parseKeys('\x1b[13;2u\x1b\r\x1b[<64;10;5M\x1b[<65;10;5M\x0f').map((k) => k.key),
+    ['newline', 'newline', 'wheel-up', 'wheel-down', 'toggle-tools'],
+  );
+
+  // Cursor off-by-one: at W=24, available=22, 22 chars must scroll left by 1 so cursor fits at col 24 cleanly.
+  const view = createView();
+  const s = renderScreen({
+    view,
+    width: 24,
+    height: 10,
+    input: { text: '1234567890123456789012', cursor: 22 },
+  });
+  assert.equal(s.cursorCol, 24);
+  assert.equal(plain(s.lines[8]), '❯ 234567890123456789012');
+
+  // Multiline composer renders continuation lines and adjusts cursorRow.
+  const multi = renderScreen({
+    view,
+    width: 40,
+    height: 14,
+    input: { text: 'line one\nline two', cursor: 12 },
+  });
+  assert.match(plain(multi.lines[11]), /^❯ line one/);
+  assert.match(plain(multi.lines[12]), /^· line two/);
+  assert.equal(multi.cursorRow, 13);
+  assert.equal(multi.cursorCol, 6);
+});
+
+test('tui: bracketed paste & Shift+Enter compose multiline prompts without premature submit', async () => {
+  const ws = makeTempDir('jjh-tui-paste-');
+  const session = join(ws, 'paste.jsonl');
+  const script = join(ws, 'script.json');
+  writeFileSync(script, JSON.stringify([{ kind: 'stream', text: 'got multiline' }]));
+  const input = new FakeInput();
+  const output = new FakeOutput(90, 20);
+  const running = main(
+    ['tui', '--provider', 'mock', '--script', script, '--workspace', ws, '--session', session],
+    { stdin: input, stdout: output, stderr: { write() {} } },
+  );
+
+  await waitFor(() => output.chunks.length > 0, 'first frame');
+  assert.ok(output.chunks.join('').includes('\x1b[?2004h'), 'bracketed paste enabled');
+  assert.ok(output.chunks.join('').includes('\x1b[?1006h'), 'SGR mouse enabled');
+
+  // Paste two lines (split across chunks), add Shift+Enter + third line, then submit with Enter.
+  input.send('\x1b[200~alpha\r\n');
+  input.send('beta\x1b[201~');
+  input.send('\x1b[13;2ugamma');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(output.text().includes('got multiline'), false, 'paste/newline must not submit early');
+
+  input.send('\r');
+  await waitFor(() => output.text().includes('got multiline'), 'multiline reply');
+
+  input.send('/exit\r');
+  assert.equal(await running, 0);
+  assert.ok(output.chunks.join('').includes('\x1b[?2004l'), 'bracketed paste disabled on exit');
+  assert.ok(output.chunks.join('').includes('\x1b[?1006l'), 'SGR mouse disabled on exit');
+
+  const entries = readFileSync(session, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(entries.find((e) => e.type === 'user/input')?.data?.text, 'alpha\nbeta\ngamma');
+  assert.equal(validateReplay(entries).ok, true);
+});
+
+test('tui: mouse wheel scroll badge, Ctrl+O collapsible tool output, and slash commands', async () => {
+  const ws = makeTempDir('jjh-tui-features-');
+  const session = join(ws, 'features.jsonl');
+  const base = createRuntime({
+    provider: 'mock',
+    model: 'initial-model',
+    script: [{ kind: 'summarize', summary: 'compact summary' }],
+    workspaceRoot: ws,
+    sessionPath: session,
+  });
+  const jjCalls = [];
+  const runtime = {
+    ...base,
+    config: { ...base.config, provider: 'mock', model: 'initial-model', jjBin: 'jj' },
+    inner: { model: 'initial-model' },
+    process: {
+      async exec(argv) {
+        jjCalls.push(argv);
+        if (argv[1] === 'status') return { exitCode: 0, stdout: 'M src/app.js\n', stderr: '' };
+        if (argv[1] === 'diff') return { exitCode: 0, stdout: '+added line\n-removed line\n', stderr: '' };
+        if (argv[1] === 'undo') return { exitCode: 0, stdout: 'Undid operation abc123\n', stderr: '' };
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    },
+  };
+  // Seed a tool call + result with rich output so we can verify Ctrl+O toggling, plus enough lines to scroll.
+  base.session.append('tool/call', { toolCallId: 't1', name: 'fs_read', argsRaw: '{"path":"a.txt"}' });
+  base.session.append('tool/result', {
+    toolCallId: 't1',
+    name: 'fs_read',
+    isError: false,
+    denied: false,
+    content: '<tool_result tool="fs_read" call="t1" ok="true">\nSECRET_COLLAPSIBLE_PAYLOAD\n</tool_result>',
+    ui: { summary: 'read a.txt (1 line)' },
+  });
+  for (let i = 1; i <= 25; i++) {
+    base.session.append('llm/stream', { assistant: { text: `history-line-${i}` } });
+  }
+
+  const input = new FakeInput();
+  const output = new FakeOutput(90, 16);
+  const running = runTui({
+    options: { provider: 'mock', model: 'initial-model', workspaceRoot: ws },
+    io: { stdin: input, stdout: output, process: new EventEmitter() },
+    runtime,
+  });
+
+  await waitFor(() => output.text().includes('history-line-25'), 'initial render');
+  assert.equal(output.text().includes('SECRET_COLLAPSIBLE_PAYLOAD'), false, 'tool output collapsed by default');
+
+  // Wheel up shows scroll indicator in status bar.
+  input.send('\x1b[<64;10;5M');
+  await waitFor(() => plain(output.chunks.at(-1)).includes('↑ 3 lines'), 'scroll badge');
+  input.send('\x1b[<65;10;5M');
+  await waitFor(() => !plain(output.chunks.at(-1)).includes('↑ '), 'scrolled back to bottom');
+
+  // /model switches model live and updates header.
+  input.send('/model next-gen-model\r');
+  await waitFor(() => plain(output.chunks.at(-1)).includes('mock:next-gen-model'), '/model update');
+  assert.equal(runtime.config.model, 'next-gen-model');
+  assert.equal(runtime.inner.model, 'next-gen-model');
+
+  // /status, /diff, /undo invoke confined jj commands.
+  input.send('/status\r');
+  await waitFor(() => output.text().includes('M src/app.js'), '/status output');
+  input.send('/diff\r');
+  await waitFor(() => output.text().includes('+added line'), '/diff output');
+  input.send('/undo\r');
+  await waitFor(() => output.text().includes('Undid operation abc123'), '/undo output');
+  assert.deepEqual(jjCalls, [['jj', 'status'], ['jj', 'diff'], ['jj', 'undo']]);
+
+  // /compact runs compaction cleanly and reports token reduction.
+  input.send('/compact\r');
+  await waitFor(() => output.text().includes('compacted ('), '/compact output');
+
+  // Ctrl+O expands tool output; jump to top to see the seeded tool block.
+  input.send('\x0f');
+  for (let i = 0; i < 15; i++) input.send('\x1b[5~');
+  await waitFor(() => output.text().includes('SECRET_COLLAPSIBLE_PAYLOAD'), 'expanded tool output');
+
+  input.send('/exit\r');
+  assert.equal(await running, 0);
+});
+
+test('tui sessionInfo handles Windows backslash paths cleanly', async () => {
+  const ws = makeTempDir('jjh-tui-winpath-');
+  const base = createRuntime({ provider: 'mock', workspaceRoot: ws, sessionPath: join(ws, 'win.jsonl') });
+  const fakeSession = Object.create(base.session);
+  Object.defineProperty(fakeSession, 'header', {
+    value: { ...base.session.header, workspaceRoot: 'C:\\Users\\dev\\my-jj-repo\\' },
+  });
+  const input = new FakeInput();
+  const output = new FakeOutput(90, 14);
+  const running = runTui({
+    options: { provider: 'mock', workspaceRoot: ws },
+    io: { stdin: input, stdout: output, process: new EventEmitter() },
+    runtime: { ...base, session: fakeSession },
+  });
+  await waitFor(() => output.text().includes('my-jj-repo'), 'header with windows folder name');
+  assert.match(output.text(), /my-jj-repo/);
+  input.send('\x03');
+  assert.equal(await running, 0);
 });

@@ -10,11 +10,16 @@ import { DockerProcess } from './sandbox-docker.mjs';
 import { PermissionPolicy, DEFAULT_PROMPT } from './permissions.mjs';
 import { CompactionSubsystem } from './compaction.mjs';
 import { createHooks } from './hooks.mjs';
+import { createMcpManager } from './mcp-client.mjs';
+import { createSubagentRunner } from './subagents.mjs';
+import { loadCustomCommands } from './commands.mjs';
+import { countEnabledHooks, createUserHookRunner } from './user-hooks.mjs';
 import { gatewayFromPolicy, parseRisk } from './skill-gateway.mjs';
 import { SYSTEM_PROMPT, PROMPT_TEMPLATE_VERSION } from './prompts.mjs';
 import { SessionLog } from '../session/log.mjs';
 import { repairToolPairing } from '../session/repair.mjs';
-import { toolsFingerprint } from '../session/derive.mjs';
+import { deriveMessages, payloadFingerprint, toolsFingerprint } from '../session/derive.mjs';
+import { latestTodos, summarizeTodos } from '../session/todos.mjs';
 import { createToolRegistry } from '../tools/registry.mjs';
 import { createBuiltinTools } from '../tools/builtin.mjs';
 import { createLoop } from '../loop/loop.mjs';
@@ -101,10 +106,10 @@ export function createRuntime(options = {}) {
   if ((config.provider === 'openai' || config.provider === 'anthropic' || config.provider === 'venice') && !config.apiKey && !options.fetchImpl) {
     const names =
       config.provider === 'anthropic'
-        ? 'JJH_API_KEY or ANTHROPIC_API_KEY'
+        ? 'ANTHROPIC_API_KEY or JJH_API_KEY'
         : config.provider === 'venice'
-          ? 'JJH_API_KEY or VENICE_API_KEY'
-          : 'JJH_API_KEY or OPENAI_API_KEY';
+          ? 'VENICE_API_KEY or JJH_API_KEY'
+          : 'OPENAI_API_KEY or JJH_API_KEY';
     throw Object.assign(new Error(`${config.provider} provider requires an API key (${names}, or --api-key)`), {
       code: 'API_KEY_REQUIRED',
     });
@@ -120,7 +125,46 @@ export function createRuntime(options = {}) {
   // (previously happened implicitly via the confined HOME that lived inside the workspace).
   mkdirSync(config.workspaceRoot, { recursive: true });
 
-  const tools = createToolRegistry(createBuiltinTools());
+  const subagentRef = { current: null };
+  const builtinTools = createBuiltinTools({
+    subagents: {
+      run: (args, ctx) => {
+        if (!subagentRef.current) {
+          return { ok: false, error: { code: 'SUBAGENTS_DISABLED', message: 'subagents are disabled in this runtime' } };
+        }
+        return subagentRef.current.run(args, ctx);
+      },
+    },
+  });
+  const knownToolNames = new Set(builtinTools.map((t) => t.name));
+  const validateToolFilter = (list, flag) => {
+    if (list === undefined || list === null) return null;
+    if (!Array.isArray(list)) {
+      throw Object.assign(new Error(`${flag} must be a list of tool names`), { code: 'CLI_USAGE', exit: 2 });
+    }
+    for (const name of list) {
+      const isMcpPattern = name === 'mcp' || name === 'mcp__*' || name.startsWith('mcp__');
+      if (!knownToolNames.has(name) && !isMcpPattern) {
+        throw Object.assign(
+          new Error(`unknown tool "${name}" in ${flag} (available: ${[...knownToolNames].sort().join(', ')}, or mcp__<server>__<tool>)`),
+          { code: 'CLI_USAGE', exit: 2 },
+        );
+      }
+    }
+    return new Set(list);
+  };
+  const allowedSet = validateToolFilter(options.allowedTools, '--allowed-tools');
+  const disallowedSet = validateToolFilter(options.disallowedTools, '--disallowed-tools');
+  // Disallowed always wins over allowed (fail-closed).
+  // Child subagent runtimes set `allowSubagents: false` so workers never recursively spawn subagents.
+  const activeTools = builtinTools.filter((t) => {
+    if (options.allowSubagents === false && t.name === 'task') return false;
+    if (allowedSet && !allowedSet.has(t.name)) return false;
+    if (disallowedSet && disallowedSet.has(t.name)) return false;
+    return true;
+  });
+
+  const tools = createToolRegistry(activeTools);
   const toolsHash = toolsFingerprint(tools.definitions());
 
   // Skill gateway (opt-in via a skill policy): closed-registry exposure plus per-call
@@ -183,6 +227,31 @@ export function createRuntime(options = {}) {
     skillGateway = { gateway, taskDefaults, risk, confirmed: options.gatewayConfirmed === true };
   }
 
+  if (options.resumePath && options.forkFromPath) {
+    throw Object.assign(new Error('cannot pass both resumePath and forkFromPath'), { code: 'CLI_USAGE', exit: 2 });
+  }
+
+  let forkedParent = null;
+  if (options.forkFromPath) {
+    const parent = SessionLog.open({ path: options.forkFromPath, redact: redactor.redact, now: options.now });
+    // Repair a dangling tool call in memory only; never mutate the parent log on disk.
+    const parentCopy = new SessionLog({
+      path: null,
+      header: parent.header,
+      events: parent.events.map((e) => ({ ...e })),
+      redact: redactor.redact,
+      now: options.now ?? (() => new Date().toISOString()),
+    });
+    if (!parent.sealed && !options.skipRepair) repairToolPairing(parentCopy);
+    forkedParent = {
+      sessionId: parent.header.sessionId,
+      path: options.forkFromPath,
+      messages: deriveMessages(parentCopy.entries()),
+      hasInstructions: parent.find('context/instructions').length > 0,
+      todos: latestTodos(parent.events),
+    };
+  }
+
   const sessionId = options.resumePath
     ? undefined
     : options.sessionId ?? randomUUID();
@@ -205,6 +274,7 @@ export function createRuntime(options = {}) {
       pinned: config.pinned,
       toolsHash,
       sessionId,
+      parentSessionId: forkedParent?.sessionId,
       now: options.now,
       redact: redactor.redact,
     });
@@ -284,6 +354,28 @@ export function createRuntime(options = {}) {
     });
   }
 
+  // Linked continuation (fork): seed derived history via a v1 compaction snapshot so the parent
+  // stays immutable and sealed while the new session validates cleanly under replay.
+  if (forkedParent) {
+    const preMessagesHash = payloadFingerprint(deriveMessages(session.entries()));
+    const postMessagesHash = payloadFingerprint(forkedParent.messages);
+    session.append('compaction', {
+      reason: 'fork',
+      parentSessionId: forkedParent.sessionId,
+      parentSessionPath: forkedParent.path,
+      preMessagesHash,
+      postMessages: forkedParent.messages,
+      postMessagesHash,
+    });
+    if (forkedParent.todos.length > 0) {
+      session.append('todo/update', {
+        todos: forkedParent.todos,
+        counts: summarizeTodos(forkedParent.todos),
+        inheritedFrom: forkedParent.sessionId,
+      });
+    }
+  }
+
   // Seams (D2) — all side effects go through these, and all are audited into the session log.
   // The confined child HOME is created lazily by the process seam on first spawn, so read-only
   // runs never create directories.
@@ -329,6 +421,42 @@ export function createRuntime(options = {}) {
     prompt: options.approvalPrompt ?? DEFAULT_PROMPT,
   });
   const compaction = new CompactionSubsystem({ config, session, llm });
+  const subagents =
+    options.allowSubagents === false
+      ? null
+      : createSubagentRunner({
+          config,
+          session,
+          process: proc,
+          fs,
+          runtimeFactory: createRuntime,
+          baseOptions: options,
+          allowedTools: allowedSet,
+          disallowedTools: disallowedSet,
+        });
+  subagentRef.current = subagents;
+  const hasMcpServers = Object.values(config.mcpServers ?? {}).some((def) => def && !def.disabled);
+  const mcp =
+    options.mcpManager ??
+    (hasMcpServers
+      ? createMcpManager({ servers: config.mcpServers, workspaceRoot: config.workspaceRoot, baseEnv: config.mcpEnv })
+      : null);
+  const userHooks =
+    countEnabledHooks(config.userHooks) > 0
+      ? createUserHookRunner({
+          hooks: config.userHooks,
+          config,
+          session,
+          redactor,
+          spawnFn: options.spawnFn,
+        })
+      : null;
+  const reloadCommands = () =>
+    loadCustomCommands({
+      workspaceRoot: config.workspaceRoot,
+      userCommandsDir: config.userCommandsDir,
+    });
+  const customCommands = reloadCommands();
   const hooks = createHooks({
     session,
     fs,
@@ -340,13 +468,17 @@ export function createRuntime(options = {}) {
     redactor,
     llm,
     skillGateway,
+    mcp,
+    mcpAllowed: allowedSet,
+    mcpDisallowed: disallowedSet,
+    userHooks,
   });
   const loop = createLoop({ session, llm, tools, hooks, config, fs, process: proc });
 
   // Repo instructions (default AGENTS.md): read once through the FS seam and captured as a
   // context/instructions event, so every provider sees the repo's rules from the first step.
-  // Missing files are fine; resume never duplicates the event.
-  if (config.instructions && session.find('context/instructions').length === 0) {
+  // Missing files are fine; resume and fork never duplicate the event.
+  if (config.instructions && !forkedParent?.hasInstructions && session.find('context/instructions').length === 0) {
     try {
       const file = fs.read(config.instructions, { maxBytes: Math.min(config.maxReadBytes, 32768) });
       if (file.content.trim()) {
@@ -367,8 +499,8 @@ export function createRuntime(options = {}) {
 
   // Project skills (default `.agents/skills/*/SKILL.md`): injected as a compact index (name,
   // description, path) after repo instructions; the model reads the matching SKILL.md on demand.
-  // One event per session; resume never duplicates it.
-  if (config.skills) {
+  // One event per session; resume and fork never duplicate it.
+  if (config.skills && !forkedParent?.hasInstructions) {
     const existing = new Set(session.find('context/instructions').map((e) => e.data?.path));
     if (!existing.has(config.skills)) {
       let skillPaths = [];
@@ -445,7 +577,16 @@ export function createRuntime(options = {}) {
     compaction,
     hooks,
     loop,
+    mcp,
+    subagents,
+    userHooks,
+    customCommands,
+    reloadCommands,
     run,
+    async close() {
+      subagents?.abortAll?.();
+      if (mcp) await mcp.close();
+    },
     fixture: () => recorder?.toFixture(),
   };
 }
