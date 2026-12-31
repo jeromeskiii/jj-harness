@@ -14,6 +14,12 @@
       "minRisk": "MEDIUM"
     },
     {
+      "name": "jj_shipping",
+      "tools": ["jj_bookmark", "jj_squash", "jj_rebase", "jj_git_push"],
+      "triggers": ["bookmark", "squash", "rebase", "push", "land", "ship"],
+      "minRisk": "MEDIUM"
+    },
+    {
       "name": "shell",
       "tools": ["process_exec"],
       "triggers": ["run", "test", "tests", "build", "lint", "install", "execute"],
@@ -41,6 +47,10 @@
     { "name": "jj_describe", "minRisk": "MEDIUM" },
     { "name": "jj_checkpoint", "minRisk": "MEDIUM" },
     { "name": "jj_undo", "minRisk": "MEDIUM", "requiresConfirmation": true },
+    { "name": "jj_bookmark", "minRisk": "MEDIUM" },
+    { "name": "jj_squash", "minRisk": "MEDIUM" },
+    { "name": "jj_rebase", "minRisk": "MEDIUM" },
+    { "name": "jj_git_push", "minRisk": "HIGH", "requiresConfirmation": true },
     { "name": "process_exec", "minRisk": "MEDIUM" },
     { "name": "task", "minRisk": "MEDIUM" }
   ]

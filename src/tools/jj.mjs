@@ -68,6 +68,295 @@ export function describeArgv(args, ctx) {
   return argv;
 }
 
+// ---------- shipping helpers: validation, argv builders, and structured push errors ----------
+
+const CONTROL_OR_SPACE_RE = /[\x00-\x20\x7f]/;
+const BAD_BOOKMARK_CHARS_RE = /[~^:?*[\]\\]/;
+const REMOTE_NAME_RE = /^[A-Za-z0-9._-]+$/;
+
+// Dangerous revset patterns that can rewrite root, immutable history, or the entire repository.
+const DANGEROUS_REBASE_RE = [
+  [/\ball\s*\(\s*\)/i, 'all() selects the entire repository'],
+  [/\bimmutable(?:_heads)?\s*\(/i, 'immutable()/immutable_heads() targets immutable history'],
+  [/\bvisible_heads\s*\(\s*\)/i, 'visible_heads() targets every head in the repository'],
+];
+
+export function validateBookmarkName(name) {
+  if (typeof name !== 'string' || !name) return 'bookmark name must be a non-empty string';
+  if (name.length > 200) return 'bookmark name must be at most 200 chars';
+  if (CONTROL_OR_SPACE_RE.test(name)) return 'bookmark name cannot contain whitespace or control characters';
+  if (name.startsWith('-')) return 'bookmark name cannot start with "-"';
+  if (name.startsWith('/') || name.endsWith('/')) return 'bookmark name cannot start or end with "/"';
+  if (name.includes('//') || name.includes('..') || name.includes('@{')) {
+    return 'bookmark name cannot contain "//", "..", or "@{"';
+  }
+  if (name.endsWith('.') || name.endsWith('.lock') || name === '@') {
+    return 'bookmark name cannot be "@" or end with "." or ".lock"';
+  }
+  if (BAD_BOOKMARK_CHARS_RE.test(name)) return 'bookmark name contains disallowed git ref characters';
+  return null;
+}
+
+export function validateRemoteName(name) {
+  if (typeof name !== 'string' || !name) return 'remote name must be a non-empty string';
+  if (name.length > 100) return 'remote name must be at most 100 chars';
+  if (name.startsWith('-')) return 'remote name cannot start with "-"';
+  if (!REMOTE_NAME_RE.test(name)) return 'remote name may only contain letters, digits, ".", "_", and "-"';
+  return null;
+}
+
+export function validateRevset(revset, label = 'revset') {
+  if (typeof revset !== 'string' || !revset.trim()) return `${label} must be a non-empty string`;
+  if (revset.length > 500) return `${label} must be at most 500 chars`;
+  if (/[\x00\r\n]/.test(revset)) return `${label} cannot contain NUL or newline characters`;
+  return null;
+}
+
+export function validateFilesetPath(path) {
+  if (typeof path !== 'string' || !path.trim()) return 'path must be a non-empty string';
+  if (/[\x00\r\n]/.test(path)) return 'path cannot contain NUL or newline characters';
+  if (path.startsWith('-')) return 'path cannot start with "-"';
+  if (path.startsWith('/') || path.startsWith('\\')) return 'path must be workspace-relative';
+  const parts = path.split(/[\\/]+/);
+  if (parts.some((p) => p === '..')) return 'path cannot traverse outside the workspace ("..")';
+  return null;
+}
+
+export function rejectDangerousRebaseRevset(revset, field = 'source') {
+  const basic = validateRevset(revset, field);
+  if (basic) return basic;
+  const trimmed = revset.trim();
+  if (trimmed === '..' || trimmed === '::') {
+    return `${field} revset "${trimmed}" is an unbounded range`;
+  }
+  if (field !== 'destination' && /\broot\s*\(\s*\)/i.test(trimmed)) {
+    return `${field} revset cannot target root()`;
+  }
+  for (const [re, reason] of DANGEROUS_REBASE_RE) {
+    if (re.test(trimmed)) return `${field} revset rejected: ${reason}`;
+  }
+  return null;
+}
+
+export function validateBookmarkArgs(args = {}) {
+  const errors = [];
+  const nameErr = validateBookmarkName(args.name);
+  if (nameErr) errors.push({ path: '$.name', message: nameErr });
+  if (args.action === 'delete' && args.revset !== undefined) {
+    errors.push({ path: '$.revset', message: 'revset is not allowed with action "delete"' });
+  } else if (args.revset !== undefined) {
+    const revErr = validateRevset(args.revset, 'revset');
+    if (revErr) errors.push({ path: '$.revset', message: revErr });
+  }
+  return errors;
+}
+
+export function bookmarkArgv(args = {}, ctx) {
+  const base = jjBase(ctx);
+  const action = args.action ?? 'set';
+  const argv = [...base, 'bookmark', action];
+  if ((action === 'create' || action === 'set') && args.revset) {
+    argv.push(`-r=${args.revset}`);
+  }
+  if (args.name) argv.push(args.name);
+  return argv;
+}
+
+export function validateSquashArgs(args = {}) {
+  const errors = [];
+  if (args.from !== undefined) {
+    const err = validateRevset(args.from, 'from');
+    if (err) errors.push({ path: '$.from', message: err });
+  }
+  if (args.into !== undefined) {
+    const err = validateRevset(args.into, 'into');
+    if (err) errors.push({ path: '$.into', message: err });
+  }
+  if (args.message !== undefined && args.useDestinationMessage === true) {
+    errors.push({ path: '$.useDestinationMessage', message: 'cannot combine message with useDestinationMessage' });
+  }
+  if (Array.isArray(args.paths)) {
+    args.paths.forEach((p, idx) => {
+      const err = validateFilesetPath(p);
+      if (err) errors.push({ path: `$.paths[${idx}]`, message: err });
+    });
+  }
+  return errors;
+}
+
+export function squashArgv(args = {}, ctx) {
+  const argv = [...jjBase(ctx), 'squash'];
+  if (args.from) argv.push(`--from=${args.from}`);
+  if (args.into) argv.push(`--into=${args.into}`);
+  if (args.message !== undefined) argv.push(`--message=${args.message}`);
+  if (args.useDestinationMessage) argv.push('--use-destination-message');
+  if (args.keepEmptied) argv.push('--keep-emptied');
+  if (Array.isArray(args.paths) && args.paths.length > 0) {
+    argv.push('--', ...args.paths);
+  }
+  return argv;
+}
+
+export function validateRebaseArgs(args = {}) {
+  const errors = [];
+  const destErr = rejectDangerousRebaseRevset(args.destination, 'destination');
+  if (destErr) errors.push({ path: '$.destination', message: destErr });
+
+  const selectors = ['source', 'branch', 'revisions'].filter((k) => args[k] !== undefined);
+  if (selectors.length > 1) {
+    errors.push({
+      path: '$',
+      message: `specify at most one of source, branch, or revisions (got ${selectors.join(', ')})`,
+    });
+  }
+  for (const field of selectors) {
+    const err = rejectDangerousRebaseRevset(args[field], field);
+    if (err) errors.push({ path: `$.${field}`, message: err });
+  }
+  return errors;
+}
+
+export function rebaseArgv(args = {}, ctx) {
+  const argv = [...jjBase(ctx), 'rebase'];
+  if (args.source) argv.push(`-s=${args.source}`);
+  else if (args.branch) argv.push(`-b=${args.branch}`);
+  else if (args.revisions) argv.push(`-r=${args.revisions}`);
+  if (args.destination) argv.push(`-d=${args.destination}`);
+  if (args.skipEmptied) argv.push('--skip-emptied');
+  return argv;
+}
+
+export function validateGitPushArgs(args = {}) {
+  const errors = [];
+  if (args.remote !== undefined) {
+    const err = validateRemoteName(args.remote);
+    if (err) errors.push({ path: '$.remote', message: err });
+  }
+  if (args.bookmarks !== undefined) {
+    if (!Array.isArray(args.bookmarks) || args.bookmarks.length === 0) {
+      errors.push({ path: '$.bookmarks', message: 'bookmarks must be a non-empty array of bookmark names' });
+    } else {
+      args.bookmarks.forEach((b, idx) => {
+        const err = validateBookmarkName(b);
+        if (err) errors.push({ path: `$.bookmarks[${idx}]`, message: err });
+      });
+    }
+  }
+  if (args.change !== undefined) {
+    const err = validateRevset(args.change, 'change');
+    if (err) errors.push({ path: '$.change', message: err });
+  }
+  return errors;
+}
+
+export function gitPushArgv(args = {}, ctx) {
+  const argv = [...jjBase(ctx), 'git', 'push'];
+  if (args.remote) argv.push(`--remote=${args.remote}`);
+  if (Array.isArray(args.bookmarks)) {
+    for (const b of args.bookmarks) argv.push(`--bookmark=${b}`);
+  }
+  if (args.change) argv.push(`--change=${args.change}`);
+  if (args.tracked) argv.push('--tracked');
+  if (args.deleted) argv.push('--deleted');
+  if (args.dryRun) argv.push('--dry-run');
+  return argv;
+}
+
+/** Parse `jj diff --summary` lines (`M foo.mjs`, `A bar.mjs`, `D baz.mjs`) into structured items. */
+export function parseDiffSummaryFiles(stdout) {
+  return String(stdout ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const m = /^([A-Z?])\s+(.+)$/.exec(line);
+      return m ? { status: m[1], path: m[2].trim() } : { status: '?', path: line };
+    });
+}
+
+/** Classify `jj git push` failure output into a structured, actionable error object. */
+export function classifyPushError(stderr, stdout = '') {
+  const text = `${stderr ?? ''}\n${stdout ?? ''}`;
+  if (
+    /authentication failed|permission denied\s*\(publickey\)|could not read username|terminal prompts disabled|invalid credentials|http basic: access denied|\b401\b|\b403\b|remote:.*(permission|denied|unauthorized|forbidden)/i.test(
+      text,
+    )
+  ) {
+    return {
+      category: 'auth',
+      code: 'JJ_PUSH_AUTH_FAILED',
+      retryable: false,
+      hint: 'Git remote authentication failed. Check SSH keys, git credential helper, or remote token.',
+    };
+  }
+  if (/contains conflicts|has conflicts|commits? with conflicts/i.test(text)) {
+    return {
+      category: 'conflicts',
+      code: 'JJ_PUSH_CONFLICTS',
+      retryable: false,
+      hint: 'Refused to push conflicted commits. Resolve conflicts (use jj_conflict_hunks + fs_edit) before pushing.',
+    };
+  }
+  if (/has no description|empty description/i.test(text)) {
+    return {
+      category: 'empty_description',
+      code: 'JJ_PUSH_EMPTY_DESCRIPTION',
+      retryable: false,
+      hint: 'Refused to push a commit with an empty description. Set a message with jj_describe first.',
+    };
+  }
+  if (/no author(?: and\/or committer)? set|name and email not configured/i.test(text)) {
+    return {
+      category: 'missing_author',
+      code: 'JJ_PUSH_MISSING_AUTHOR',
+      retryable: false,
+      hint: 'Refused to push a commit without author/committer identity. Configure user.name and user.email (or JJ_USER / JJ_EMAIL).',
+    };
+  }
+  if (/no matching remotes|no git remotes to push to|remote .* not found|no such remote/i.test(text)) {
+    return {
+      category: 'no_remote',
+      code: 'JJ_PUSH_NO_REMOTE',
+      retryable: false,
+      hint: 'No matching git remote configured. Check configured remotes or pass a valid remote name.',
+    };
+  }
+  if (
+    /non-fast-forward|fetch first|stale info|unexpected.*target|refused to update|remote.*has moved|diverged|protected branch|side-band|pre-receive hook declined|failed to push some refs/i.test(
+      text,
+    )
+  ) {
+    return {
+      category: 'rejected',
+      code: 'JJ_PUSH_REJECTED',
+      retryable: false,
+      hint: 'Push was rejected by the remote. Run `jj git fetch`, rebase onto the updated remote bookmark, and retry.',
+    };
+  }
+  if (/could not resolve host|connection refused|connection reset|timed out|unable to access|network is unreachable|tls|ssl/i.test(text)) {
+    return {
+      category: 'network',
+      code: 'JJ_PUSH_NETWORK_ERROR',
+      retryable: true,
+      hint: 'Network error contacting the git remote. Check connectivity and retry.',
+    };
+  }
+  if (/no bookmarks.*push|nothing to push|won't push/i.test(text)) {
+    return {
+      category: 'nothing_to_push',
+      code: 'JJ_PUSH_NOTHING_TO_PUSH',
+      retryable: false,
+      hint: 'Nothing eligible to push. Create or move a bookmark with jj_bookmark first.',
+    };
+  }
+  return {
+    category: 'unknown',
+    code: 'JJ_PUSH_FAILED',
+    retryable: false,
+    hint: 'jj git push failed. Inspect stderr for details.',
+  };
+}
+
 /**
  * Decide what jj_undo runs. With no opId it targets the last recorded mutation (the checkpoint
  * taken before it); plain `jj undo` is only a fallback because the latest op is usually just a

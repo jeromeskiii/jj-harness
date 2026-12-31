@@ -115,7 +115,12 @@ export function createToolRegistry(tools) {
       const tool = map.get(name);
       if (!tool) return { ok: false, errors: [{ path: '$', message: `unknown tool ${name}` }], code: TOOL_CODES.NOT_FOUND };
       const res = validateSchema(tool.parameters, args);
-      return { ...res, code: res.ok ? undefined : TOOL_CODES.INVALID_ARGS };
+      if (!res.ok) return { ...res, code: TOOL_CODES.INVALID_ARGS };
+      if (typeof tool.validate === 'function') {
+        const extra = tool.validate(args) ?? [];
+        if (extra.length > 0) return { ok: false, errors: extra, code: TOOL_CODES.INVALID_ARGS };
+      }
+      return { ok: true, errors: [], code: undefined };
     },
     renderUi(name, result) {
       const tool = map.get(name);

@@ -327,6 +327,56 @@ export function detectVerifyArgv(workspaceRoot) {
   return ['node', 'node_modules/typescript/bin/tsc', '--noEmit'];
 }
 
+// Extract non-secret `[user] name/email` from jj/git INI/TOML config files so jj commits
+// authored inside the confined HOME keep a valid pushable identity without exposing host dotfiles.
+function readUserSection(filePath) {
+  let raw;
+  try {
+    raw = readFileSync(filePath, 'utf8');
+  } catch {
+    return {};
+  }
+  let inUser = false;
+  const found = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) continue;
+    if (trimmed.startsWith('[')) {
+      inUser = /^\[user\]$/i.test(trimmed);
+      continue;
+    }
+    if (!inUser) continue;
+    const m = /^(name|email)\s*=\s*(.+)$/.exec(trimmed);
+    if (!m) continue;
+    let val = m[2].trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    if (val && !found[m[1]]) found[m[1]] = val;
+  }
+  return found;
+}
+
+function resolveVcsIdentity(workspaceRoot, env = {}) {
+  let name = env.JJ_USER?.trim() || env.GIT_AUTHOR_NAME?.trim() || '';
+  let email = env.JJ_EMAIL?.trim() || env.GIT_AUTHOR_EMAIL?.trim() || '';
+  if (name && email) return { name, email };
+  const hostHome = env.HOME || homedir();
+  const candidates = [
+    workspaceRoot && join(workspaceRoot, '.git', 'config'),
+    workspaceRoot && join(workspaceRoot, '.jj', 'repo', 'store', 'git', 'config'),
+    hostHome && join(hostHome, '.config', 'jj', 'config.toml'),
+    hostHome && join(hostHome, '.gitconfig'),
+  ].filter(Boolean);
+  for (const path of candidates) {
+    const hit = readUserSection(path);
+    if (!name && hit.name) name = hit.name;
+    if (!email && hit.email) email = hit.email;
+    if (name && email) break;
+  }
+  return { name: name || null, email: email || null };
+}
+
 export class Config {
   static load(options = {}) {
     const env = options.env ?? process.env;
@@ -422,12 +472,17 @@ export class Config {
     // Minimal child env: never inherit the host HOME (and ~/.ssh etc.) unless explicitly overridden.
     // The confined HOME lives in harness state, outside the workspace: tools that write to $HOME
     // (e.g. jj repo metadata) would otherwise dirty the worktree the agent is inspecting.
+    // Forward non-secret VCS author identity (JJ_USER / JJ_EMAIL) when present in env or repo/user
+    // config so jj commits created inside the confined HOME remain pushable.
+    const jjIdentity = resolveVcsIdentity(workspaceRoot, env);
     const workspaceKey = createHash('sha256').update(resolve(workspaceRoot)).digest('hex').slice(0, 12);
     const childEnv = {
       PATH: env.PATH ?? '/usr/bin:/bin',
       HOME: join(homedir(), '.jjh', 'home', workspaceKey),
       LANG: env.LANG ?? 'C.UTF-8',
       TMPDIR: env.TMPDIR ?? '/tmp',
+      ...(jjIdentity.name ? { JJ_USER: jjIdentity.name } : {}),
+      ...(jjIdentity.email ? { JJ_EMAIL: jjIdentity.email } : {}),
       ...(options.childEnv ?? {}),
     };
     return {

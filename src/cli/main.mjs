@@ -486,7 +486,8 @@ function makeApprovalPrompt({ yes = false, autoWrite = false, autoExec = false, 
     if (req.tier === 'write' && (yes || autoWrite || permissionMode === 'bypass' || permissionMode === 'acceptEdits')) {
       return 'allow_tool';
     }
-    if ((req.tier === 'process' || req.tier === 'network') && (yes || autoExec || permissionMode === 'bypass')) {
+    // Remote-mutating tools (jj_git_push) ALWAYS require explicit per-call approval: never auto-approve via bypass/--yes/--auto-exec.
+    if (!req.remoteMutating && (req.tier === 'process' || req.tier === 'network') && (yes || autoExec || permissionMode === 'bypass')) {
       return 'allow_once';
     }
     // Non-interactive / missing io must fail closed with a clean deny (FIND-1).
@@ -504,16 +505,21 @@ function makeApprovalPrompt({ yes = false, autoWrite = false, autoExec = false, 
         const target =
           req.tier === 'write'
             ? `write ${req.path} (${req.tool})`
-            : `${req.tier} call: ${(req.argv ?? [req.tool]).join(' ')}`;
+            : req.remoteMutating
+              ? `REMOTE PUSH: ${(req.argv ?? [req.tool]).join(' ')}`
+              : `${req.tier} call: ${(req.argv ?? [req.tool]).join(' ')}`;
+        const choicesPrompt = req.remoteMutating
+          ? `Approve ${target}? [y]once [n]o: `
+          : `Approve ${target}? [y]once [a]lways [p]ath [n]o: `;
         const answer = (
           await iface.question(
-            `Approve ${target}? [y]once [a]lways [p]ath [n]o: `,
+            choicesPrompt,
             signal ? { signal } : undefined,
           )
         ).trim().toLowerCase();
         if (answer === 'y' || answer === 'yes') return 'allow_once';
-        if (answer === 'a' || answer === 'always') return req.tier === 'write' ? 'allow_tool' : 'allow_once';
-        if (answer === 'p' || answer === 'path') return 'allow_path';
+        if (!req.remoteMutating && (answer === 'a' || answer === 'always')) return req.tier === 'write' ? 'allow_tool' : 'allow_once';
+        if (!req.remoteMutating && (answer === 'p' || answer === 'path')) return 'allow_path';
         return 'deny';
       } catch (err) {
         if (err?.name === 'AbortError' || signal?.aborted) return 'deny';
@@ -1205,7 +1211,7 @@ async function completionCommand(opts, io) {
   return EXIT.OK;
 }
 
-const CHAT_HELP = `chat commands: /help  /todos [clear]  /mcp  /session  /exit  /quit`;
+const CHAT_HELP = `chat commands: /help  /todos [clear]  /land [bookmark] [--remote <r>] [-m <msg>] [--dry-run]  /mcp  /session  /exit  /quit`;
 
 function isChatExit(line) {
   const cmd = line.trim().toLowerCase();
@@ -1316,6 +1322,45 @@ async function chatCommand(opts, io) {
             for (const row of formatTodoLines(todos)) writeLine(io, `  ${row}`);
           }
         }
+        prompt();
+        continue;
+      }
+      if (text === '/land' || text.startsWith('/land ')) {
+        const { runLand } = await import('./land.mjs');
+        const rawLandArgs = text.slice('/land'.length).trim();
+        const confirmLand = async (req) => {
+          if (!io.stdin?.isTTY) return 'deny';
+          const signal = activeController?.signal;
+          if (signal?.aborted) return 'deny';
+          for (const item of approvalPreview(req, { maxLines: 6 })) {
+            const prefix = item.kind === 'add' ? '+' : item.kind === 'del' ? '-' : item.kind === 'cmd' ? '$' : ' ';
+            io.stderr?.write?.(`  ${prefix} ${item.text}\n`);
+          }
+          const target = `REMOTE PUSH: ${(req.argv ?? [req.tool]).join(' ')}`;
+          try {
+            const answer = (
+              await rl.question(`Approve ${target}? [y]once [n]o: `, signal ? { signal } : undefined)
+            ).trim().toLowerCase();
+            return answer === 'y' || answer === 'yes' ? 'allow_once' : 'deny';
+          } catch {
+            return 'deny';
+          }
+        };
+        const res = await runLand({
+          runtime,
+          rawArgs: rawLandArgs,
+          confirm: confirmLand,
+          emit: (kind, msg) => {
+            if (json) {
+              writeLine(io, JSON.stringify({ type: 'land', level: kind, message: msg }));
+            } else if (kind === 'error') {
+              io.stderr.write(`error: ${msg}\n`);
+            } else {
+              writeLine(io, msg);
+            }
+          },
+        });
+        if (!res.ok) lastOk = false;
         prompt();
         continue;
       }

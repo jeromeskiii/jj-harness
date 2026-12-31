@@ -141,6 +141,7 @@ export class PermissionPolicy {
       }
 
       // Process / network: always gate, with a per-call allowlist. Grants never auto-approve.
+      const remoteMutating = Boolean(toolDef?.remoteMutating);
       let argv = null;
       if (typeof toolDef?.command === 'function') argv = toolDef.command(args, this.config, this.session);
       else if (!toolDef?.mcp && Array.isArray(args?.argv)) argv = args.argv;
@@ -153,6 +154,7 @@ export class PermissionPolicy {
         return this._decide(name, tier, toolCallId, hash, 'deny', 'not_in_allowlist', {
           argv,
           sandbox,
+          ...(remoteMutating ? { remoteMutating: true } : {}),
           error: {
             code: 'PROCESS_NOT_ALLOWED',
             message: `command not in per-call allowlist: ${argv[0]}`,
@@ -165,6 +167,7 @@ export class PermissionPolicy {
           argv,
           sandbox,
           replay: true,
+          ...(remoteMutating ? { remoteMutating: true } : {}),
         });
       }
       const choice = await this.prompt({
@@ -175,6 +178,7 @@ export class PermissionPolicy {
         argsHash: hash,
         argv,
         sandbox,
+        remoteMutating,
       });
       const action = typeof choice === 'string' ? choice : choice?.decision ?? 'deny';
       const allow = action === 'allow_once' || action === 'allow' || action === 'allow_tool';
@@ -185,19 +189,22 @@ export class PermissionPolicy {
         decision: allow ? 'allow' : 'deny',
         scope: 'call',
         argv,
+        ...(remoteMutating ? { remoteMutating: true } : {}),
       });
       if (allow) {
         return this._decide(name, tier, toolCallId, hash, 'allow', 'prompt_allow_call', {
           argv,
           sandbox,
+          ...(remoteMutating ? { remoteMutating: true } : {}),
         });
       }
       return this._decide(name, tier, toolCallId, hash, 'deny', 'prompt_denied', {
         argv,
         sandbox,
+        ...(remoteMutating ? { remoteMutating: true } : {}),
         error: {
           code: 'PERMISSION_DENIED',
-          message: `${tier} call denied${argv ? `: ${argv.join(' ')}` : ''}`,
+          message: `${remoteMutating ? 'remote push' : tier} call denied${argv ? `: ${argv.join(' ')}` : ''}`,
         },
       });
     } catch (err) {
