@@ -31,6 +31,32 @@ function optionFlags(opt) {
   return opt.alias ? [`-${opt.alias}`, `--${opt.name}`] : [`--${opt.name}`];
 }
 
+const ZSH_DIR_OPTIONS = new Set(['workspace', 'session-dir']);
+const ZSH_FILE_OPTIONS = new Set([
+  'config',
+  'fixture',
+  'script',
+  'session',
+  'record',
+  'resume',
+  'pin',
+  'instructions',
+  'skill-policy',
+  'retention',
+  'out',
+  'docker-bin',
+  'jj-bin',
+  'rtk-bin',
+]);
+
+function zshValueSpec(opt) {
+  if (opt.values) return `:${opt.arg ?? 'value'}:(${opt.values.join(' ')})`;
+  if (opt.kind === 'boolean') return '';
+  if (ZSH_DIR_OPTIONS.has(opt.name)) return `:${opt.arg ?? 'dir'}:_files -/`;
+  if (ZSH_FILE_OPTIONS.has(opt.name)) return `:${opt.arg ?? 'file'}:_files`;
+  return `:${opt.arg ?? 'value'}: `;
+}
+
 function generateZsh({ commands, options, configKeys }) {
   const cmdDescs = commands
     .map((c) => `    '${c.name}:${escapeZshDesc(c.summary)}'`)
@@ -40,11 +66,7 @@ function generateZsh({ commands, options, configKeys }) {
     .filter((opt) => opt.help && opt.group === 'core')
     .map((opt) => {
       const desc = escapeZshDesc(opt.help);
-      const spec = opt.values
-        ? `:${opt.arg ?? 'value'}:(${opt.values.join(' ')})`
-        : opt.kind === 'boolean'
-          ? ''
-          : `:${opt.arg ?? 'value'}:_files`;
+      const spec = zshValueSpec(opt);
       if (opt.alias) {
         return `    '(-${opt.alias} --${opt.name})'{-${opt.alias},--${opt.name}}'[${desc}]${spec}'`;
       }
@@ -57,11 +79,7 @@ function generateZsh({ commands, options, configKeys }) {
       const cmdOpts = optionsForCommand(options, c.name);
       const specs = cmdOpts.map((opt) => {
         const desc = escapeZshDesc(opt.help);
-        const valSpec = opt.values
-          ? `:${opt.arg ?? 'value'}:(${opt.values.join(' ')})`
-          : opt.kind === 'boolean'
-            ? ''
-            : `:${opt.arg ?? 'value'}:_files`;
+        const valSpec = zshValueSpec(opt);
         if (opt.alias) {
           return `        '(-${opt.alias} --${opt.name})'{-${opt.alias},--${opt.name}}'[${desc}]${valSpec}'`;
         }

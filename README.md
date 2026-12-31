@@ -85,34 +85,19 @@ JJH_API_KEY=... node src/cli/main.mjs tui --provider openai --workspace . --yes
 | List / prune sessions | `node src/cli/main.mjs sessions list --older-than 30` · `sessions prune --apply` |
 | Live smoke (release gate) | `npm run smoke` |
 | Build release | `npm run build` |
-| Build Go TUI | `npm run tui:build` · `npm run tui:test` |
 
 **API key precedence:** an explicit `--api-key` wins, then the provider-specific env var (`VENICE_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY`), then the generic `JJH_API_KEY` fallback. You can keep multiple provider keys exported at once and switch `--provider` freely without `JJH_API_KEY` shadowing them. Run `jjh doctor --provider venice` (add `--online` to validate) to see which env var supplied the key.
 
 ### `jjh tui`
 
-A full-screen terminal UI over the same session event stream. `jjh tui` uses the Go Bubble Tea binary in `tui/` when it is built (`npm run tui:build`), and falls back to the built-in zero-dependency JS renderer otherwise; `--tui-engine auto|go|js` selects explicitly.
+A built-in, zero-dependency full-screen terminal UI (raw ANSI on the alternate screen) over the same session event stream.
 
-- Live transcript: your prompt, streaming assistant text, tool calls (`✓` ok, `✗` failed, `⊘` denied) with their `ui.summary`, retries, errors, and token usage in the status row.
+- Live transcript: your prompt, streaming assistant text, word-wrapped prose with fenced code blocks, tool calls (`✓` ok, `✗` failed, `⊘` denied) with their `ui.summary`, collapsible tool output (`Ctrl+O` / `/expand`), retries, errors, and token usage + scroll indicator in the status row.
 - Inline approval bar for gated writes and process calls: `y` once, `a` always (write tier), `p` path, `n` deny.
-- Editing keys: Enter send, Left/Right/Home/End, Backspace/Delete, Ctrl+U/K/W; Up/Down history; PgUp/PgDn scroll.
+- Editing keys: Enter send, Shift+Enter / Alt+Enter / `\`+Enter newline (multiline composer), bracketed paste, Left/Right/Home/End, Backspace/Delete, Ctrl+U/K/W; Up/Down composer lines & history; PgUp/PgDn & mouse wheel scroll; Ctrl+O toggle tool output.
 - Ctrl+C aborts the running turn (or exits when idle), Ctrl+D exits. The session is sealed and validated on exit, same as `chat`.
-- Commands: `/help`, `/session`, `/clear`, `/exit`.
+- Commands: `/help`, `/status`, `/diff`, `/undo`, `/model [id]`, `/compact`, `/expand`, `/session`, `/clear`, `/exit`.
 - Live token streaming comes from the runtime `onStreamDelta` observer; deltas are never written to the session log, so sessions stay deterministic and replayable.
-
-### Go TUI module (`tui/`)
-
-A Bubble Tea v2 frontend lives in `tui/` and requires `charm.land/bubbletea/v2 v2.4.1` (fetched from the Go module proxy; Go 1.26+ is needed to build it).
-
-The Go binary owns the terminal (rendering, key parsing, input editing, history, scroll) and speaks JSON lines to the Node process over a token-authenticated loopback TCP socket (`127.0.0.1`, ephemeral port; works on Linux, macOS and Windows). Node keeps the session log, runtime turns, commands, approvals and sealing, sending view snapshots and receiving `submit`, `approval`, `abort` and `exit` actions. With `--tui-engine auto` (default) the Go binary is used on a real terminal when available; `go` requires it, `js` forces the built-in renderer.
-
-The npm package ships prebuilt binaries for Linux, macOS and Windows (`amd64`/`arm64`) under `tui/bin/`, plus the Go sources under `tui/`. `jjh tui` picks the matching bundled binary on a real terminal; if no binary matches the platform (or in a source checkout before building), it falls back to the JS renderer. Building from source requires Go 1.26+.
-
-```sh
-npm run tui:build             # builds tui/jjh-tui for this platform
-npm run tui:build:platforms   # cross-compiles linux/darwin amd64/arm64 into tui/bin/
-npm run tui:test              # go test ./...
-```
 
 ## Layout — one codebase, six modules (D5)
 
@@ -126,15 +111,14 @@ src/loop/      D3 minimal Turn/Step loop (307 lines), four hooks only, no featur
 src/runtime/   composition root + hooks: beforeStep (assembly/injection/compaction/cache checks),
                beforeTool (permission policy), afterTool (truncate/spill/redact/delimit/track mutations),
                beforeStop (continuation/verification/max steps); FS, Process, Docker sandbox, Config/Secrets
-src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes; `chat` REPL and `tui` full-screen UI over the same event stream (Go Bubble Tea bridge + JS fallback)
-tui/           Go Bubble Tea v2 frontend (`jjh-tui`) driven by the Node CLI over a JSON-line protocol
+src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes; `chat` REPL and `tui` full-screen UI over the same event stream
 fixtures/      K3 golden fixture (versioned against prompt template; secrets scrubbed at capture)
-scripts/       record-fixtures.mjs, smoke.mjs, build-dist.mjs, build-tui-binaries.mjs, examples/
+scripts/       record-fixtures.mjs, smoke.mjs, build-dist.mjs, examples/
 .agents/skills/ project skills auto-indexed into context: Superpowers (25 skills) + Blood v0.0.25 + deterministic-guardrails + dev-disk-hygiene + gated-review-loop + caveman (7 skills) + chonkie + headroom (sources: PROVENANCE.md)
 mcp-server/    published read-only MCP explorer (`jj-harness-explorer-mcp`, own package) — see [docs/jjh-mcp-integration.md](docs/jjh-mcp-integration.md)
 prompts/       17-step guide prompts used to build this harness
 suites/ tests/ example agent-qa journey suites (own config: `agent-qa.config.yaml`; see [docs/agent-qa-workflow.md](docs/agent-qa-workflow.md))
-test/          217 node:test cases (`npm test`) covering Week 1–4 acceptance, FIND-1, CLI option parsing, jj integration, TUI (both engines), MCP server, instructions + project-skill injection, redaction, hardening + static import/env gates
+test/          node:test suite (`npm test`) covering Week 1–4 acceptance, FIND-1, CLI option parsing, jj integration, TUI, MCP server, instructions + project-skill injection, redaction, hardening + static import/env gates
 ```
 
 Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/runtime/config.mjs` reads `process.env`.

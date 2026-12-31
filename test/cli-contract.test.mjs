@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeTempDir } from './tmp-helper.mjs';
 import { SessionLog } from '../src/session/log.mjs';
@@ -218,5 +219,69 @@ test('sessions list defaults to 20 entries and honors --limit (including 0 for a
     const cap = captureIo();
     assert.equal(await main(['sessions', 'list', '--session-dir', dir, '--limit', bad], cap.io), 2, bad);
     assert.match(cap.stderrText(), /--limit|expected number/);
+  }
+});
+
+test('--script and --skill-policy missing or invalid JSON files exit 2 (usage error)', async () => {
+  const ws = makeTempDir('jjh-bad-json-opt-');
+  const badJson = join(ws, 'broken.json');
+  writeFileSync(badJson, '{not valid json', 'utf8');
+
+  for (const argv of [
+    ['run', 'hi', '--provider', 'mock', '--script', join(ws, 'missing.json'), '--workspace', ws],
+    ['run', 'hi', '--provider', 'mock', '--script', badJson, '--workspace', ws],
+    ['run', 'hi', '--provider', 'mock', '--skill-policy', join(ws, 'missing.json'), '--risk', 'low', '--workspace', ws],
+    ['run', 'hi', '--provider', 'mock', '--skill-policy', badJson, '--risk', 'low', '--workspace', ws],
+  ]) {
+    const cap = captureIo();
+    assert.equal(await main(argv, cap.io), 2, argv.join(' '));
+    assert.match(cap.stderrText(), /--script|--skill-policy/);
+  }
+});
+
+test('smoke honors --config and --headroom-url', async () => {
+  const ws = makeTempDir('jjh-smoke-headroom-');
+  const cfgPath = join(ws, 'config.json');
+  let receivedModel = null;
+  let receivedUrl = null;
+  const server = createServer((req, res) => {
+    receivedUrl = req.url;
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      const parsed = JSON.parse(body);
+      receivedModel = parsed.model;
+      const userMsg = parsed.messages.find((m) => m.role === 'user')?.content ?? '';
+      const token = userMsg.match(/SMOKE-[a-f0-9-]+/i)?.[0] ?? 'NOPE';
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: token }, finish_reason: null }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`);
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  writeFileSync(cfgPath, JSON.stringify({ model: 'smoke-cfg-model' }), 'utf8');
+  try {
+    const cap = captureIo();
+    const exit = await main(
+      [
+        'smoke',
+        '--provider', 'openai',
+        '--api-key', 'smoke-test-key',
+        '--config', cfgPath,
+        '--headroom-url', `http://127.0.0.1:${port}`,
+        '--workspace', ws,
+        '--session-dir', join(ws, 'sessions'),
+        '--json',
+      ],
+      cap.io,
+    );
+    assert.equal(exit, 0, cap.stderrText() + cap.stdoutText());
+    assert.equal(receivedModel, 'smoke-cfg-model');
+    assert.match(receivedUrl ?? '', /^\/v1\//);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
   }
 });

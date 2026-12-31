@@ -99,7 +99,6 @@ const CLI_OPTIONS = [
   { name: 'rollback-on-verify-fail', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Restore pre-mutation jj op if verification fails or run aborts' },
   { name: 'rollback-scope', kind: 'value', arg: '<s>', values: ['turn', 'mutation'], group: 'advanced', commands: TURN_COMMANDS, help: 'turn (default): restore the turn baseline; mutation: undo newest edits one by one until verify passes' },
   { name: 'goal', kind: 'value', arg: '<text>', group: 'advanced', commands: TURN_COMMANDS, help: 'Goal metadata' },
-  { name: 'tui-engine', kind: 'value', arg: 'auto|go|js', values: ['auto', 'go', 'js'], group: 'advanced', commands: ['tui'], help: 'Full-screen UI engine (auto uses the Go Bubble Tea binary when built)' },
   { name: 'session-dir', kind: 'value', arg: '<dir>', group: 'advanced', commands: [...TURN_COMMANDS, 'sessions', 'doctor', 'smoke'], help: 'Session directory (default ~/.jjh/sessions)' },
   { name: 'skip-repair', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Skip crash-safe tool pairing repair on resume' },
   { name: 'no-seal', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Leave the session unsealed so it can be resumed' },
@@ -234,7 +233,7 @@ Usage:
   jjh -r [id|file] [--fork-session]       Resume or fork a session (omit id in a TTY for a picker)
   jjh run "<prompt>" [options]            Run one turn with a provider
   jjh chat [options]                      Interactive multi-turn REPL
-  jjh tui [options]                       Full-screen terminal UI
+  jjh tui [prompt] [options]              Full-screen terminal UI
   jjh config [list|get|set|unset|path]    Manage user defaults (~/.jjh/config.json; never stores API keys)
   jjh replay --fixture <file> [options]   Deterministic offline replay + validator
   jjh validate <session.jsonl> [--json]   Replay-validate a session log
@@ -380,6 +379,25 @@ const SHORT_BOOLEAN = new Map([
   ['-p', 'print'],
   ['-c', 'continue'],
 ]);
+const SHORT_BOOL_CHARS = new Map([
+  ['h', 'help'],
+  ['v', 'version'],
+  ['V', 'version'],
+  ['p', 'print'],
+  ['c', 'continue'],
+]);
+const COMBINED_SHORT_BOOL_RE = /^-[hVvcp]{2,}$/;
+const COMBINED_SHORT_RESUME_RE = /^-[hVvcp]+r(?:=(.*))?$/;
+
+function isShortFlagToken(token) {
+  return (
+    SHORT_BOOLEAN.has(token) ||
+    token === '-r' ||
+    token.startsWith('-r=') ||
+    COMBINED_SHORT_BOOL_RE.test(token) ||
+    COMBINED_SHORT_RESUME_RE.test(token)
+  );
+}
 
 export function parseArgs(argv) {
   const options = { _: [] };
@@ -394,13 +412,26 @@ export function parseArgs(argv) {
       options[SHORT_BOOLEAN.get(arg)] = true;
       continue;
     }
-    if (arg === '-r' || arg.startsWith('-r=')) {
-      const value = arg.startsWith('-r=') ? arg.slice(3) : undefined;
+    if (COMBINED_SHORT_BOOL_RE.test(arg)) {
+      for (const ch of arg.slice(1)) {
+        options[SHORT_BOOL_CHARS.get(ch)] = true;
+      }
+      continue;
+    }
+    const combinedResume = COMBINED_SHORT_RESUME_RE.exec(arg);
+    if (arg === '-r' || arg.startsWith('-r=') || combinedResume) {
+      if (combinedResume) {
+        const prefix = arg.slice(1, arg.indexOf('r'));
+        for (const ch of prefix) options[SHORT_BOOL_CHARS.get(ch)] = true;
+      }
+      const value = combinedResume
+        ? combinedResume[1]
+        : (arg.startsWith('-r=') ? arg.slice(3) : undefined);
       if (value !== undefined) {
         options.resume = value;
       } else {
         const next = argv[i + 1];
-        if (next === undefined || next.startsWith('--') || SHORT_BOOLEAN.has(next) || next === '-r') {
+        if (next === undefined || next.startsWith('--') || isShortFlagToken(next)) {
           options.resume = true;
         } else {
           i++;
@@ -427,7 +458,7 @@ export function parseArgs(argv) {
       else options[name] = value;
     } else {
       const next = argv[i + 1];
-      if (next === undefined || next.startsWith('--') || SHORT_BOOLEAN.has(next) || next === '-r') {
+      if (next === undefined || next.startsWith('--') || isShortFlagToken(next)) {
         if (MULTI.has(name)) (options[name] ??= []).push(true);
         else options[name] = true;
       } else {
@@ -447,7 +478,7 @@ function num(value, fallback) {
   return n;
 }
 
-function makeApprovalPrompt({ yes = false, autoWrite = false, autoExec = false, permissionMode = 'default', io, rl } = {}) {
+function makeApprovalPrompt({ yes = false, autoWrite = false, autoExec = false, permissionMode = 'default', io, rl, getSignal } = {}) {
   return async (req) => {
     if (permissionMode === 'plan') return 'deny';
     if (req.tier === 'write' && (yes || autoWrite || permissionMode === 'bypass' || permissionMode === 'acceptEdits')) {
@@ -458,6 +489,8 @@ function makeApprovalPrompt({ yes = false, autoWrite = false, autoExec = false, 
     }
     // Non-interactive / missing io must fail closed with a clean deny (FIND-1).
     if (rl || io?.stdin?.isTTY) {
+      const signal = getSignal?.();
+      if (signal?.aborted) return 'deny';
       const own = !rl;
       const iface = rl ?? (await import('node:readline/promises')).createInterface({ input: io.stdin, output: io.stderr });
       try {
@@ -465,11 +498,19 @@ function makeApprovalPrompt({ yes = false, autoWrite = false, autoExec = false, 
           req.tier === 'write'
             ? `write ${req.path} (${req.tool})`
             : `${req.tier} call: ${(req.argv ?? [req.tool]).join(' ')}`;
-        const answer = (await iface.question(`Approve ${target}? [y]once [a]lways [p]ath [n]o: `)).trim().toLowerCase();
+        const answer = (
+          await iface.question(
+            `Approve ${target}? [y]once [a]lways [p]ath [n]o: `,
+            signal ? { signal } : undefined,
+          )
+        ).trim().toLowerCase();
         if (answer === 'y' || answer === 'yes') return 'allow_once';
         if (answer === 'a' || answer === 'always') return req.tier === 'write' ? 'allow_tool' : 'allow_once';
         if (answer === 'p' || answer === 'path') return 'allow_path';
         return 'deny';
+      } catch (err) {
+        if (err?.name === 'AbortError' || signal?.aborted) return 'deny';
+        throw err;
       } finally {
         if (own) iface.close();
       }
@@ -713,11 +754,18 @@ function buildRuntimeOptions(opts, extra = {}) {
       .map((s) => s.trim())
       .filter(Boolean);
   }
+  const readJsonOption = (flag, filePath) => {
+    try {
+      return JSON.parse(readFileSync(filePath, 'utf8'));
+    } catch (err) {
+      throw new CliError(`${flag} ${filePath}: ${err.code === 'ENOENT' ? 'file not found' : err.message}`);
+    }
+  };
   if (opts['skill-policy']) {
-    options.skillPolicy = JSON.parse(readFileSync(opts['skill-policy'], 'utf8'));
+    options.skillPolicy = readJsonOption('--skill-policy', opts['skill-policy']);
   }
   if (opts.script) {
-    options.script = JSON.parse(readFileSync(opts.script, 'utf8'));
+    options.script = readJsonOption('--script', opts.script);
   }
   const rawVerify = opts['verify-argv'] ?? opts.verifyArgv;
   if (rawVerify) {
@@ -1147,6 +1195,8 @@ async function chatCommand(opts, io) {
     import('../session/derive.mjs'),
   ]);
   const rl = createInterface({ input: io.stdin, output: io.stderr });
+  const proc = io.process ?? process;
+  let activeController = null;
   let runtime;
   try {
     const { options } = buildRuntimeOptions(
@@ -1165,6 +1215,7 @@ async function chatCommand(opts, io) {
       permissionMode: options.permissionMode,
       io,
       rl,
+      getSignal: () => activeController?.signal,
     });
     runtime = createRuntime(options);
   } catch (err) {
@@ -1188,6 +1239,15 @@ async function chatCommand(opts, io) {
   const prompt = () => {
     if (io.stdin?.isTTY) io.stderr.write('jjh> ');
   };
+  const onSigint = () => {
+    if (activeController) {
+      activeController.abort();
+    } else {
+      rl.close();
+    }
+  };
+  rl.on('SIGINT', onSigint);
+  proc.on?.('SIGINT', onSigint);
   try {
     prompt();
     for await (const line of rl) {
@@ -1212,7 +1272,13 @@ async function chatCommand(opts, io) {
         continue;
       }
       try {
-        const result = await runtime.run({ text, seal: false });
+        activeController = new AbortController();
+        let result;
+        try {
+          result = await runtime.run({ text, seal: false, signal: activeController.signal });
+        } finally {
+          activeController = null;
+        }
         const turnOk = classifyRunExit(result) === EXIT.OK;
         lastOk = turnOk;
         if (json) {
@@ -1230,6 +1296,7 @@ async function chatCommand(opts, io) {
         } else {
           if (result.text) writeLine(io, result.text);
           if (result.error) io.stderr.write(`error: ${result.error.code}: ${redactText(opts, result.error.message)}\n`);
+          else if (ABORT_STOP_REASONS.has(result.stopReason)) io.stderr.write('aborted\n');
         }
       } catch (err) {
         lastOk = false;
@@ -1239,8 +1306,10 @@ async function chatCommand(opts, io) {
       prompt();
     }
   } finally {
+    rl.removeListener?.('SIGINT', onSigint);
+    proc.removeListener?.('SIGINT', onSigint);
     rl.close();
-    runtime.session.seal();
+    if (!opts['no-seal']) runtime.session.seal();
   }
 
   const validation = validateReplay(runtime.session.entries());
@@ -1266,11 +1335,6 @@ async function tuiCommand(opts, io, extra = {}) {
     throw new CliError('tui needs an interactive terminal (stdin and stdout TTYs); pass -p/--print for headless runs or use jjh chat for pipes');
   }
   const continuation = await resolveSessionContinuation(opts, io);
-  const userConfig = loadUserConfig({ configPath: opts.config });
-  const engine = opts['tui-engine'] ?? userConfig.tuiEngine ?? 'auto';
-  if (!['auto', 'go', 'js'].includes(engine)) {
-    throw new CliError(`unknown --tui-engine ${engine} (expected auto|go|js)`);
-  }
   const { options } = buildRuntimeOptions(
     { ...opts, 'no-seal': true },
     {
@@ -1281,20 +1345,6 @@ async function tuiCommand(opts, io, extra = {}) {
     },
   );
   options.seal = false;
-  const isRealTerminal = io.stdin === process.stdin && io.stdout === process.stdout;
-  if (engine === 'go' || (engine === 'auto' && isRealTerminal)) {
-    const { goTuiAvailable, goTuiBinaryPath, runGoTui } = await import('./tui-go.mjs');
-    if (engine === 'go' || goTuiAvailable()) {
-      if (!goTuiAvailable()) {
-        throw new CliError(`Go TUI binary not built (${goTuiBinaryPath()}); run npm run tui:build`);
-      }
-      try {
-        return await runGoTui({ options, opts, io });
-      } catch (err) {
-        if (engine === 'go') throw err;
-      }
-    }
-  }
   const { runTui } = await import('./tui.mjs');
   return await runTui({ options, opts, io });
 }
@@ -1305,10 +1355,12 @@ async function smokeCommand(opts, io) {
     throw new CliError(`smoke requires --provider openai|anthropic|venice; got ${provider}`);
   }
   const cfg = Config.load({
+    configPath: opts.config,
     workspaceRoot: opts.workspace,
     provider,
     apiKey: typeof opts['api-key'] === 'string' ? opts['api-key'] : undefined,
     baseUrl: opts['base-url'],
+    headroomUrl: opts['headroom-url'],
     model: opts.model,
   });
   if (!cfg.apiKey) {
@@ -1437,8 +1489,12 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
       }
       case 'chat':
         return await chatCommand(opts, io);
-      case 'tui':
-        return await tuiCommand(opts, io, { initialPrompt: implicit ? (implicitPrompt ?? opts.prompt) : opts.prompt });
+      case 'tui': {
+        const initialPrompt = implicit
+          ? (implicitPrompt ?? opts.prompt)
+          : (opts._.slice(1).join(' ') || opts.prompt);
+        return await tuiCommand(opts, io, { initialPrompt });
+      }
       case 'replay':
         return (await replayCommand(opts, io)).exitCode;
       case 'validate':

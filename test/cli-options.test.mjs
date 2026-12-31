@@ -37,6 +37,25 @@ test('parseArgs: value forms, valueless options and repeatables', () => {
 
   // A single-dash token is a value for the preceding option, not a new option.
   assert.equal(parseArgs(['--api-key', '-sk-abc'])['api-key'], '-sk-abc');
+
+  // Combined short flags (-cp, -pc, -cr <id>) expand into their individual options.
+  const cp = parseArgs(['-cp', 'follow up']);
+  assert.equal(cp.continue, true);
+  assert.equal(cp.print, true);
+  assert.deepEqual(cp._, ['follow up']);
+
+  const pc = parseArgs(['-pc', 'follow up']);
+  assert.equal(pc.continue, true);
+  assert.equal(pc.print, true);
+
+  const cr = parseArgs(['-cr', 'abc123']);
+  assert.equal(cr.continue, true);
+  assert.equal(cr.resume, 'abc123');
+
+  // Unknown combined short flags stay positional so assertNoStrayFlags rejects them.
+  const badShort = parseArgs(['run', '-cpz']);
+  assert.deepEqual(badShort._, ['run', '-cpz']);
+  assert.throws(() => assertNoStrayFlags(badShort), CliError);
 });
 
 test('parseArgs: -- makes the rest literal and records where it started', () => {

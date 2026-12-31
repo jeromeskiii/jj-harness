@@ -4,8 +4,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { makeTempDir } from './tmp-helper.mjs';
 import { main } from '../src/cli/main.mjs';
 import { createView, ingestEvent } from '../src/cli/tui.mjs';
@@ -333,7 +334,7 @@ test('zero-verb jjh "prompt" in a TTY launches TUI and runs the initial prompt a
   const io = { stdin, stdout, stderr: { write: (s) => err.push(s) } };
 
   const runPromise = main(
-    ['hello from zero-verb', '--provider', 'mock', '--tui-engine', 'js', '--config', 'none', '--workspace', ws, '--session', session],
+    ['hello from zero-verb', '--provider', 'mock', '--config', 'none', '--workspace', ws, '--session', session],
     io,
   );
   // Wait briefly for the initial mock turn to finish, then send Ctrl+C to seal & exit
@@ -344,4 +345,116 @@ test('zero-verb jjh "prompt" in a TTY launches TUI and runs the initial prompt a
   const entries = readFileSync(session, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.equal(entries.find((e) => e.type === 'user/input')?.data?.text, 'hello from zero-verb');
   assert.equal(validateReplay(entries).ok, true);
+});
+
+test('explicit jjh tui "<prompt>" forwards positional prompt into the TUI', async () => {
+  const ws = makeTempDir('jjh-tui-positional-');
+  const session = join(ws, 'tui-pos.jsonl');
+  const stdin = new FakeTtyInput();
+  const stdout = new FakeTtyOutput();
+  const err = [];
+  const io = { stdin, stdout, stderr: { write: (s) => err.push(s) } };
+
+  const runPromise = main(
+    ['tui', 'hello', 'from', 'explicit', 'tui', '--provider', 'mock', '--config', 'none', '--workspace', ws, '--session', session],
+    io,
+  );
+  await new Promise((r) => setTimeout(r, 80));
+  stdin.emit('data', '\x03');
+  const code = await runPromise;
+  assert.equal(code, 0, err.join(''));
+  const entries = readFileSync(session, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(entries.find((e) => e.type === 'user/input')?.data?.text, 'hello from explicit tui');
+  assert.equal(validateReplay(entries).ok, true);
+});
+
+test('jjh chat honors --no-seal and aborts an in-flight turn on SIGINT without exiting', async () => {
+  let reqCount = 0;
+  let firstReqSeen;
+  const firstReqGate = new Promise((resolve) => {
+    firstReqSeen = resolve;
+  });
+  let firstRes = null;
+  const srv = createServer((req, res) => {
+    reqCount += 1;
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+    if (reqCount === 1) {
+      firstRes = res;
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'partial' }, finish_reason: null }] })}\n\n`);
+      firstReqSeen();
+      req.on('close', () => {
+        try { res.end(); } catch { /* ignore */ }
+      });
+      return;
+    }
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'recovered' }, finish_reason: null }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`);
+    res.write('data: [DONE]\n\n');
+    res.end();
+  });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const { port } = srv.address();
+
+  const ws = makeTempDir('jjh-chat-ctrlc-');
+  const session = join(ws, 'chat.jsonl');
+  const stdin = new PassThrough();
+  stdin.isTTY = false;
+  const out = [];
+  const err = [];
+  const proc = new EventEmitter();
+  const io = {
+    stdin,
+    stdout: { write: (s) => out.push(String(s)) },
+    stderr: { write: (s) => err.push(String(s)) },
+    process: proc,
+  };
+
+  try {
+    const running = main(
+      [
+        'chat',
+        '--provider', 'openai',
+        '--model', 'gpt-4o-mini',
+        '--api-key', 'sk-test',
+        '--base-url', `http://127.0.0.1:${port}/v1`,
+        '--config', 'none',
+        '--workspace', ws,
+        '--session', session,
+        '--no-seal',
+      ],
+      io,
+    );
+
+    stdin.write('first turn\n');
+    await firstReqGate;
+    proc.emit('SIGINT');
+
+    const startWait = Date.now();
+    while (!err.join('').includes('aborted')) {
+      if (Date.now() - startWait > 5000) throw new Error(`timed out waiting for aborted turn: ${err.join('')}`);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    // Chat stays open for the next turn after an abort.
+    stdin.write('second turn\n');
+    const startWait2 = Date.now();
+    while (!out.join('').includes('recovered')) {
+      if (Date.now() - startWait2 > 5000) throw new Error(`timed out waiting for second turn: ${out.join('')}`);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    // Idle SIGINT closes chat cleanly.
+    proc.emit('SIGINT');
+    const code = await running;
+    assert.equal(code, 0, err.join(''));
+    assert.equal(proc.listenerCount('SIGINT'), 0, 'SIGINT listener removed on exit');
+
+    // --no-seal left the session unsealed and resumable.
+    const entries = readFileSync(session, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.notEqual(entries.at(-1).type, 'session/seal', 'chat --no-seal must not seal the session');
+    assert.equal(validateReplay(entries).ok, true);
+  } finally {
+    try { firstRes?.end(); } catch { /* ignore */ }
+    srv.close();
+  }
 });

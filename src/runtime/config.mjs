@@ -116,7 +116,6 @@ export const PERMISSION_MODES = new Set(['default', 'acceptEdits', 'plan', 'bypa
 export const OUTPUT_FORMATS = new Set(['text', 'json', 'stream-json']);
 const SANDBOXES = new Set(['local', 'docker']);
 const RTK_MODES = new Set(['auto', 'on', 'off']);
-const TUI_ENGINES = new Set(['auto', 'go', 'js']);
 
 export const USER_CONFIG_KEYS = new Set([
   'provider',
@@ -128,7 +127,6 @@ export const USER_CONFIG_KEYS = new Set([
   'outputFormat',
   'sessionDir',
   'rtk',
-  'tuiEngine',
 ]);
 
 const SECRET_CONFIG_KEYS = new Set(['apiKey', 'api-key', 'api_key', 'token', 'secret']);
@@ -160,9 +158,6 @@ export function validateUserConfigEntry(key, value) {
   }
   if (key === 'rtk' && !RTK_MODES.has(trimmed)) {
     throw new ConfigError(`config rtk must be one of: ${[...RTK_MODES].join(', ')}`);
-  }
-  if (key === 'tuiEngine' && !TUI_ENGINES.has(trimmed)) {
-    throw new ConfigError(`config tuiEngine must be one of: ${[...TUI_ENGINES].join(', ')}`);
   }
   return trimmed;
 }
@@ -356,7 +351,6 @@ export class Config {
       rtk: parseRtkMode(options.rtk ?? env.JJH_RTK ?? userConfig.rtk),
       permissionMode: options.permissionMode ?? userConfig.permissionMode ?? 'default',
       outputFormat: options.outputFormat ?? userConfig.outputFormat ?? 'text',
-      tuiEngine: options.tuiEngine ?? userConfig.tuiEngine ?? 'auto',
       rtkBin: options.rtkBin ?? env.JJH_RTK_BIN ?? 'rtk',
       rtkTimeoutMs: options.rtkTimeoutMs ?? (Number(env.JJH_RTK_TIMEOUT_MS) || 2000),
       dockerImage: options.dockerImage ?? env.JJH_DOCKER_IMAGE ?? 'node:24-alpine',
