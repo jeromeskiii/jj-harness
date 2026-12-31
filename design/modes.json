@@ -1,0 +1,15 @@
+{
+  "raw-color": "report",
+  "spacing-scale": "report",
+  "font-family": "report",
+  "z-index-literal": "report",
+  "contrast": "report",
+  "overflow": "report",
+  "clip": "report",
+  "focus-order": "report",
+  "heading-order": "report",
+  "component-reuse": "report",
+  "primary-action-count": "report",
+  "gradient": "report",
+  "decorative-card": "report"
+}

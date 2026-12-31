@@ -1,0 +1,10 @@
+.card {
+  padding: 16px;
+  margin: 23px;
+  margin-top: 23px;
+  gap: 8px;
+}
+
+.card .title {
+  padding: 7px 12px;
+}

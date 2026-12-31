@@ -1,0 +1,55 @@
+{
+  "pairs": [
+    {
+      "id": "clean-slice",
+      "input": {
+        "intent": { "hierarchy": { "value": "one primary action", "criticRule": "primary-action-count" } },
+        "skeleton": { "route": "/slice", "landmarks": ["main", "h1", "button"] },
+        "frames": [{ "route": "/slice", "viewport": 1280 }],
+        "report": { "status": "pass", "violations": [] },
+        "rubricId": "design-awareness-v1"
+      },
+      "output": {
+        "defects": [],
+        "rubricScore": 1
+      }
+    },
+    {
+      "id": "overflow-region",
+      "input": {
+        "intent": { "density": { "value": "compact", "check": "spacing-scale" } },
+        "skeleton": { "route": "/slice", "landmarks": ["main"] },
+        "frames": [{ "route": "/slice", "viewport": 320 }],
+        "report": { "status": "pass", "violations": [] },
+        "rubricId": "design-awareness-v1"
+      },
+      "output": {
+        "defects": [
+          {
+            "rank": 1,
+            "severity": "blocking",
+            "region": { "route": "/slice", "viewport": 320, "selector": ".card" },
+            "rule": "overflow"
+          }
+        ],
+        "rubricScore": 0.4
+      }
+    },
+    {
+      "id": "reject-prose",
+      "input": {
+        "intent": { "personality": { "value": "quiet utility", "check": "spacing-scale" } },
+        "skeleton": { "route": "/slice", "landmarks": ["main"] },
+        "frames": [{ "route": "/slice", "viewport": 768 }],
+        "report": { "status": "pass", "violations": [] },
+        "rubricId": "design-awareness-v1"
+      },
+      "output": {
+        "defects": [],
+        "rubricScore": 0.9,
+        "prose": "Looks pretty good overall."
+      },
+      "invalid": true
+    }
+  ]
+}
