@@ -15,6 +15,7 @@ import {
   resolveDefaultProvider,
   saveUserConfig,
 } from '../runtime/config.mjs';
+import { approvalPreview } from './approval-preview.mjs';
 
 export const EXIT = { OK: 0, RUN_ERROR: 1, USAGE: 2, ABORTED: 130 };
 
@@ -494,6 +495,11 @@ function makeApprovalPrompt({ yes = false, autoWrite = false, autoExec = false, 
       const own = !rl;
       const iface = rl ?? (await import('node:readline/promises')).createInterface({ input: io.stdin, output: io.stderr });
       try {
+        // Show the actual change/command before asking, not just a path.
+        for (const item of approvalPreview(req, { maxLines: 6 })) {
+          const prefix = item.kind === 'add' ? '+' : item.kind === 'del' ? '-' : item.kind === 'cmd' ? '$' : ' ';
+          io.stderr?.write?.(`  ${prefix} ${item.text}\n`);
+        }
         const target =
           req.tier === 'write'
             ? `write ${req.path} (${req.tool})`
