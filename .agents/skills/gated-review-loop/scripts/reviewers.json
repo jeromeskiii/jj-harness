@@ -1,0 +1,29 @@
+[
+  {
+    "id": "codex",
+    "name": "Codex",
+    "login": "codex|openai",
+    "app": "codex|openai",
+    "trigger": "@codex review",
+    "triggerMatch": "^\\s*@codex(\\s+review)?\\s*$",
+    "autoOnPush": false
+  },
+  {
+    "id": "greptile",
+    "name": "Greptile",
+    "login": "greptile",
+    "app": "greptile",
+    "trigger": "@greptile",
+    "triggerMatch": "^\\s*@greptile(ai)?(\\s+review)?\\s*$",
+    "autoOnPush": false
+  },
+  {
+    "id": "coderabbit",
+    "name": "CodeRabbit",
+    "login": "coderabbit",
+    "app": "coderabbit",
+    "trigger": "@coderabbitai review",
+    "triggerMatch": "^\\s*@coderabbitai\\s+(full\\s+)?(review|resume)\\s*$",
+    "autoOnPush": true
+  }
+]
