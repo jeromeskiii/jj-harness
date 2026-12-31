@@ -10,6 +10,7 @@ import {
 import { pendingCheckpoints } from '../session/jj-checkpoints.mjs';
 import { buildMutationEvent } from './mutation-event.mjs';
 import { SYSTEM_PROMPT, CACHE_BREAKPOINTS, PROMPT_TEMPLATE_VERSION } from './prompts.mjs';
+import { createTask, PermissionError } from './skill-gateway.mjs';
 
 function sanitizeId(id) {
   return String(id).replace(/[^A-Za-z0-9_.-]/g, '_');
@@ -25,6 +26,7 @@ export function createHooks({
   config,
   redactor,
   llm,
+  skillGateway = null,
 }) {
   let pendingDelta = null;
   let mutatedSinceVerify = false;
@@ -153,6 +155,27 @@ export function createHooks({
     return true;
   }
 
+  // Skill gateway (opt-in): the task is the newest user input plus trusted policy defaults, so
+  // exposure and per-call authorization are recomputed from the same inputs on every call.
+  function currentGate() {
+    if (!skillGateway) return null;
+    const objective = session.lastOfType('user/input')?.data?.text ?? '';
+    const task = createTask({
+      objective,
+      risk: skillGateway.risk,
+      capabilities: skillGateway.taskDefaults.capabilities,
+      metadata: skillGateway.taskDefaults.metadata,
+    });
+    return { task, activations: skillGateway.gateway.catalog.activate(task) };
+  }
+
+  function exposedDefinitions() {
+    const gate = currentGate();
+    if (!gate) return tools.definitions();
+    const allowed = skillGateway.gateway.exposedTools(gate.activations, gate.task);
+    return tools.definitions().filter((def) => allowed.has(def.name));
+  }
+
   function ensureSystemEvent() {
     if (session.find('system').length > 0) return;
     const toolsHash = toolsFingerprint(tools.definitions());
@@ -209,7 +232,8 @@ export function createHooks({
         messages = deriveMessages(session.entries());
       }
 
-      const toolsHash = toolsFingerprint(tools.definitions());
+      const stepTools = exposedDefinitions();
+      const toolsHash = toolsFingerprint(stepTools);
       const systemMsg = messages.find((m) => m.role === 'system');
       const systemText = systemMsg?.content ?? '';
       const prefixHash = sha256Hex(
@@ -250,7 +274,7 @@ export function createHooks({
       });
       return {
         messages,
-        tools: tools.definitions(),
+        tools: stepTools,
         payloadHash,
         requestHash,
         toolsHash,
@@ -260,6 +284,33 @@ export function createHooks({
 
     // beforeTool — every side effect passes exactly one gate (permission policy object).
     beforeTool: async (ctx = {}) => {
+      const gate = currentGate();
+      if (gate) {
+        const name = ctx.toolDef?.name ?? ctx.call?.name;
+        try {
+          skillGateway.gateway.authorize(
+            { name, arguments: ctx.args ?? {}, confirmed: skillGateway.confirmed === true },
+            gate.task,
+            gate.activations,
+          );
+        } catch (err) {
+          if (!(err instanceof PermissionError)) throw err;
+          session.append('permission/decision', {
+            tool: name,
+            tier: ctx.toolDef?.tier ?? 'process',
+            toolCallId: ctx.toolCallId ?? ctx.call?.id,
+            decision: 'deny',
+            reason: 'skill_gateway',
+            message: err.message,
+          });
+          return {
+            allowed: false,
+            decision: 'deny',
+            reason: 'skill_gateway',
+            error: { code: err.code, message: err.message },
+          };
+        }
+      }
       const decision = await permissions.evaluate({
         toolDef: ctx.toolDef,
         tool: ctx.call?.name,
