@@ -1,0 +1,50 @@
+{
+  "task": { "skills": [], "skill_tags": [], "capabilities": [] },
+  "skills": [
+    {
+      "name": "editor",
+      "tools": ["fs_write", "fs_edit"],
+      "triggers": ["edit", "write", "create", "fix", "implement", "refactor", "rename"],
+      "minRisk": "MEDIUM"
+    },
+    {
+      "name": "jj_history",
+      "tools": ["jj_describe", "jj_checkpoint", "jj_undo"],
+      "triggers": ["describe", "checkpoint", "undo", "rollback", "revert"],
+      "minRisk": "MEDIUM"
+    },
+    {
+      "name": "gated_review_loop",
+      "tools": ["process_exec"],
+      "triggers": [
+        "gated review",
+        "gated review loop",
+        "review loop",
+        "pull request",
+        "pr review",
+        "reviewer",
+        "reviewers",
+        "greptile",
+        "coderabbit",
+        "rate limited"
+      ],
+      "minRisk": "MEDIUM"
+    }
+  ],
+  "tools": [
+    { "name": "fs_read", "baseline": true },
+    { "name": "fs_glob", "baseline": true },
+    { "name": "fs_grep", "baseline": true },
+    { "name": "jj_status", "baseline": true },
+    { "name": "jj_diff", "baseline": true },
+    { "name": "jj_log", "baseline": true },
+    { "name": "jj_show", "baseline": true },
+    { "name": "jj_conflict_hunks", "baseline": true },
+    { "name": "fs_write", "minRisk": "MEDIUM", "requireStringArgs": ["path"] },
+    { "name": "fs_edit", "minRisk": "MEDIUM", "requireStringArgs": ["path"] },
+    { "name": "jj_describe", "minRisk": "MEDIUM" },
+    { "name": "jj_checkpoint", "minRisk": "MEDIUM" },
+    { "name": "jj_undo", "minRisk": "MEDIUM", "requiresConfirmation": true },
+    { "name": "process_exec", "minRisk": "MEDIUM" }
+  ]
+}
