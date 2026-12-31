@@ -1,0 +1,4 @@
+interface:
+  display_name: "Gated Review Loop"
+  short_description: "Gate PR reviews across Codex, Greptile, CodeRabbit, or any bot reviewer"
+  default_prompt: "Use $gated-review-loop with the latest available Sol/medium controller and latest available Luna/xhigh subagents: snapshot which reviewers are active or in progress on the PR, collect every initial review, converge with the iteration reviewer, then apply the final gate across the remaining reviewers."
