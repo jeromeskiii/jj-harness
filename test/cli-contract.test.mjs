@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { makeTempDir } from './tmp-helper.mjs';
+import { SessionLog } from '../src/session/log.mjs';
 import { main } from '../src/cli/main.mjs';
 
 function captureIo() {
@@ -32,6 +33,8 @@ test('cli --help lists live run flags that the parser already accepts', async ()
     '--docker-image',
     '--max-continuations',
     '--skip-repair',
+    '--limit',
+    '-h, --help',
   ]) {
     assert.match(help, new RegExp(flag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), flag);
   }
@@ -135,5 +138,75 @@ test('smoke reports the live LLM error instead of an empty got string', async ()
     assert.equal(typeof report.sessionPath, 'string');
   } finally {
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('cli -h aliases --help without masking unknown options or literal -- prompts', async () => {
+  for (const argv of [['-h'], ['run', '-h'], ['sessions', '-h']]) {
+    const cap = captureIo();
+    assert.equal(await main(argv, cap.io), 0, argv.join(' '));
+    assert.match(cap.stdoutText(), /Usage:/);
+  }
+  const bogus = captureIo();
+  assert.equal(await main(['run', '-h', '--bogus'], bogus.io), 2);
+  assert.match(bogus.stderrText(), /unknown option --bogus/);
+
+  const ws = makeTempDir('jjh-literal-h-');
+  const literal = captureIo();
+  const exit = await main(
+    ['run', '--provider', 'mock', '--workspace', ws, '--session-dir', join(ws, 'sessions'), '--', '-h'],
+    literal.io,
+  );
+  assert.equal(exit, 0, literal.stderrText());
+  assert.equal(literal.stdoutText().trim(), 'ok');
+});
+
+test('sessions list defaults to 20 entries and honors --limit (including 0 for all)', async () => {
+  const dir = makeTempDir('jjh-sessions-limit-');
+  const baseTime = Date.parse('2026-12-01T00:00:00.000Z');
+  for (let i = 0; i < 25; i++) {
+    const path = join(dir, `s-${String(i).padStart(2, '0')}.jsonl`);
+    const log = SessionLog.create({
+      path,
+      workspaceRoot: '/ws',
+      now: () => new Date(baseTime + i * 60_000),
+      redact: (v) => v,
+    });
+    log.append('user/input', { text: `hi ${i}` });
+    log.seal();
+  }
+
+  const defJson = captureIo();
+  assert.equal(await main(['sessions', 'list', '--session-dir', dir, '--json'], defJson.io), 0);
+  const defParsed = JSON.parse(defJson.stdoutText());
+  assert.equal(defParsed.total, 25);
+  assert.equal(defParsed.limit, 20);
+  assert.equal(defParsed.truncated, true);
+  assert.equal(defParsed.sessions.length, 20);
+  assert.equal(defParsed.sessions[0].file, 's-24.jsonl');
+
+  const defHuman = captureIo();
+  assert.equal(await main(['sessions', 'list', '--session-dir', dir], defHuman.io), 0);
+  const humanLines = defHuman.stdoutText().trim().split('\n');
+  assert.equal(humanLines.length, 21);
+  assert.match(humanLines.at(-1), /showing 20 of 25 sessions.*--limit 0/);
+
+  const custom = captureIo();
+  assert.equal(await main(['sessions', 'list', '--session-dir', dir, '--limit', '5', '--json'], custom.io), 0);
+  const customParsed = JSON.parse(custom.stdoutText());
+  assert.equal(customParsed.sessions.length, 5);
+  assert.equal(customParsed.truncated, true);
+
+  const all = captureIo();
+  assert.equal(await main(['sessions', 'list', '--session-dir', dir, '--limit', '0', '--json'], all.io), 0);
+  const allParsed = JSON.parse(all.stdoutText());
+  assert.equal(allParsed.sessions.length, 25);
+  assert.equal(allParsed.limit, null);
+  assert.equal(allParsed.truncated, false);
+
+  for (const bad of ['-1', '1.5', 'nope']) {
+    const cap = captureIo();
+    assert.equal(await main(['sessions', 'list', '--session-dir', dir, '--limit', bad], cap.io), 2, bad);
+    assert.match(cap.stderrText(), /--limit|expected number/);
   }
 });

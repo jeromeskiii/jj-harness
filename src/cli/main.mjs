@@ -43,7 +43,7 @@ function classifyRunExit(result) {
 
 // One catalog feeds the parser and --help so a new flag cannot land undocumented.
 const CLI_OPTIONS = [
-  { name: 'help', kind: 'boolean' },
+  { name: 'help', alias: 'h', kind: 'boolean', help: 'Show this help' },
   { name: 'version', kind: 'boolean' },
   { name: 'workspace', kind: 'value', arg: '<dir>', help: 'Confined workspace root (default cwd)' },
   { name: 'provider', kind: 'value', arg: 'mock|replay|openai|anthropic|venice', help: 'Required for run/chat/tui; openai/anthropic/venice also need an API key' },
@@ -99,6 +99,7 @@ const CLI_OPTIONS = [
   { name: 'out', kind: 'value', arg: '<file>', help: 'scrub: write the scrubbed session here' },
   { name: 'now', kind: 'value', arg: '<iso>', help: 'Override the current time for scrub/sessions' },
   { name: 'older-than', kind: 'value', arg: '<days>', help: 'sessions list: only sessions older than this many days' },
+  { name: 'limit', kind: 'value', arg: '<n>', help: 'sessions list: max sessions to show (default 20; 0 for all)' },
   { name: 'apply', kind: 'boolean', help: 'sessions prune: write changes (default is a dry run)' },
   { name: 'include-unsealed', kind: 'boolean', help: 'sessions prune: also consider unsealed sessions' },
 ];
@@ -111,7 +112,8 @@ const PROVIDERS = new Set(['mock', 'replay', 'openai', 'anthropic', 'venice']);
 const LIVE_SMOKE_PROVIDERS = new Set(['openai', 'anthropic', 'venice']);
 
 function formatOptionHelp(opt) {
-  const flag = opt.arg ? `--${opt.name} ${opt.arg}` : `--${opt.name}`;
+  const names = opt.alias ? `-${opt.alias}, --${opt.name}` : `--${opt.name}`;
+  const flag = opt.arg ? `${names} ${opt.arg}` : names;
   const padded = flag.length >= 24 ? `${flag} ` : flag.padEnd(24);
   return `  ${padded}${opt.help}`;
 }
@@ -127,7 +129,7 @@ Usage:
   jjh replay --fixture <file> [options]   Deterministic offline replay + validator
   jjh validate <session.jsonl> [--json]   Replay-validate a session log
   jjh scrub <session.jsonl> [--out f] [--now ISO] [--retention policy.json] [--json]
-  jjh sessions list [--older-than <days>] [--workspace <dir>] [--session-dir <dir>] [--json]
+  jjh sessions list [--limit <n>] [--older-than <days>] [--workspace <dir>] [--session-dir <dir>] [--json]
   jjh sessions inspect <id|path> [--json] Header, event counts, tool usage, validation
   jjh sessions validate [--json]          Replay-validate every session in the session dir
   jjh sessions prune [--apply] [--include-unsealed] [--retention f] [--now ISO] [--json]
@@ -212,6 +214,10 @@ export function parseArgs(argv) {
       Object.defineProperty(options, 'literalFrom', { value: options._.length, enumerable: false });
       options._.push(...argv.slice(i + 1));
       break;
+    }
+    if (arg === '-h') {
+      options.help = true;
+      continue;
     }
     if (!arg.startsWith('--')) {
       options._.push(arg);
@@ -562,17 +568,34 @@ function sessionsCommand(opts, io) {
     switch (action) {
       case 'list': {
         const olderThanDays = opts['older-than'] === undefined ? undefined : num(opts['older-than']);
+        const limit = opts.limit === undefined ? 20 : num(opts.limit);
+        if (!Number.isInteger(limit) || limit < 0) {
+          throw new CliError('--limit must be a non-negative integer (0 for all)');
+        }
         const rows = listSessions(dir, {
           olderThanDays,
           workspaceRoot: typeof opts.workspace === 'string' ? opts.workspace : undefined,
           now,
         });
-        if (opts.json) writeLine(io, JSON.stringify({ dir, sessions: rows }));
-        else if (rows.length === 0) writeLine(io, `no sessions in ${dir}`);
-        else {
-          for (const r of rows) {
+        const shown = limit === 0 ? rows : rows.slice(0, limit);
+        const truncated = shown.length < rows.length;
+        if (opts.json) {
+          writeLine(io, JSON.stringify({
+            dir,
+            total: rows.length,
+            limit: limit === 0 ? null : limit,
+            truncated,
+            sessions: shown,
+          }));
+        } else if (rows.length === 0) {
+          writeLine(io, `no sessions in ${dir}`);
+        } else {
+          for (const r of shown) {
             if (r.error) writeLine(io, `${pad(r.file, 44)} ERROR ${r.error}`);
             else writeLine(io, `${pad(r.sessionId, 38)} ${pad(r.createdAt, 25)} ${pad(r.sealed ? 'sealed' : 'open', 7)} ${pad(`${r.events} ev`, 8)} ${r.model}${r.pinned ? ' pinned' : ''}`);
+          }
+          if (truncated) {
+            writeLine(io, `showing ${shown.length} of ${rows.length} sessions (use --limit 0 to show all)`);
           }
         }
         return EXIT.OK;

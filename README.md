@@ -16,8 +16,8 @@ node src/cli/main.mjs replay --fixture fixtures/week1-hello.jsonl --workspace /t
 node src/cli/main.mjs validate ~/.jjh/sessions/<session-id>.jsonl
 node src/cli/main.mjs scrub ~/.jjh/sessions/<session-id>.jsonl --now 2027-12-18T00:00:00Z --out scrubbed.jsonl
 
-# Manage everything under ~/.jjh/sessions/ (prune is a dry run until --apply)
-node src/cli/main.mjs sessions list --older-than 30
+# Manage everything under ~/.jjh/sessions/ (list defaults to 20 newest; --limit 0 shows all; prune is a dry run until --apply)
+node src/cli/main.mjs sessions list --older-than 30 --limit 20
 node src/cli/main.mjs sessions inspect <session-id>
 node src/cli/main.mjs sessions validate
 node src/cli/main.mjs sessions prune --apply
