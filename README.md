@@ -62,11 +62,14 @@ JJH_API_KEY=... node src/cli/main.mjs tui --provider openai --workspace . --yes
 | One live turn (venice) | `JJH_API_KEY=… node src/cli/main.mjs run "Summarize README.md" --provider venice --workspace . --yes` |
 | Interactive REPL | `JJH_API_KEY=… node src/cli/main.mjs chat --provider venice --workspace . --yes` |
 | Full-screen TUI | `JJH_API_KEY=… node src/cli/main.mjs tui --provider venice --workspace . --yes` |
+| REPL on Venice when `JJH_API_KEY` holds another provider's key | `env -u JJH_API_KEY node src/cli/main.mjs chat --provider venice --workspace .` |
 | Validate a session | `node src/cli/main.mjs validate ~/.jjh/sessions/<id>.jsonl` |
 | List / prune sessions | `node src/cli/main.mjs sessions list --older-than 30` · `sessions prune --apply` |
 | Live smoke (release gate) | `npm run smoke` |
 | Build release | `npm run build` |
 | Build Go TUI | `npm run tui:build` · `npm run tui:test` |
+
+**API key precedence:** an explicit `apiKey` option wins, then `JJH_API_KEY`, then the provider key (`VENICE_API_KEY`, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`). `JJH_API_KEY` applies to every provider. If it holds a key for a different provider, e.g. an `sk-` OpenAI key while using `--provider venice`, the provider rejects it with `LLM_AUTH_ERROR: auth failed (401)`. Fix: unset `JJH_API_KEY` for the call (`env -u JJH_API_KEY node src/cli/main.mjs ...`) or export the right key. Run `doctor --provider venice --online` to validate the key against the provider.
 
 ### `jjh tui`
 
