@@ -101,10 +101,10 @@ export function createRuntime(options = {}) {
   if ((config.provider === 'openai' || config.provider === 'anthropic' || config.provider === 'venice') && !config.apiKey && !options.fetchImpl) {
     const names =
       config.provider === 'anthropic'
-        ? 'JJH_API_KEY or ANTHROPIC_API_KEY'
+        ? 'ANTHROPIC_API_KEY or JJH_API_KEY'
         : config.provider === 'venice'
-          ? 'JJH_API_KEY or VENICE_API_KEY'
-          : 'JJH_API_KEY or OPENAI_API_KEY';
+          ? 'VENICE_API_KEY or JJH_API_KEY'
+          : 'OPENAI_API_KEY or JJH_API_KEY';
     throw Object.assign(new Error(`${config.provider} provider requires an API key (${names}, or --api-key)`), {
       code: 'API_KEY_REQUIRED',
     });

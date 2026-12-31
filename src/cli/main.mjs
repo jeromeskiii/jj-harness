@@ -68,7 +68,7 @@ const CLI_OPTIONS = [
   { name: 'provider', kind: 'value', arg: 'mock|replay|openai|anthropic|venice', help: 'Required for run/chat/tui (or set JJH_PROVIDER / jjh config set provider)' },
   { name: 'model', kind: 'value', arg: '<id>', help: 'Model id (or JJH_MODEL). Anthropic has no default' },
   { name: 'base-url', kind: 'value', arg: '<url>', help: 'LLM endpoint override (or JJH_BASE_URL)' },
-  { name: 'api-key', kind: 'value', arg: '<key>', help: 'API key. Prefer env vars; a CLI value can leak into process lists' },
+  { name: 'api-key', kind: 'value', arg: '<key>', help: 'API key (overrides provider env var and JJH_API_KEY; prefer env vars)' },
   { name: 'headroom-url', kind: 'value', arg: '<url>', help: 'Optional Headroom proxy URL (or JJH_HEADROOM_URL); routes LLM baseUrl through the proxy' },
   { name: 'fixture', kind: 'value', arg: '<file>', help: 'Fixture for replay' },
   { name: 'script', kind: 'value', arg: '<json>', help: 'Scripted mock responses' },
@@ -1071,10 +1071,10 @@ async function smokeCommand(opts, io) {
   if (!cfg.apiKey) {
     const names =
       provider === 'anthropic'
-        ? 'JJH_API_KEY or ANTHROPIC_API_KEY'
+        ? 'ANTHROPIC_API_KEY or JJH_API_KEY'
         : provider === 'venice'
-          ? 'JJH_API_KEY or VENICE_API_KEY'
-          : 'JJH_API_KEY or OPENAI_API_KEY';
+          ? 'VENICE_API_KEY or JJH_API_KEY'
+          : 'OPENAI_API_KEY or JJH_API_KEY';
     throw new CliError(`live smoke requires ${names}`);
   }
   const nonce = `SMOKE-${randomUUID().slice(0, 8)}`;

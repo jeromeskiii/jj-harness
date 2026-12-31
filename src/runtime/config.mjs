@@ -136,7 +136,7 @@ const SECRET_CONFIG_KEYS = new Set(['apiKey', 'api-key', 'api_key', 'token', 'se
 export function validateUserConfigEntry(key, value) {
   if (SECRET_CONFIG_KEYS.has(key)) {
     throw new ConfigError(
-      `${key} cannot be stored in config.json; use environment variables (JJH_API_KEY, VENICE_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY)`,
+      `${key} cannot be stored in config.json; use environment variables (VENICE_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or JJH_API_KEY)`,
     );
   }
   if (!USER_CONFIG_KEYS.has(key)) {
@@ -242,18 +242,27 @@ export class Config {
     const provider = options.provider ?? env.JJH_PROVIDER?.trim() ?? userConfig.provider ?? 'mock';
     const anthropic = provider === 'anthropic';
     const venice = provider === 'venice';
-    // Provider key env var and base URL; JJH_API_KEY always wins over the provider-specific name.
+    // Provider key env var and base URL; the provider-specific key wins over the generic JJH_API_KEY fallback.
     const providerKeyEnv = anthropic ? 'ANTHROPIC_API_KEY' : venice ? 'VENICE_API_KEY' : 'OPENAI_API_KEY';
-    // An exported-but-empty variable (JJH_API_KEY=) is unset, so it falls through to the provider key.
+    // An exported-but-empty variable (e.g. VENICE_API_KEY=) is unset, so it falls through to JJH_API_KEY.
     // An explicit empty option stays empty and is rejected by the missing-key guard instead.
     const envKey = (name) => (env[name]?.trim() ? env[name] : undefined);
     // A whitespace-only explicit key is as good as no key: normalise it to '' (still not falling through to env).
     const explicitKey = typeof options.apiKey === 'string' && !options.apiKey.trim() ? '' : options.apiKey;
-    const apiKey =
-      explicitKey ??
-      envKey('JJH_API_KEY') ??
-      envKey(providerKeyEnv) ??
-      null;
+    const providerKey = envKey(providerKeyEnv);
+    const genericKey = envKey('JJH_API_KEY');
+    let apiKey = null;
+    let apiKeySource = null;
+    if (explicitKey !== undefined) {
+      apiKey = explicitKey;
+      apiKeySource = explicitKey ? '--api-key' : null;
+    } else if (providerKey !== undefined) {
+      apiKey = providerKey;
+      apiKeySource = providerKeyEnv;
+    } else if (genericKey !== undefined) {
+      apiKey = genericKey;
+      apiKeySource = 'JJH_API_KEY';
+    }
     const normaliseHeadroom = (value) => {
       const trimmed = typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '';
       return trimmed || null;
@@ -319,6 +328,7 @@ export class Config {
       model,
       provider,
       apiKey,
+      apiKeySource,
       baseUrl,
       headroomUrl,
       jjBin,
