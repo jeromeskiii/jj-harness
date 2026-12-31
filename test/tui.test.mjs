@@ -296,8 +296,14 @@ test('jjh tui: refuses non-TTY stdio and missing --provider with usage exit 2', 
     stdout: new FakeOutput(),
     stderr: { write: (s) => err2.push(s) },
   };
-  assert.equal(await main(['tui'], errIo), 2);
-  assert.match(err2.join(''), /missing --provider/);
+  const savedProvider = process.env.JJH_PROVIDER;
+  delete process.env.JJH_PROVIDER;
+  try {
+    assert.equal(await main(['tui', '--config', 'none'], errIo), 2);
+    assert.match(err2.join(''), /missing --provider/);
+  } finally {
+    if (savedProvider !== undefined) process.env.JJH_PROVIDER = savedProvider;
+  }
 });
 
 test('tui reducer: llm/retry clears stale draft and turn/end deduplicates llm/error', () => {

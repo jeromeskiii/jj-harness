@@ -74,14 +74,21 @@ export async function checkApiKey(config, { online = false, fetchImpl = globalTh
   if (config.provider !== 'openai' && config.provider !== 'anthropic' && config.provider !== 'venice') {
     return skip('api-key', `provider ${config.provider} needs no key (pass --provider openai|anthropic|venice to check one)`);
   }
-  if (!config.apiKey) return fail('api-key', `no key for ${config.provider} (set JJH_API_KEY or the provider key)`);
-  if (!online) return ok('api-key', 'present (pass --online to validate it against the provider)');
+  const providerKeyEnv =
+    config.provider === 'anthropic'
+      ? 'ANTHROPIC_API_KEY'
+      : config.provider === 'venice'
+        ? 'VENICE_API_KEY'
+        : 'OPENAI_API_KEY';
+  if (!config.apiKey) return fail('api-key', `no key for ${config.provider} (set ${providerKeyEnv} or JJH_API_KEY)`);
+  const via = config.apiKeySource ? ` (${config.apiKeySource})` : '';
+  if (!online) return ok('api-key', `present${via} (pass --online to validate it against the provider)`);
   const { url, headers } = keyProbe(config);
   try {
     const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
-    if (res.status === 401 || res.status === 403) return fail('api-key', `rejected by ${url} (HTTP ${res.status})`);
-    if (!res.ok) return warn('api-key', `${url} answered HTTP ${res.status}; key not confirmed`);
-    return ok('api-key', `accepted by ${url}`);
+    if (res.status === 401 || res.status === 403) return fail('api-key', `rejected by ${url} (HTTP ${res.status})${via}`);
+    if (!res.ok) return warn('api-key', `${url} answered HTTP ${res.status}; key${via} not confirmed`);
+    return ok('api-key', `accepted by ${url}${via}`);
   } catch (err) {
     return warn('api-key', `could not reach ${url}: ${err.name === 'TimeoutError' ? 'timed out' : err.message}`);
   }

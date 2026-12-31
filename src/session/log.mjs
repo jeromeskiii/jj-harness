@@ -16,13 +16,14 @@ export class SessionLog {
     this._sealed = false;
   }
 
-  static create({ path, workspaceRoot, model = 'mock', pinned = false, toolsHash, sessionId, now, redact }) {
+  static create({ path, workspaceRoot, model = 'mock', pinned = false, toolsHash, sessionId, parentSessionId, now, redact }) {
     const header = {
       type: 'header',
       version: 1,
       deriveVersion: DERIVE_VERSION,
       promptTemplateVersion: PROMPT_TEMPLATE_VERSION,
       sessionId: sessionId ?? randomUUID(),
+      ...(parentSessionId ? { parentSessionId } : {}),
       createdAt: (now ? now() : new Date()).toISOString(),
       workspaceRoot,
       model,

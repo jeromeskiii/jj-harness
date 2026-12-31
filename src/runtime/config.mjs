@@ -1,8 +1,8 @@
 // D2 Config/Secrets seam. Nothing else in src/ reads process.env.
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { RetentionPolicyError, resolveRetentionPolicy } from '../session/retention.mjs';
 
 export const SECRET_PATTERNS = [
@@ -102,45 +102,188 @@ function resolveJjBin(env, explicit, { lenient = false } = {}) {
   return 'jj';
 }
 
+export class ConfigError extends Error {
+  constructor(message, code = 'CONFIG_INVALID') {
+    super(message);
+    this.name = 'ConfigError';
+    this.code = code;
+    this.exit = 2;
+  }
+}
+
+export const USER_CONFIG_PROVIDERS = new Set(['mock', 'replay', 'openai', 'anthropic', 'venice']);
+export const PERMISSION_MODES = new Set(['default', 'acceptEdits', 'plan', 'bypass']);
+export const OUTPUT_FORMATS = new Set(['text', 'json', 'stream-json']);
+const SANDBOXES = new Set(['local', 'docker']);
+const RTK_MODES = new Set(['auto', 'on', 'off']);
+const TUI_ENGINES = new Set(['auto', 'go', 'js']);
+
+export const USER_CONFIG_KEYS = new Set([
+  'provider',
+  'model',
+  'baseUrl',
+  'headroomUrl',
+  'sandbox',
+  'permissionMode',
+  'outputFormat',
+  'sessionDir',
+  'rtk',
+  'tuiEngine',
+]);
+
+const SECRET_CONFIG_KEYS = new Set(['apiKey', 'api-key', 'api_key', 'token', 'secret']);
+
+export function validateUserConfigEntry(key, value) {
+  if (SECRET_CONFIG_KEYS.has(key)) {
+    throw new ConfigError(
+      `${key} cannot be stored in config.json; use environment variables (VENICE_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or JJH_API_KEY)`,
+    );
+  }
+  if (!USER_CONFIG_KEYS.has(key)) {
+    throw new ConfigError(`unknown config key "${key}" (allowed: ${[...USER_CONFIG_KEYS].join(', ')})`);
+  }
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new ConfigError(`config key "${key}" must be a non-empty string`);
+  }
+  const trimmed = value.trim();
+  if (key === 'provider' && !USER_CONFIG_PROVIDERS.has(trimmed)) {
+    throw new ConfigError(`config provider must be one of: ${[...USER_CONFIG_PROVIDERS].join(', ')}`);
+  }
+  if (key === 'permissionMode' && !PERMISSION_MODES.has(trimmed)) {
+    throw new ConfigError(`config permissionMode must be one of: ${[...PERMISSION_MODES].join(', ')}`);
+  }
+  if (key === 'outputFormat' && !OUTPUT_FORMATS.has(trimmed)) {
+    throw new ConfigError(`config outputFormat must be one of: ${[...OUTPUT_FORMATS].join(', ')}`);
+  }
+  if (key === 'sandbox' && !SANDBOXES.has(trimmed)) {
+    throw new ConfigError(`config sandbox must be one of: ${[...SANDBOXES].join(', ')}`);
+  }
+  if (key === 'rtk' && !RTK_MODES.has(trimmed)) {
+    throw new ConfigError(`config rtk must be one of: ${[...RTK_MODES].join(', ')}`);
+  }
+  if (key === 'tuiEngine' && !TUI_ENGINES.has(trimmed)) {
+    throw new ConfigError(`config tuiEngine must be one of: ${[...TUI_ENGINES].join(', ')}`);
+  }
+  return trimmed;
+}
+
+export function resolveConfigPath({ configPath, env } = {}) {
+  if (configPath !== undefined) {
+    if (configPath === null || /^(none|off)$/i.test(String(configPath).trim()) || String(configPath).trim() === '') {
+      return null;
+    }
+    return String(configPath);
+  }
+  const effectiveEnv = env ?? process.env;
+  if (effectiveEnv.JJH_CONFIG !== undefined) {
+    const raw = String(effectiveEnv.JJH_CONFIG).trim();
+    if (!raw || /^(none|off)$/i.test(raw)) return null;
+    return raw;
+  }
+  if (env !== undefined) {
+    return effectiveEnv.HOME ? join(effectiveEnv.HOME, '.jjh', 'config.json') : null;
+  }
+  return join(homedir(), '.jjh', 'config.json');
+}
+
+export function loadUserConfig({ configPath, env } = {}) {
+  const path = resolveConfigPath({ configPath, env });
+  if (!path || !existsSync(path)) return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8'));
+  } catch (err) {
+    throw new ConfigError(`invalid config JSON at ${path}: ${err.message}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new ConfigError(`config at ${path} must be a JSON object`);
+  }
+  const out = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (value === undefined || value === null) continue;
+    out[key] = validateUserConfigEntry(key, value);
+  }
+  return out;
+}
+
+export function saveUserConfig(updates, { configPath, env } = {}) {
+  const path = resolveConfigPath({ configPath, env });
+  if (!path) throw new ConfigError('config file is disabled (--config none or empty JJH_CONFIG)');
+  const current = loadUserConfig({ configPath: path, env });
+  const next = { ...current };
+  for (const [key, value] of Object.entries(updates)) {
+    if (value === undefined || value === null) {
+      if (!USER_CONFIG_KEYS.has(key)) {
+        throw new ConfigError(`unknown config key "${key}" (allowed: ${[...USER_CONFIG_KEYS].join(', ')})`);
+      }
+      delete next[key];
+    } else {
+      next[key] = validateUserConfigEntry(key, value);
+    }
+  }
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(next, null, 2) + '\n', 'utf8');
+  return { path, config: next };
+}
+
+export function resolveDefaultProvider({ configPath, env } = {}) {
+  const effectiveEnv = env ?? process.env;
+  const fromEnv = effectiveEnv.JJH_PROVIDER?.trim();
+  if (fromEnv) return fromEnv;
+  const userConfig = loadUserConfig({ configPath, env });
+  return userConfig.provider ?? null;
+}
+
 export class Config {
   static load(options = {}) {
     const env = options.env ?? process.env;
+    const userConfig = loadUserConfig({ configPath: options.configPath, env: options.env });
     const workspaceRoot = options.workspaceRoot ?? process.cwd();
-    const provider = options.provider ?? 'mock';
+    const provider = options.provider ?? env.JJH_PROVIDER?.trim() ?? userConfig.provider ?? 'mock';
     const anthropic = provider === 'anthropic';
     const venice = provider === 'venice';
-    // Provider key env var and base URL; JJH_API_KEY always wins over the provider-specific name.
+    // Provider key env var and base URL; the provider-specific key wins over the generic JJH_API_KEY fallback.
     const providerKeyEnv = anthropic ? 'ANTHROPIC_API_KEY' : venice ? 'VENICE_API_KEY' : 'OPENAI_API_KEY';
-    // An exported-but-empty variable (JJH_API_KEY=) is unset, so it falls through to the provider key.
+    // An exported-but-empty variable (e.g. VENICE_API_KEY=) is unset, so it falls through to JJH_API_KEY.
     // An explicit empty option stays empty and is rejected by the missing-key guard instead.
     const envKey = (name) => (env[name]?.trim() ? env[name] : undefined);
     // A whitespace-only explicit key is as good as no key: normalise it to '' (still not falling through to env).
     const explicitKey = typeof options.apiKey === 'string' && !options.apiKey.trim() ? '' : options.apiKey;
-    const apiKey =
-      explicitKey ??
-      envKey('JJH_API_KEY') ??
-      envKey(providerKeyEnv) ??
-      null;
+    const providerKey = envKey(providerKeyEnv);
+    const genericKey = envKey('JJH_API_KEY');
+    let apiKey = null;
+    let apiKeySource = null;
+    if (explicitKey !== undefined) {
+      apiKey = explicitKey;
+      apiKeySource = explicitKey ? '--api-key' : null;
+    } else if (providerKey !== undefined) {
+      apiKey = providerKey;
+      apiKeySource = providerKeyEnv;
+    } else if (genericKey !== undefined) {
+      apiKey = genericKey;
+      apiKeySource = 'JJH_API_KEY';
+    }
     const normaliseHeadroom = (value) => {
       const trimmed = typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '';
       return trimmed || null;
     };
     const toHeadroomBase = (url) => (url ? (anthropic || /\/v1$/.test(url) ? url : `${url}/v1`) : null);
     const explicitHeadroomUrl = normaliseHeadroom(options.headroomUrl);
-    const headroomUrl = explicitHeadroomUrl ?? normaliseHeadroom(env.JJH_HEADROOM_URL);
+    const headroomUrl = explicitHeadroomUrl ?? normaliseHeadroom(env.JJH_HEADROOM_URL) ?? normaliseHeadroom(userConfig.headroomUrl);
     const explicitHeadroomBaseUrl = toHeadroomBase(explicitHeadroomUrl);
     const headroomBaseUrl = toHeadroomBase(headroomUrl);
     const baseUrl =
       options.baseUrl ??
       explicitHeadroomBaseUrl ??
       env.JJH_BASE_URL ??
+      userConfig.baseUrl ??
       headroomBaseUrl ??
       (anthropic
         ? env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com'
         : venice
           ? env.VENICE_BASE_URL ?? 'https://api.venice.ai/api/v1'
           : env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1');
-    const model = options.model ?? env.JJH_MODEL ?? (anthropic ? null : venice ? 'deepseek-v4-1-flash-1017-uncensored' : 'gpt-4o-mini');
+    const model = options.model ?? env.JJH_MODEL ?? userConfig.model ?? (anthropic ? null : venice ? 'deepseek-v4-1-flash-1017-uncensored' : 'gpt-4o-mini');
     // Anthropic has no default: a guessed ID can be wrong or retired, so createRuntime requires an explicit one.
     const jjBin = resolveJjBin(env, options.jjBin, { lenient: Boolean(options.lenientJjBin) });
     const allowlistExtra = options.execAllowlist
@@ -185,13 +328,14 @@ export class Config {
       model,
       provider,
       apiKey,
+      apiKeySource,
       baseUrl,
       headroomUrl,
       jjBin,
       allowlist,
       childEnv,
       redactor,
-      sessionDir: options.sessionDir ?? env.JJH_SESSION_DIR ?? join(homedir(), '.jjh', 'sessions'),
+      sessionDir: options.sessionDir ?? env.JJH_SESSION_DIR ?? userConfig.sessionDir ?? join(homedir(), '.jjh', 'sessions'),
       spillDir: options.spillDir ?? join(workspaceRoot, '.jjh', 'spill'),
       instructions,
       skills,
@@ -208,8 +352,11 @@ export class Config {
       goal: options.goal ?? null,
       pinned: Boolean(options.pinned),
       pinnedFiles: options.pinnedFiles ?? [],
-      sandbox: options.sandbox ?? env.JJH_SANDBOX ?? 'local',
-      rtk: parseRtkMode(options.rtk ?? env.JJH_RTK),
+      sandbox: options.sandbox ?? env.JJH_SANDBOX ?? userConfig.sandbox ?? 'local',
+      rtk: parseRtkMode(options.rtk ?? env.JJH_RTK ?? userConfig.rtk),
+      permissionMode: options.permissionMode ?? userConfig.permissionMode ?? 'default',
+      outputFormat: options.outputFormat ?? userConfig.outputFormat ?? 'text',
+      tuiEngine: options.tuiEngine ?? userConfig.tuiEngine ?? 'auto',
       rtkBin: options.rtkBin ?? env.JJH_RTK_BIN ?? 'rtk',
       rtkTimeoutMs: options.rtkTimeoutMs ?? (Number(env.JJH_RTK_TIMEOUT_MS) || 2000),
       dockerImage: options.dockerImage ?? env.JJH_DOCKER_IMAGE ?? 'node:24-alpine',

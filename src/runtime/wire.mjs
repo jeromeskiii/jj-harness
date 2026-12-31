@@ -14,7 +14,7 @@ import { gatewayFromPolicy, parseRisk } from './skill-gateway.mjs';
 import { SYSTEM_PROMPT, PROMPT_TEMPLATE_VERSION } from './prompts.mjs';
 import { SessionLog } from '../session/log.mjs';
 import { repairToolPairing } from '../session/repair.mjs';
-import { toolsFingerprint } from '../session/derive.mjs';
+import { deriveMessages, payloadFingerprint, toolsFingerprint } from '../session/derive.mjs';
 import { createToolRegistry } from '../tools/registry.mjs';
 import { createBuiltinTools } from '../tools/builtin.mjs';
 import { createLoop } from '../loop/loop.mjs';
@@ -101,10 +101,10 @@ export function createRuntime(options = {}) {
   if ((config.provider === 'openai' || config.provider === 'anthropic' || config.provider === 'venice') && !config.apiKey && !options.fetchImpl) {
     const names =
       config.provider === 'anthropic'
-        ? 'JJH_API_KEY or ANTHROPIC_API_KEY'
+        ? 'ANTHROPIC_API_KEY or JJH_API_KEY'
         : config.provider === 'venice'
-          ? 'JJH_API_KEY or VENICE_API_KEY'
-          : 'JJH_API_KEY or OPENAI_API_KEY';
+          ? 'VENICE_API_KEY or JJH_API_KEY'
+          : 'OPENAI_API_KEY or JJH_API_KEY';
     throw Object.assign(new Error(`${config.provider} provider requires an API key (${names}, or --api-key)`), {
       code: 'API_KEY_REQUIRED',
     });
@@ -143,6 +143,30 @@ export function createRuntime(options = {}) {
     skillGateway = { gateway, taskDefaults, risk: parseRisk(options.risk), confirmed: options.gatewayConfirmed === true };
   }
 
+  if (options.resumePath && options.forkFromPath) {
+    throw Object.assign(new Error('cannot pass both resumePath and forkFromPath'), { code: 'CLI_USAGE', exit: 2 });
+  }
+
+  let forkedParent = null;
+  if (options.forkFromPath) {
+    const parent = SessionLog.open({ path: options.forkFromPath, redact: redactor.redact, now: options.now });
+    // Repair a dangling tool call in memory only; never mutate the parent log on disk.
+    const parentCopy = new SessionLog({
+      path: null,
+      header: parent.header,
+      events: parent.events.map((e) => ({ ...e })),
+      redact: redactor.redact,
+      now: options.now ?? (() => new Date().toISOString()),
+    });
+    if (!parent.sealed && !options.skipRepair) repairToolPairing(parentCopy);
+    forkedParent = {
+      sessionId: parent.header.sessionId,
+      path: options.forkFromPath,
+      messages: deriveMessages(parentCopy.entries()),
+      hasInstructions: parent.find('context/instructions').length > 0,
+    };
+  }
+
   const sessionId = options.resumePath
     ? undefined
     : options.sessionId ?? randomUUID();
@@ -165,6 +189,7 @@ export function createRuntime(options = {}) {
       pinned: config.pinned,
       toolsHash,
       sessionId,
+      parentSessionId: forkedParent?.sessionId,
       now: options.now,
       redact: redactor.redact,
     });
@@ -244,6 +269,21 @@ export function createRuntime(options = {}) {
     });
   }
 
+  // Linked continuation (fork): seed derived history via a v1 compaction snapshot so the parent
+  // stays immutable and sealed while the new session validates cleanly under replay.
+  if (forkedParent) {
+    const preMessagesHash = payloadFingerprint(deriveMessages(session.entries()));
+    const postMessagesHash = payloadFingerprint(forkedParent.messages);
+    session.append('compaction', {
+      reason: 'fork',
+      parentSessionId: forkedParent.sessionId,
+      parentSessionPath: forkedParent.path,
+      preMessagesHash,
+      postMessages: forkedParent.messages,
+      postMessagesHash,
+    });
+  }
+
   // Seams (D2) — all side effects go through these, and all are audited into the session log.
   // The confined child HOME is created lazily by the process seam on first spawn, so read-only
   // runs never create directories.
@@ -305,8 +345,8 @@ export function createRuntime(options = {}) {
 
   // Repo instructions (default AGENTS.md): read once through the FS seam and captured as a
   // context/instructions event, so every provider sees the repo's rules from the first step.
-  // Missing files are fine; resume never duplicates the event.
-  if (config.instructions && session.find('context/instructions').length === 0) {
+  // Missing files are fine; resume and fork never duplicate the event.
+  if (config.instructions && !forkedParent?.hasInstructions && session.find('context/instructions').length === 0) {
     try {
       const file = fs.read(config.instructions, { maxBytes: Math.min(config.maxReadBytes, 32768) });
       if (file.content.trim()) {
@@ -327,8 +367,8 @@ export function createRuntime(options = {}) {
 
   // Project skills (default `.agents/skills/*/SKILL.md`): injected as a compact index (name,
   // description, path) after repo instructions; the model reads the matching SKILL.md on demand.
-  // One event per session; resume never duplicates it.
-  if (config.skills) {
+  // One event per session; resume and fork never duplicate it.
+  if (config.skills && !forkedParent?.hasInstructions) {
     const existing = new Set(session.find('context/instructions').map((e) => e.data?.path));
     if (!existing.has(config.skills)) {
       let skillPaths = [];

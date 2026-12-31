@@ -9,6 +9,20 @@ Requires Node 24+ and the `jj` binary. Install `jj` on macOS with `brew install 
 ```sh
 npm test                                  # full suite: all milestones + invariants + Docker sandbox
 
+# Set your default provider once (~/.jjh/config.json; never stores API keys)
+node src/cli/main.mjs config set provider venice
+
+# Claude-style zero-verb usage (once a default provider or JJH_PROVIDER is set)
+node src/cli/main.mjs                                     # open interactive TUI
+node src/cli/main.mjs "Summarize README.md"               # open TUI with an initial prompt
+node src/cli/main.mjs -p "Summarize README.md"            # headless one-shot print & exit
+jj diff | node src/cli/main.mjs -p "Review this diff"     # pipe stdin into headless prompt
+node src/cli/main.mjs -c                                  # continue latest session in this workspace
+node src/cli/main.mjs -c -p "Now add tests"               # headless continuation (auto-forks sealed logs)
+node src/cli/main.mjs -r <id-prefix> --fork-session       # branch from any historical session
+node src/cli/main.mjs -p "Status" --output-format json    # single JSON object (vs --json / stream-json)
+node src/cli/main.mjs -p "Plan refactor" --permission-mode plan   # read-only mode (default|acceptEdits|plan|bypass)
+
 # Deterministic offline replay of the recorded Week-1/2 session (writes hello.txt)
 node src/cli/main.mjs replay --fixture fixtures/week1-hello.jsonl --workspace /tmp/demo --yes --json
 
@@ -27,11 +41,11 @@ node src/cli/main.mjs doctor --provider openai --online
 
 # Live provider (OpenAI-compatible)
 JJH_API_KEY=... node src/cli/main.mjs run "Summarize README.md" --provider openai --workspace . --yes
-# Live provider (Venice AI; OpenAI-compatible, key is JJH_API_KEY or VENICE_API_KEY;
+# Live provider (Venice AI; OpenAI-compatible, key is VENICE_API_KEY or JJH_API_KEY;
 # default model deepseek-v4-1-flash-1017-uncensored, override with --model or JJH_MODEL)
-JJH_API_KEY=... node src/cli/main.mjs run "Summarize README.md" --provider venice --workspace . --yes
-# Live provider (Anthropic Messages; JJH_API_KEY or ANTHROPIC_API_KEY)
-JJH_API_KEY=... node src/cli/main.mjs run "Summarize README.md" --provider anthropic --workspace . --yes
+VENICE_API_KEY=... node src/cli/main.mjs run "Summarize README.md" --provider venice --workspace . --yes
+# Live provider (Anthropic Messages; ANTHROPIC_API_KEY or JJH_API_KEY)
+ANTHROPIC_API_KEY=... node src/cli/main.mjs run "Summarize README.md" --provider anthropic --workspace . --yes
 # Live jj run needs a colocated jj workspace (.jj present). Read-only tools (jj_status,
 # jj_diff, jj_log, jj_show, jj_conflict_hunks) auto-approve; process-tier tools (jj_describe,
 # jj_checkpoint, jj_undo, process_exec) are denied in an unattended run unless --yes or
@@ -62,15 +76,14 @@ JJH_API_KEY=... node src/cli/main.mjs tui --provider openai --workspace . --yes
 | List tools | `node src/cli/main.mjs tools` |
 | One live turn (venice) | `JJH_API_KEY=… node src/cli/main.mjs run "Summarize README.md" --provider venice --workspace . --yes` |
 | Interactive REPL | `JJH_API_KEY=… node src/cli/main.mjs chat --provider venice --workspace . --yes` |
-| Full-screen TUI | `JJH_API_KEY=… node src/cli/main.mjs tui --provider venice --workspace . --yes` |
-| REPL on Venice when `JJH_API_KEY` holds another provider's key | `env -u JJH_API_KEY node src/cli/main.mjs chat --provider venice --workspace .` |
+| Full-screen TUI | `VENICE_API_KEY=… node src/cli/main.mjs tui --provider venice --workspace . --yes` |
 | Validate a session | `node src/cli/main.mjs validate ~/.jjh/sessions/<id>.jsonl` |
 | List / prune sessions | `node src/cli/main.mjs sessions list --older-than 30` · `sessions prune --apply` |
 | Live smoke (release gate) | `npm run smoke` |
 | Build release | `npm run build` |
 | Build Go TUI | `npm run tui:build` · `npm run tui:test` |
 
-**API key precedence:** an explicit `apiKey` option wins, then `JJH_API_KEY`, then the provider key (`VENICE_API_KEY`, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`). `JJH_API_KEY` applies to every provider. If it holds a key for a different provider, e.g. an `sk-` OpenAI key while using `--provider venice`, the provider rejects it with `LLM_AUTH_ERROR: auth failed (401)`. Fix: unset `JJH_API_KEY` for the call (`env -u JJH_API_KEY node src/cli/main.mjs ...`) or export the right key. Run `doctor --provider venice --online` to validate the key against the provider.
+**API key precedence:** an explicit `--api-key` wins, then the provider-specific env var (`VENICE_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY`), then the generic `JJH_API_KEY` fallback. You can keep multiple provider keys exported at once and switch `--provider` freely without `JJH_API_KEY` shadowing them. Run `jjh doctor --provider venice` (add `--online` to validate) to see which env var supplied the key.
 
 ### `jjh tui`
 
@@ -203,7 +216,7 @@ Misconfiguration that used to be ignored now exits 2 (usage) instead of running 
 | `run`/`chat` without `--provider` ran the mock and printed `ok` | exit 2 | add `--provider mock` |
 | Unknown or mistyped options (any command) were dropped | exit 2 `unknown option` | fix or remove the flag |
 | `anthropic` had a guessed default model (`claude-sonnet-5-5`, never verified) | exit 2 `MODEL_REQUIRED`, no session file | pass `--model` or set `JJH_MODEL` (`openai` still defaults to `gpt-4o-mini`) |
-| `openai`/`anthropic` without a key sent `Bearer null`, exit 1 | exit 2 `API_KEY_REQUIRED`, no session file | set `JJH_API_KEY`/`OPENAI_API_KEY`/`ANTHROPIC_API_KEY` or `--api-key`; keyless OpenAI-compatible servers (Ollama, vLLM, llama.cpp via `--base-url`) need any dummy key |
+| `openai`/`anthropic`/`venice` without a key sent `Bearer null`, exit 1 | exit 2 `API_KEY_REQUIRED`, no session file | set `OPENAI_API_KEY`/`ANTHROPIC_API_KEY`/`VENICE_API_KEY`, `JJH_API_KEY`, or `--api-key`; keyless OpenAI-compatible servers (Ollama, vLLM, llama.cpp via `--base-url`) need any dummy key |
 | A value option with no value (`--max-steps --yes`, trailing `--api-key`) became `1`/`true` | exit 2 `--name requires a value` | pass a value |
 | Empty `--verify-argv`, `--exec-allowlist` or `--script` was treated as unset (verification skipped, default allowlist) | exit 2 `requires a non-empty value` | guard empty shell variables before passing them |
 | `--verify-argv` such as `null`, `[]` or `0` was ignored | exit 2 | pass a JSON array of non-empty strings or a plain command |

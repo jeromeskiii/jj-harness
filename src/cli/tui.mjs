@@ -379,6 +379,28 @@ export function ingestEvent(view, event) {
       view.usage.output += data.outputTokens ?? 0;
       view.usage.cacheRead += data.cacheReadTokens ?? 0;
       break;
+    case 'compaction':
+      if (data.reason === 'fork' && Array.isArray(data.postMessages)) {
+        const shortParent = String(data.parentSessionId ?? '').slice(0, 8);
+        view.blocks.push({
+          role: 'info',
+          text: `continued from session ${shortParent || 'previous'} (${data.postMessages.length} messages)`,
+        });
+        for (const msg of data.postMessages) {
+          if (
+            msg.role === 'user' &&
+            typeof msg.content === 'string' &&
+            !msg.content.startsWith('<repo_instructions') &&
+            !msg.content.startsWith('<pinned_file') &&
+            !msg.content.startsWith('<context_delta')
+          ) {
+            view.blocks.push({ role: 'user', text: msg.content });
+          } else if (msg.role === 'assistant' && msg.content) {
+            view.blocks.push({ role: 'assistant', text: String(msg.content) });
+          }
+        }
+      }
+      break;
     case 'turn/end':
       view.stopReason = data.reason ?? null;
       if (data.error && data.error.code !== view.lastErrorCode) {
@@ -656,9 +678,15 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     });
 
   if (!runtime) {
+    const mode = opts['permission-mode'] ?? options.permissionMode ?? 'default';
     options.approvalPrompt = async (req) => {
-      if (req.tier === 'write' && (opts.yes || opts['auto-write'])) return 'allow_tool';
-      if ((req.tier === 'process' || req.tier === 'network') && (opts.yes || opts['auto-exec'])) return 'allow_once';
+      if (mode === 'plan') return 'deny';
+      if (req.tier === 'write' && (opts.yes || opts['auto-write'] || mode === 'bypass' || mode === 'acceptEdits')) {
+        return 'allow_tool';
+      }
+      if ((req.tier === 'process' || req.tier === 'network') && (opts.yes || opts['auto-exec'] || mode === 'bypass')) {
+        return 'allow_once';
+      }
       return askApproval(req);
     };
     options.onStreamDelta = (delta) => {
@@ -917,6 +945,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
   }, 90);
   timer.unref?.();
   render();
+  if (options.initialPrompt) submit(options.initialPrompt);
 
   try {
     return await exited;

@@ -318,9 +318,15 @@ export async function runGoTui({
 
   let runtime = injected;
   if (!runtime) {
+    const mode = opts['permission-mode'] ?? options.permissionMode ?? 'default';
     options.approvalPrompt = async (req) => {
-      if (req.tier === 'write' && (opts.yes || opts['auto-write'])) return 'allow_tool';
-      if ((req.tier === 'process' || req.tier === 'network') && (opts.yes || opts['auto-exec'])) return 'allow_once';
+      if (mode === 'plan') return 'deny';
+      if (req.tier === 'write' && (opts.yes || opts['auto-write'] || mode === 'bypass' || mode === 'acceptEdits')) {
+        return 'allow_tool';
+      }
+      if ((req.tier === 'process' || req.tier === 'network') && (opts.yes || opts['auto-exec'] || mode === 'bypass')) {
+        return 'allow_once';
+      }
       return new Promise((resolve) => {
         pendingApproval = { req, resolve };
         flushSnapshot();
@@ -581,6 +587,7 @@ export async function runGoTui({
   });
 
   flushSnapshot();
+  if (options.initialPrompt) submit(options.initialPrompt);
 
   try {
     return await exited;
