@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { captureFrames, VIEWPORTS } from './capture.mjs';
 import { scanSpacingTree } from './spacing-scale.mjs';
@@ -33,29 +33,38 @@ export function fixtureDriver() {
 }
 
 export function resolveSliceRoute(route) {
-  return route === SLICE_ROUTE ? join(SLICE_ROOT, 'index.html') : null;
+  return route === SLICE_ROUTE ? pathToFileURL(join(SLICE_ROOT, 'index.html')).href : null;
 }
 
 export function frameHash(frame) {
   return createHash('sha256').update(frame.png).digest('hex');
 }
 
-export async function runFixtureSuite() {
+export async function runFixtureSuite({ driver = fixtureDriver() } = {}) {
   const scan = scanSpacingTree({ root: SLICE_ROOT, rev: 'fixture' });
   const capture = await captureFrames({
     routes: [SLICE_ROUTE],
     resolveRoute: resolveSliceRoute,
-    driver: fixtureDriver(),
+    driver,
   });
-  const golden = VIEWPORTS.map((viewport) => ({
-    route: SLICE_ROUTE,
-    viewport,
-    sha256: frameHash({ png: Buffer.from(`golden:${SLICE_ROUTE}:${viewport}`) }),
-  }));
+  const golden = loadGoldenFrames();
+  if (capture.error) throw new Error(`fixture capture failed: ${capture.error.message}`);
+  if (golden.route !== SLICE_ROUTE || golden.frames.length !== VIEWPORTS.length ||
+      capture.frames.length !== VIEWPORTS.length) {
+    throw new Error('golden frame set mismatch');
+  }
+  for (const [i, frame] of capture.frames.entries()) {
+    const expected = golden.frames[i];
+    if (frame.route !== SLICE_ROUTE || frame.viewport !== VIEWPORTS[i] ||
+        expected.route !== frame.route || expected.viewport !== frame.viewport ||
+        expected.sha256 !== frameHash(frame)) {
+      throw new Error(`golden mismatch for ${frame.route} at ${frame.viewport}px`);
+    }
+  }
   return {
     scan,
     capture,
-    golden,
+    golden: golden.frames,
     stats: {
       'spacing-scale': {
         runs: 1,

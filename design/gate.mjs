@@ -67,17 +67,12 @@ export async function runGate({
   }
 
   if (tierNeedsCapture(tier)) {
-    if (!routes.length) {
-      unresolved.push('(none)');
-      error = { stage: 'route-resolution', message: 'no adapter-resolved routes' };
-    } else {
-      const captured = await captureFrames({ routes, resolveRoute, driver });
-      frames = captured.frames;
-      a11y = captured.a11y;
-      if (captured.error) error = captured.error;
-      if (captured.unresolved?.length) unresolved.push(...captured.unresolved);
-      if (!captured.error && !captured.unresolved?.length) evaluated.push('capture');
-    }
+    const captured = await captureFrames({ routes, resolveRoute, driver });
+    frames = captured.frames;
+    a11y = captured.a11y;
+    if (captured.error) error = captured.error;
+    if (captured.unresolved?.length) unresolved.push(...captured.unresolved);
+    if (!captured.error && !captured.unresolved?.length) evaluated.push('capture');
   }
 
   const report = {
@@ -91,10 +86,15 @@ export async function runGate({
   };
 
   const attemptsNext = [...attempts, digest(report)];
-  const identical = attemptsNext.length >= 2 && sameDigest(attemptsNext.at(-1), attemptsNext.at(-2));
-  const identicalCount = identical
-    ? attemptsNext.filter((item, i, arr) => i > 0 && sameDigest(item, arr[i - 1])).length
-    : 0;
+  // Count only the current run of repeated failures. A pass resets the streak.
+  let identicalCount = 0;
+  if (report.status !== 'pass') {
+    for (let i = attempts.length - 1; i >= 0; i--) {
+      if (!sameDigest(attempts[i], attemptsNext.at(-1))) break;
+      identicalCount++;
+    }
+  }
+  const identical = identicalCount > 0;
 
   let blocked = null;
   if (error?.stage === 'route-resolution' || unresolved.length) {

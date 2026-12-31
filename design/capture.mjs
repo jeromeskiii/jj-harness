@@ -8,7 +8,7 @@ export const SETTLE = Object.freeze({
   fontsReady: true,
 });
 
-export async function loadPinnedPlaywright(importer = (spec) => import(spec)) {
+export async function loadPinnedPlaywright(importer = (spec, options) => import(spec, options)) {
   let playwright;
   try {
     playwright = await importer('playwright');
@@ -18,10 +18,16 @@ export async function loadPinnedPlaywright(importer = (spec) => import(spec)) {
     error.cause = err;
     throw error;
   }
-  const version = playwright?.chromium ? PLAYWRIGHT_PIN : null;
   if (!playwright?.chromium) {
     const error = new Error('playwright chromium API missing');
     error.code = 'PLAYWRIGHT_INVALID';
+    throw error;
+  }
+  const metadata = await importer('playwright/package.json', { with: { type: 'json' } });
+  const version = metadata.default?.version ?? metadata.version;
+  if (version !== PLAYWRIGHT_PIN) {
+    const error = new Error(`expected playwright@${PLAYWRIGHT_PIN}, found ${version}`);
+    error.code = 'PLAYWRIGHT_VERSION';
     throw error;
   }
   return { playwright, version };
@@ -46,8 +52,17 @@ export async function createPlaywrightDriver({ importer } = {}) {
       return page.screenshot({ type: 'png' });
     },
     async a11y(page) {
-      const snapshot = await page.accessibility.snapshot();
-      return flattenAx(snapshot);
+      const session = await page.context().newCDPSession(page);
+      try {
+        const { nodes } = await session.send('Accessibility.getFullAXTree');
+        return nodes.filter(node => !node.ignored).map(node => ({
+          role: node.role?.value ?? '',
+          name: node.name?.value ?? '',
+          focused: node.properties?.some(prop => prop.name === 'focused' && prop.value?.value === true) ?? false,
+        }));
+      } finally {
+        await session.detach();
+      }
     },
     async close(page) {
       await page.close();
@@ -58,56 +73,48 @@ export async function createPlaywrightDriver({ importer } = {}) {
   };
 }
 
-function flattenAx(node, out = []) {
-  if (!node) return out;
-  out.push({
-    role: node.role ?? '',
-    name: node.name ?? '',
-    focused: Boolean(node.focused),
-  });
-  for (const child of node.children ?? []) flattenAx(child, out);
-  return out;
-}
-
 export async function captureFrames({
   routes,
   resolveRoute,
   driver,
   viewports = VIEWPORTS,
 } = {}) {
-  const resolution = resolveRoutes({ routes, resolveRoute });
-  if (!resolution.ok) {
-    return {
-      frames: [],
-      a11y: [],
-      unresolved: resolution.unresolved,
-      error: resolution.error,
-      settle: SETTLE,
-      viewports: [...viewports],
-    };
-  }
-  if (!driver) {
-    return {
-      frames: [],
-      a11y: [],
-      unresolved: [],
-      error: { stage: 'capture', message: 'capture driver missing' },
-      settle: SETTLE,
-      viewports: [...viewports],
-    };
-  }
   const frames = [];
   const a11y = [];
   try {
+    const resolution = resolveRoutes({ routes, resolveRoute });
+    if (!resolution.ok) {
+      return {
+        frames: [],
+        a11y: [],
+        unresolved: resolution.unresolved,
+        error: resolution.error,
+        settle: SETTLE,
+        viewports: [...viewports],
+      };
+    }
+    if (!driver) {
+      return {
+        frames: [],
+        a11y: [],
+        unresolved: [],
+        error: { stage: 'capture', message: 'capture driver missing' },
+        settle: SETTLE,
+        viewports: [...viewports],
+      };
+    }
     for (const { route, target } of resolution.resolved) {
       for (const viewport of viewports) {
         const page = await driver.open({ url: target, viewport, route, settle: SETTLE });
-        const png = await driver.screenshot(page);
-        frames.push({ route, viewport, png });
-        if (typeof driver.a11y === 'function') {
-          a11y.push(...(await driver.a11y(page)));
+        try {
+          const png = await driver.screenshot(page);
+          frames.push({ route, viewport, png });
+          if (typeof driver.a11y === 'function') {
+            a11y.push(...(await driver.a11y(page)));
+          }
+        } finally {
+          await driver.close(page);
         }
-        await driver.close(page);
       }
     }
     return {
@@ -128,7 +135,7 @@ export async function captureFrames({
       viewports: [...viewports],
     };
   } finally {
-    if (typeof driver.dispose === 'function') {
+    if (typeof driver?.dispose === 'function') {
       try {
         await driver.dispose();
       } catch {

@@ -9,6 +9,7 @@ import {
   captureFrames,
   createPlaywrightDriver,
 } from '../design/capture.mjs';
+import { resolveSliceRoute, SLICE_ROUTE } from '../design/eval.mjs';
 import { resolveRoutes } from '../design/routes.mjs';
 
 function mockDriver({ failAt } = {}) {
@@ -101,5 +102,8 @@ test('capture: live Playwright driver is skipped when the package is absent', as
     return;
   }
   const driver = await createPlaywrightDriver();
-  await driver.dispose();
+  const result = await captureFrames({ driver, routes: [SLICE_ROUTE], resolveRoute: resolveSliceRoute });
+  assert.equal(result.error, undefined);
+  assert.equal(result.frames.length, VIEWPORTS.length);
+  assert.ok(result.a11y.some(node => node.role === 'button' && node.name === 'Save'));
 });
