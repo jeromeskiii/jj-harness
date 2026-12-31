@@ -2,6 +2,7 @@
 export async function collectStream(llm, request) {
   const result = {
     text: '',
+    thinking: '',
     toolCalls: [],
     usage: null,
     finishReason: 'stop',
@@ -14,6 +15,9 @@ export async function collectStream(llm, request) {
   for await (const ev of llm.stream(request)) {
     result.deltas.push(ev);
     switch (ev.type) {
+      case 'thinking_delta':
+        result.thinking += ev.text ?? '';
+        break;
       case 'text_delta':
         result.text += ev.text ?? '';
         break;
