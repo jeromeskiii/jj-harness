@@ -3,6 +3,7 @@ import { readdirSync, readFileSync, lstatSync } from 'node:fs';
 import { extname, join, relative } from 'node:path';
 
 import { parse } from '@babel/parser';
+import { parseDocument } from 'htmlparser2';
 
 import { deriveStatus, fingerprint } from './contract.mjs';
 import { FingerprintStore, loadModes, severityFor } from './fingerprint-store.mjs';
@@ -32,13 +33,33 @@ function stripComments(source, lineComments) {
     token => token.startsWith('/*') || (lineComments && token.startsWith('//')) ? ' ' : token);
 }
 
+function* markupDeclarations(source, vue) {
+  const document = parseDocument(source, { recognizeSelfClosing: vue });
+  const pending = [...document.children].reverse();
+  while (pending.length) {
+    const node = pending.pop();
+    if (!node.attribs) continue;
+    if (node.name === 'style') {
+      const preprocessor = /^(scss|sass|less)$/i.test(node.attribs.lang ?? '');
+      const css = node.children.map(child => child.data ?? '').join('');
+      yield* cssDeclarations(css, preprocessor);
+      continue;
+    }
+    for (const [name, value] of Object.entries(node.attribs)) {
+      if (name === 'style') {
+        yield* cssDeclarations(value, false);
+      } else if (vue && /^(?:v-bind)?:style(?:\.|$)/.test(name)) {
+        // Parentheses force an object binding to parse as an expression.
+        yield* declarations('binding.tsx', '(' + value + ')');
+      }
+    }
+    for (let i = node.children.length - 1; i >= 0; i--) pending.push(node.children[i]);
+  }
+}
+
 function* declarations(file, source) {
   if (/\.(html|vue)$/i.test(file)) {
-    const markup = source.replace(/<!--[\s\S]*?-->/g, '');
-    const styles = /<style\b[^>]*>([\s\S]*?)<\/style\s*>|\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
-    for (const match of markup.matchAll(styles)) {
-      yield* cssDeclarations(match[1] ?? match[2] ?? match[3] ?? match[4], false);
-    }
+    yield* markupDeclarations(source, /\.vue$/i.test(file));
     return;
   }
   if (!/\.[jt]sx$/i.test(file)) {
@@ -86,7 +107,10 @@ function* values(node, css = false) {
   if (!node) return;
   switch (node.type) {
     case 'StringLiteral': yield node.value; break;
-    case 'TemplateLiteral': yield templateText(node); break;
+    case 'TemplateLiteral':
+      // scriptDeclarations already scans CSS templates, including nested ones.
+      if (!css) yield templateText(node);
+      break;
     case 'NumericLiteral': if (!css) yield node.value + 'px'; break;
     case 'UnaryExpression':
       if (!css && ['+', '-'].includes(node.operator) && node.argument.type === 'NumericLiteral') {
@@ -134,9 +158,7 @@ function* scriptDeclarations(node, symbol = 'module') {
     const template = node.quasi;
     yield* cssDeclarations(templateText(template), false, symbol);
     for (const expression of template.expressions) {
-      if (!['TaggedTemplateExpression', 'TemplateLiteral'].includes(expression.type)) {
-        for (const css of values(expression, true)) yield* cssDeclarations(css, false, symbol);
-      }
+      for (const css of values(expression, true)) yield* cssDeclarations(css, false, symbol);
       yield* scriptDeclarations(expression, symbol);
     }
     return;

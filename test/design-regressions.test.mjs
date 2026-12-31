@@ -168,3 +168,20 @@ test('plain CSS templates retain declarations and skip partial units', () => {
   const source = 'const card = `margin:23px; gap: 5px${unit};`;';
   assert.deepEqual(scan('card.tsx', source).map(v => v.value), ['23px']);
 });
+
+test('Vue bindings support shorthand, long form, arrays and static attributes', () => {
+  const source = `<div :style="{padding: '23px'}" /><p v-bind:style="[{gap: 9}]" style="margin:7px"/>`;
+  assert.deepEqual(scan('card.vue', source).map(v => v.value), ['23px', '9px', '7px']);
+});
+
+test('Vue preprocessor styles ignore line comments', () => {
+  for (const lang of ['scss', 'less']) {
+    const source = `<style scoped lang="${lang}">.a{ // margin: 23px;\n padding:7px; }</style>`;
+    assert.deepEqual(scan('card.vue', source).map(v => v.value), ['7px']);
+  }
+});
+
+test('nested CSS templates produce one finding per declaration', () => {
+  const source = 'const Box = styled.div`${p => `padding:23px;`}`;';
+  assert.deepEqual(scan('card.tsx', source).map(v => v.value), ['23px']);
+});

@@ -38,7 +38,8 @@
     "@babel/parser": "8.1.9",
     "@vostride/agent-qa-subscription-auth": "0.3.16",
     "agent-qa": "0.3.16",
-    "bla-agents": "3.10.15"
+    "bla-agents": "3.10.15",
+    "htmlparser2": "10.1.0"
   },
   "engines": {
     "node": ">=24.0.0"
