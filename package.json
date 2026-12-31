@@ -1,6 +1,6 @@
 {
   "name": "jj-harness",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "type": "module",
   "description": "Confined coding-agent harness implementing TheHarnesGuide.md, built for Jujutsu (jj) workspaces",
   "license": "MIT",
