@@ -104,6 +104,7 @@ const CLI_OPTIONS = [
   { name: 'session-dir', kind: 'value', arg: '<dir>', group: 'advanced', commands: [...TURN_COMMANDS, 'sessions', 'doctor', 'smoke'], help: 'Session directory (default ~/.jjh/sessions)' },
   { name: 'skip-repair', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Skip crash-safe tool pairing repair on resume' },
   { name: 'no-seal', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Leave the session unsealed so it can be resumed' },
+  { name: 'no-hooks', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Disable user lifecycle hooks (pre-tool, post-tool, on-stop)' },
   { name: 'online', kind: 'boolean', group: 'advanced', commands: ['doctor'], help: 'doctor: validate the API key against the provider' },
   { name: 'out', kind: 'value', arg: '<file>', group: 'advanced', commands: ['scrub'], help: 'scrub: write the scrubbed session here' },
   { name: 'now', kind: 'value', arg: '<iso>', group: 'advanced', commands: ['scrub', 'sessions'], help: 'Override the current time for scrub/sessions' },
@@ -751,6 +752,7 @@ function buildRuntimeOptions(opts, extra = {}) {
     promptTemplateVersion: undefined,
     skipRepair: opts['skip-repair'],
     seal: !opts['no-seal'],
+    hooksEnabled: opts['no-hooks'] ? false : undefined,
     prompt,
     initialPrompt: extra.initialPrompt,
     approvalPrompt: makeApprovalPrompt({
@@ -873,9 +875,15 @@ async function runCommand(opts, io, extra = {}) {
   const controller = new AbortController();
   const onSigInt = () => controller.abort();
   process.once('SIGINT', onSigInt);
+  let effectivePrompt = prompt;
+  if (typeof effectivePrompt === 'string' && effectivePrompt.trim().startsWith('/') && runtime.customCommands?.length) {
+    const { resolveCustomCommand } = await import('../runtime/commands.mjs');
+    const matched = resolveCustomCommand(effectivePrompt, runtime.customCommands);
+    if (matched) effectivePrompt = matched.prompt;
+  }
   let result;
   try {
-    result = await runtime.run({ text: prompt, signal: controller.signal });
+    result = await runtime.run({ text: effectivePrompt, signal: controller.signal });
   } catch (err) {
     if (jsonOutput) {
       writeLine(io, JSON.stringify({ type: 'error', code: err.code ?? 'RUNTIME_ERROR', message: redactText(opts, err.message) }));
@@ -1211,7 +1219,7 @@ async function completionCommand(opts, io) {
   return EXIT.OK;
 }
 
-const CHAT_HELP = `chat commands: /help  /todos [clear]  /land [bookmark] [--remote <r>] [-m <msg>] [--dry-run]  /mcp  /session  /exit  /quit`;
+const CHAT_HELP = `chat commands: /help  /todos [clear]  /land [bookmark] [--remote <r>] [-m <msg>] [--dry-run]  /commands  /mcp  /session  /exit  /quit`;
 
 function isChatExit(line) {
   const cmd = line.trim().toLowerCase();
@@ -1364,6 +1372,34 @@ async function chatCommand(opts, io) {
         prompt();
         continue;
       }
+      if (text === '/commands') {
+        const cmds = runtime.reloadCommands ? runtime.reloadCommands() : (runtime.customCommands ?? []);
+        runtime.customCommands = cmds;
+        if (json) {
+          writeLine(
+            io,
+            JSON.stringify({
+              type: 'commands',
+              commands: cmds.map((c) => ({
+                name: c.name,
+                source: c.source,
+                description: c.description,
+                argumentHint: c.argumentHint,
+                relPath: c.relPath,
+              })),
+            }),
+          );
+        } else if (cmds.length === 0) {
+          writeLine(io, 'no custom commands found (add .jjh/commands/*.md or ~/.jjh/commands/*.md)');
+        } else {
+          for (const c of cmds) {
+            const hint = c.argumentHint ? ` ${c.argumentHint}` : '';
+            writeLine(io, `${c.name}${hint}  [${c.source}]  ${c.description}`);
+          }
+        }
+        prompt();
+        continue;
+      }
       if (text === '/mcp') {
         if (!runtime.mcp) {
           if (json) writeLine(io, JSON.stringify({ type: 'mcp', servers: [] }));
@@ -1394,10 +1430,21 @@ async function chatCommand(opts, io) {
         continue;
       }
       try {
+        let turnText = text;
+        if (text.startsWith('/')) {
+          const { resolveCustomCommand } = await import('../runtime/commands.mjs');
+          const cmds = runtime.reloadCommands ? runtime.reloadCommands() : (runtime.customCommands ?? []);
+          runtime.customCommands = cmds;
+          const matched = resolveCustomCommand(text, cmds);
+          if (matched) {
+            turnText = matched.prompt;
+            if (!json) io.stderr.write(`command ${matched.command.name} (${matched.command.source}: ${matched.command.relPath})\n`);
+          }
+        }
         activeController = new AbortController();
         let result;
         try {
-          result = await runtime.run({ text, seal: false, signal: activeController.signal });
+          result = await runtime.run({ text: turnText, seal: false, signal: activeController.signal });
         } finally {
           activeController = null;
         }

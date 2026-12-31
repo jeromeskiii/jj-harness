@@ -4,6 +4,8 @@ import { spawnSync } from 'node:child_process';
 import { accessSync, constants as fsConstants, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createMcpManager } from './mcp-client.mjs';
+import { loadCustomCommands } from './commands.mjs';
+import { USER_HOOK_EVENTS } from './user-hooks.mjs';
 
 export const MIN_NODE_MAJOR = 24;
 
@@ -121,6 +123,28 @@ export async function checkMcp(config, { managerFactory = createMcpManager } = {
   }
 }
 
+export function checkCommands(config) {
+  const cmds = loadCustomCommands({
+    workspaceRoot: config.workspaceRoot,
+    userCommandsDir: config.userCommandsDir,
+  });
+  if (cmds.length === 0) return skip('commands', 'no custom commands (.jjh/commands/*.md)');
+  const preview = cmds.slice(0, 6).map((c) => c.name).join(', ');
+  const more = cmds.length > 6 ? ` (+${cmds.length - 6} more)` : '';
+  return ok('commands', `${cmds.length} custom command${cmds.length === 1 ? '' : 's'}: ${preview}${more}`);
+}
+
+export function checkHooks(config) {
+  if (config.hooksEnabled === false) return skip('hooks', 'disabled (--no-hooks / JJH_HOOKS=off)');
+  const parts = [];
+  for (const event of USER_HOOK_EVENTS) {
+    const enabled = (config.userHooks?.[event] ?? []).filter((h) => h && !h.disabled);
+    if (enabled.length > 0) parts.push(`${event}=${enabled.length}`);
+  }
+  if (parts.length === 0) return skip('hooks', 'no lifecycle hooks configured');
+  return ok('hooks', parts.join(', '));
+}
+
 /** Run every check. `ok` is false when any check failed; warnings and skips do not fail the run. */
 export async function runDoctor(config, { online = false, run = defaultRun, fetchImpl, nodeVersion } = {}) {
   const checks = [
@@ -132,6 +156,8 @@ export async function runDoctor(config, { online = false, run = defaultRun, fetc
     checkModel(config),
     await checkApiKey(config, { online, fetchImpl }),
     await checkMcp(config),
+    checkCommands(config),
+    checkHooks(config),
   ];
   return { ok: checks.every((c) => c.status !== 'fail'), checks };
 }

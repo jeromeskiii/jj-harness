@@ -30,11 +30,13 @@ export function createHooks({
   mcp = null,
   mcpAllowed = null,
   mcpDisallowed = null,
+  userHooks = null,
 }) {
   let pendingDelta = null;
   let mcpReady = false;
   let mutatedSinceVerify = false;
   let verifyAttempts = 0;
+  let onStopAttempts = 0;
   // Snapshot baseline is scoped per turn; failed attempts are retried on the next mutating tool.
   let baselineOpId = null;
   let turnStartSeq = session.lastSeq;
@@ -47,6 +49,7 @@ export function createHooks({
     turnStartSeq = session.lastSeq;
     mutatedSinceVerify = false;
     verifyAttempts = 0;
+    onStopAttempts = 0;
   }
 
   async function captureJjSnapshot({ toolCallId, tool, signal }) {
@@ -332,6 +335,30 @@ export function createHooks({
         signal: ctx.signal,
         sandbox: config.sandbox,
       });
+      if (decision.allowed && userHooks?.hasHooks('pre-tool')) {
+        const toolName = ctx.toolDef?.name ?? ctx.call?.name;
+        const targetPath = ctx.toolDef?.scope?.(ctx.args ?? {}) ?? ctx.args?.path ?? null;
+        const hookRes = await userHooks.run('pre-tool', { tool: toolName, path: targetPath }, { signal: ctx.signal });
+        if (hookRes.blocked) {
+          session.append('permission/decision', {
+            tool: toolName,
+            tier: ctx.toolDef?.tier ?? 'process',
+            toolCallId: ctx.toolCallId ?? ctx.call?.id,
+            decision: 'deny',
+            reason: 'user_hook',
+            hook: hookRes.hook,
+          });
+          return {
+            allowed: false,
+            decision: 'deny',
+            reason: 'user_hook',
+            error: {
+              code: 'HOOK_BLOCKED',
+              message: hookRes.message || `blocked by pre-tool hook "${hookRes.hook}"`,
+            },
+          };
+        }
+      }
       const mutating = Boolean(
         ctx.toolDef?.mutates || ctx.toolDef?.tier === 'write' || ctx.toolDef?.tier === 'process',
       );
@@ -469,6 +496,22 @@ export function createHooks({
         // Draft boundary: harness emits MutationEvent; it never emits DesignReport.
         session.append('mutation', buildMutationEvent({ session, tool: toolName, path }));
       }
+      if (!ctx.denied && userHooks?.hasHooks('post-tool')) {
+        const hookPath =
+          (ctx.ok && (toolName === 'fs_write' || toolName === 'fs_edit') ? ctx.result?.path : null) ??
+          ctx.toolDef?.scope?.(ctx.args ?? {}) ??
+          ctx.args?.path ??
+          null;
+        const hookRes = await userHooks.run(
+          'post-tool',
+          { tool: toolName, path: hookPath, ok: Boolean(ctx.ok) },
+          { signal: ctx.signal },
+        );
+        if (hookRes.feedback.length > 0) {
+          const note = hookRes.feedback.join('\n');
+          pendingDelta = pendingDelta ? `${pendingDelta}\n${note}` : note;
+        }
+      }
       const ui = ctx.ui ?? tools.renderUi(toolName, ctx.result);
       return { content: delimited, ui, meta, mutated: mutating };
     },
@@ -494,24 +537,36 @@ export function createHooks({
         return { stop: true, reason: 'length' };
       }
 
+      const finalizeStop = async (reason) => {
+        if (userHooks?.hasHooks('on-stop')) {
+          const hookRes = await userHooks.run('on-stop', { stopReason: reason }, { signal: ctx.signal });
+          if (hookRes.blocked && onStopAttempts < (config.maxContinuations ?? 2)) {
+            onStopAttempts++;
+            pendingDelta = hookRes.feedback.join('\n') || `on-stop hook "${hookRes.hook}" blocked completion. Address the issue and finish.`;
+            return { stop: false, reason: 'hook_blocked', hook: hookRes.hook };
+          }
+        }
+        return { stop: true, reason };
+      };
+
       if (config.verifyArgv && mutatedSinceVerify) {
         if (verifyAttempts >= (config.maxContinuations ?? 2)) {
           if (config.rollbackOnVerifyFail && baselineOpId) {
             const rolledBack = await rollbackAfterVerifyFailure({ signal: ctx.signal });
-            return { stop: true, reason: rolledBack ? 'verify_failed_rolled_back' : 'verify_failed_budget' };
+            return finalizeStop(rolledBack ? 'verify_failed_rolled_back' : 'verify_failed_budget');
           }
-          return { stop: true, reason: 'verify_failed_budget' };
+          return finalizeStop('verify_failed_budget');
         }
         verifyAttempts++;
         const { ok, out, error } = await runVerify({ signal: ctx.signal, attempt: verifyAttempts });
         if (ok) {
           mutatedSinceVerify = false;
-          return { stop: true, reason: 'verified' };
+          return finalizeStop('verified');
         }
         pendingDelta = `Post-edit verification failed (${error ? error.code : `exit ${out?.exitCode}`}). Fix the issue, then finish.`;
         return { stop: false, reason: 'verify_failed', verifyExitCode: out?.exitCode ?? null };
       }
-      return { stop: true, reason: 'completed' };
+      return finalizeStop('completed');
     },
   };
 }

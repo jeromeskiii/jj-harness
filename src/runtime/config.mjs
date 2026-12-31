@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { RetentionPolicyError, resolveRetentionPolicy } from '../session/retention.mjs';
+import { emptyUserHooks, mergeUserHooks, validateUserHooks } from './user-hooks.mjs';
 
 export const SECRET_PATTERNS = [
   // PEM private keys: whole block first, then an unterminated header (e.g. cut off by output truncation).
@@ -128,6 +129,7 @@ export const USER_CONFIG_KEYS = new Set([
   'sessionDir',
   'rtk',
   'mcpServers',
+  'hooks',
 ]);
 
 const SECRET_CONFIG_KEYS = new Set(['apiKey', 'api-key', 'api_key', 'token', 'secret']);
@@ -204,6 +206,23 @@ function loadWorkspaceMcpServers(workspaceRoot) {
   return validateMcpServers(parsed.mcpServers ?? parsed);
 }
 
+// Project-local lifecycle hooks from `<workspace>/.jjh/hooks.json`.
+function loadWorkspaceHooks(workspaceRoot) {
+  if (!workspaceRoot) return emptyUserHooks();
+  const path = join(workspaceRoot, '.jjh', 'hooks.json');
+  if (!existsSync(path)) return emptyUserHooks();
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8'));
+  } catch (err) {
+    throw new ConfigError(`invalid hooks config JSON at ${path}: ${err.message}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new ConfigError(`hooks config at ${path} must be a JSON object`);
+  }
+  return validateUserHooks(parsed.hooks ?? parsed, (msg) => new ConfigError(msg));
+}
+
 export function validateUserConfigEntry(key, value) {
   if (SECRET_CONFIG_KEYS.has(key)) {
     throw new ConfigError(
@@ -214,6 +233,7 @@ export function validateUserConfigEntry(key, value) {
     throw new ConfigError(`unknown config key "${key}" (allowed: ${[...USER_CONFIG_KEYS].join(', ')})`);
   }
   if (key === 'mcpServers') return validateMcpServers(value);
+  if (key === 'hooks') return validateUserHooks(value, (msg) => new ConfigError(msg));
   if (typeof value !== 'string' || !value.trim()) {
     throw new ConfigError(`config key "${key}" must be a non-empty string`);
   }
@@ -387,6 +407,21 @@ export class Config {
       ...loadWorkspaceMcpServers(workspaceRoot),
       ...(options.mcpServers ? validateMcpServers(options.mcpServers) : {}),
     };
+    const rawHooksEnabled = options.hooksEnabled ?? env.JJH_HOOKS;
+    const hooksEnabled = !(rawHooksEnabled === false || /^(off|0|false|no)$/i.test(String(rawHooksEnabled ?? '')));
+    const userHooks = hooksEnabled
+      ? mergeUserHooks(
+          mergeUserHooks(userConfig.hooks ?? emptyUserHooks(), loadWorkspaceHooks(workspaceRoot)),
+          options.userHooks ? validateUserHooks(options.userHooks, (msg) => new ConfigError(msg)) : emptyUserHooks(),
+        )
+      : emptyUserHooks();
+    const resolvedConfigPath = resolveConfigPath({ configPath: options.configPath, env: options.env });
+    const userCommandsDir =
+      options.userCommandsDir !== undefined
+        ? options.userCommandsDir
+        : resolvedConfigPath
+          ? join(dirname(resolvedConfigPath), 'commands')
+          : null;
     // Inherit host environment for MCP servers (PATH, HOME, server-specific tokens), but never
     // leak LLM provider API keys by default; users can still pass them explicitly in server.env.
     const mcpEnv = { ...env };
@@ -522,6 +557,9 @@ export class Config {
       rtkTimeoutMs: options.rtkTimeoutMs ?? (Number(env.JJH_RTK_TIMEOUT_MS) || 2000),
       mcpServers,
       mcpEnv,
+      hooksEnabled,
+      userHooks,
+      userCommandsDir,
       dockerImage: options.dockerImage ?? env.JJH_DOCKER_IMAGE ?? 'node:24-alpine',
       dockerBin: options.dockerBin ?? env.JJH_DOCKER_BIN ?? 'docker',
       maxReadBytes: options.maxReadBytes ?? 2 * 1024 * 1024,
