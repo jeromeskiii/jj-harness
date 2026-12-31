@@ -1,0 +1,4 @@
+interface:
+  display_name: "Deterministic Guardrails"
+  short_description: "Enforce invariants in types, static gates, and behavior tests"
+  default_prompt: "Use $deterministic-guardrails to enforce invariants in existing types, DB constraints, static gates, and behavior tests while deleting in-scope dead code."
