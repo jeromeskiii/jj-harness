@@ -109,7 +109,7 @@ src/session/   D1 event-sourced JSONL log, versioned derive, replay validator, r
 src/llm/       D2 LLM seam: normalized streaming deltas + raw JSON arg strings + usage, retry wrapper,
                mock / OpenAI-compatible / Anthropic Messages / Venice / K3 replay-record adapters
 src/tools/     D2 Tools seam: schema validation, canonical JSON results, typed errors, frozen schemas,
-               builtin tools (fs_read, fs_write, fs_edit, fs_glob, fs_grep, process_exec, jj_status, jj_diff, jj_log, jj_show, jj_conflict_hunks, jj_describe, jj_checkpoint, jj_undo)
+               builtin tools (fs_read, fs_write, fs_edit, fs_glob, fs_grep, process_exec, task, jj_status, jj_diff, jj_log, jj_show, jj_conflict_hunks, jj_describe, jj_checkpoint, jj_undo)
 src/loop/      D3 minimal Turn/Step loop (307 lines), four hooks only, no feature flags
 src/runtime/   composition root + hooks: beforeStep (assembly/injection/compaction/cache checks),
                beforeTool (permission policy), afterTool (truncate/spill/redact/delimit/track mutations),
@@ -127,6 +127,16 @@ test/          node:test suite (`npm test`) covering Week 1–4 acceptance, FIND
 Import boundaries are enforced by `test/import-boundaries.test.mjs`; only `src/runtime/config.mjs` reads `process.env`.
 
 Harness state stays out of the workspace: by default session logs live under `~/.jjh/sessions/` and the confined child `HOME` is `~/.jjh/home/<workspace-hash>/` (never the host `HOME`, never inside the workspace), so `jj`/`git` status only shows workspace content. On the first `jj` call in a new confined `HOME`, `jj` may print `Per-repo config not found. Generating an empty one` to stderr; this is expected and harmless (see Remaining risks). `~/.jjh/home/` gains one small directory per workspace (tests that spawn processes in temporary repos add a few empty ones per `npm test` run); it is ordinary cache state and safe to `rm -rf ~/.jjh/home` at any time. Oversized tool results spill to `<workspace>/.jjh/spill/` by design (the model reads them back through the confined FS seam); the harness writes a self-ignoring `<workspace>/.jjh/.gitignore` (`*`) on first spill so git and jj status stay clean. `run` validates its own session log before exiting, so `validationOk` is reported for live providers as well as replay.
+
+## Parallel Jujutsu subagents (`task` tool)
+
+The built-in `task` tool spawns one or more parallel subagent workers in ephemeral `jj workspace add` checkouts (isolated outside the parent workspace):
+
+- **Single or parallel fan-out**: pass `{ prompt, name?, mode? }` or `{ tasks: [{ name, prompt, mode?, verifyArgv?, maxSteps?, model? }, ...], merge?, maxConcurrency? }` (up to 8 workers, default concurrency 4).
+- **Per-worker isolation & verification**: each worker runs in its own ephemeral `jj` checkout with its own durable, replay-validated session log, recursion guard (`task` disabled inside workers), and optional verification + rollback gate (`--verify-argv` inherited or overridden with an allowlisted command; `verify: false` disables). Failed workers are rolled back and abandoned instead of polluting the parent history.
+- **First-class Jujutsu merge & conflict surfacing**: when `merge` is true (default), clean non-empty `edit` workers are described (`subagent: <name>`) and merged into the parent working copy via `jj new`. Overlapping edits produce first-class `jj` conflicts materialized in `@`, and `task` returns structured `conflicts` and parsed `conflictHunks` (from `jj_conflict_hunks`) so the parent can resolve them directly with `fs_edit`.
+- **Zero leaked workspaces**: ephemeral workspaces are always forgotten (`jj workspace forget`) and removed from disk in `finally`, even on errors or abort.
+- **Live observability**: `subagent/start`, `subagent/end`, and `subagent/merge` events stream over `--json` NDJSON and drive a live `⚡ workers:` status row in `jjh tui`; approval previews show every worker's mode, name, and prompt before spawning.
 
 ## MCP client (stdio servers)
 

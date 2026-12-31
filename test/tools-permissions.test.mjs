@@ -65,6 +65,7 @@ test('D2 Tools: schema validation, canonical JSON determinism, frozen tool schem
     'jj_status',
     'jj_undo',
     'process_exec',
+    'task',
   ]);
   const check = regA.validateArgs('fs_read', { path: 3 });
   assert.equal(check.ok, false);

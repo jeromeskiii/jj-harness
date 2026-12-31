@@ -18,6 +18,12 @@
       "tools": ["process_exec"],
       "triggers": ["run", "test", "tests", "build", "lint", "install", "execute"],
       "minRisk": "MEDIUM"
+    },
+    {
+      "name": "subagents",
+      "tools": ["task"],
+      "triggers": ["parallel", "subagent", "subagents", "delegate", "workers"],
+      "minRisk": "MEDIUM"
     }
   ],
   "tools": [
@@ -34,6 +40,7 @@
     { "name": "jj_describe", "minRisk": "MEDIUM" },
     { "name": "jj_checkpoint", "minRisk": "MEDIUM" },
     { "name": "jj_undo", "minRisk": "MEDIUM", "requiresConfirmation": true },
-    { "name": "process_exec", "minRisk": "MEDIUM" }
+    { "name": "process_exec", "minRisk": "MEDIUM" },
+    { "name": "task", "minRisk": "MEDIUM" }
   ]
 }

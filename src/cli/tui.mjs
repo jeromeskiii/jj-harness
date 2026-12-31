@@ -544,6 +544,7 @@ export function createView() {
     lastErrorCode: null,
     usage: { input: 0, output: 0, cacheRead: 0 },
     contextTokens: 0,
+    subagents: [],
   };
 }
 
@@ -591,6 +592,7 @@ export function ingestEvent(view, event) {
       view.draftTools = [];
       view.stopReason = null;
       view.lastErrorCode = null;
+      view.subagents = [];
       break;
     case 'step/begin':
       view.step = data.step ?? view.step;
@@ -698,8 +700,58 @@ export function ingestEvent(view, event) {
         }
       }
       break;
+    case 'subagent/start': {
+      const id = String(data.workerId ?? data.name ?? view.subagents.length);
+      const existing = view.subagents.find((w) => w.id === id);
+      if (existing) {
+        existing.state = 'running';
+      } else {
+        view.subagents.push({
+          id,
+          name: String(data.name ?? 'worker'),
+          mode: String(data.mode ?? 'edit'),
+          state: 'running',
+          steps: 0,
+        });
+      }
+      break;
+    }
+    case 'subagent/end': {
+      const id = String(data.workerId ?? data.name ?? '');
+      const existing = view.subagents.find((w) => w.id === id);
+      const nextState = data.ok ? 'ok' : 'failed';
+      if (existing) {
+        existing.state = nextState;
+        existing.steps = data.steps ?? existing.steps;
+      } else {
+        view.subagents.push({
+          id: id || String(view.subagents.length),
+          name: String(data.name ?? 'worker'),
+          mode: String(data.mode ?? 'edit'),
+          state: nextState,
+          steps: data.steps ?? 0,
+        });
+      }
+      break;
+    }
+    case 'subagent/merge': {
+      const names = Array.isArray(data.merged) ? data.merged.join(', ') : '';
+      if (data.hasConflicts) {
+        const paths = Array.isArray(data.conflicts) ? data.conflicts.map((c) => c.path).join(', ') : '';
+        view.blocks.push({
+          role: 'error',
+          text: `subagents merged (${names}) with conflicts${paths ? `: ${paths}` : ''}`,
+        });
+      } else if (names) {
+        view.blocks.push({ role: 'info', text: `subagents merged: ${names}` });
+      }
+      break;
+    }
     case 'turn/end':
       view.stopReason = data.reason ?? null;
+      if (Array.isArray(view.subagents) && view.subagents.every((w) => w.state !== 'running')) {
+        view.subagents = [];
+      }
       if (data.error && data.error.code !== view.lastErrorCode) {
         view.blocks.push({ role: 'error', text: `${data.error.code}: ${data.error.message}` });
       } else if (!data.error && data.reason && data.reason !== 'completed') {
@@ -982,12 +1034,14 @@ export function renderScreen({
   let completionCount = Math.min(completionItems.length, Math.max(0, Math.min(6, H - 9)));
   const queueItems = Array.isArray(queue) ? queue : [];
   const queueCount = queueItems.length ? 1 : 0;
+  const subagentItems = Array.isArray(view.subagents) ? view.subagents : [];
+  const workersCount = subagentItems.length ? 1 : 0;
 
   // Approval panel shows the actual change (diff lines / full command) before you answer.
   const maxPreview = approval ? Math.max(0, Math.min(6, H - 8)) : 0;
   const approvalLines = approval ? renderApprovalLines(approval, W, maxPreview) : [];
   const approvalHeight = approvalLines.length;
-  const reserved = approvalHeight + completionCount + queueCount;
+  const reserved = approvalHeight + completionCount + queueCount + workersCount;
   const maxComposerRows = Math.min(6, Math.max(1, Math.floor((H - 3 - reserved) / 3)));
   const composer = layoutComposer(input, W, maxComposerRows);
   const composerHeight = composer.rows.length;
@@ -995,10 +1049,11 @@ export function renderScreen({
 
   // Clamp popup rows so the header, one transcript row, and blocks still fit.
   const maxAbove = Math.max(0, inputTop - 4);
-  completionCount = Math.min(completionCount, Math.max(0, maxAbove - approvalHeight - queueCount));
+  completionCount = Math.min(completionCount, Math.max(0, maxAbove - approvalHeight - queueCount - workersCount));
 
   let cursor = inputTop;
   const queueRow = queueCount ? --cursor : -1;
+  const workersRow = workersCount ? --cursor : -1;
   const completionTop = completionCount ? cursor - completionCount : cursor;
   if (completionCount) cursor = completionTop;
   const approvalTop = approvalHeight ? cursor - approvalHeight : cursor;
@@ -1030,6 +1085,19 @@ export function renderScreen({
           ? paint(INVERSE, padEndWidth(content, W))
           : paint(DIM, padEndWidth(content, W));
     }
+  }
+
+  if (workersCount && workersRow >= 1 && workersRow < H - 1) {
+    const spin = SPINNER[Math.abs(spinner) % SPINNER.length];
+    const parts = subagentItems.map((w) => {
+      const glyph = w.state === 'running' ? spin : w.state === 'ok' ? '✓' : '✗';
+      const label = sanitizeTerminalText(w.name, { singleLine: true });
+      return `${glyph} ${label}`;
+    });
+    const anyFailed = subagentItems.some((w) => w.state === 'failed');
+    const anyRunning = subagentItems.some((w) => w.state === 'running');
+    const color = anyRunning ? CYAN : anyFailed ? RED : GREEN;
+    lines[workersRow] = paint(color, truncate(`  ⚡ workers: ${parts.join('  ·  ')}`, W));
   }
 
   if (queueCount) {
