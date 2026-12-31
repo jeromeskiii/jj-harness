@@ -11,9 +11,28 @@ scrubbed.jsonl
 # sessions / workspaces (live runs)
 .jjh/
 
+# local agent tooling state
+.commandcode/
+
 # node
 node_modules/
 npm-debug.log*
 
 # hardened release build (scripts/build-dist.mjs)
 dist/
+
+# Go TUI binaries (npm run tui:build / npm run tui:build:platforms)
+tui/jjh-tui
+tui/bin/
+
+# agent-qa init:start
+# Runtime, credential, dependency, and local-only paths managed by agent-qa init.
+.agent-qa/
+.agent-qa/auth-states/
+tests/.agent-qa-drafts/
+node_modules/
+.env
+.env.secrets.local
+.*.agent-qa-init-*.tmp
+# agent-qa init:end
+repomix-output.xml

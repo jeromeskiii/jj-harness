@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { createRuntime } from '../runtime/wire.mjs';
+import { runTui } from './tui.mjs';
+import { goTuiAvailable, goTuiBinaryPath, runGoTui } from './tui-go.mjs';
 import { boundEvent } from '../session/log.mjs';
 import { validateReplay } from '../session/derive.mjs';
 import { applyRetention, resolveRetentionPolicy } from '../session/retention.mjs';
@@ -60,13 +62,15 @@ const BOOLEAN = new Set([
 const MULTI = new Set(['pin', 'require-tool']);
 const VALUE = new Set([
   'workspace', 'session', 'resume', 'provider', 'fixture', 'record', 'model', 'api-key', 'base-url',
+  'headroom-url',
   'max-attempts', 'base-delay-ms', 'context-window', 'compaction-margin', 'recent-turns',
   'tool-result-max-bytes', 'max-steps', 'max-continuations', 'goal', 'sandbox', 'docker-image',
   'docker-bin', 'jj-bin', 'rollback-scope', 'session-dir', 'script', 'exec-allowlist', 'verify-argv',
-  'verifyArgv', 'prompt', 'retention', 'now', 'out', 'older-than',
+  'verifyArgv', 'prompt', 'retention', 'now', 'out', 'older-than', 'tui-engine', 'instructions', 'skills',
+  'rtk', 'rtk-bin', 'rtk-timeout-ms',
 ]);
 const EMPTY_UNSAFE = ['verify-argv', 'verifyArgv', 'exec-allowlist', 'script'];
-const PROVIDERS = new Set(['mock', 'replay', 'openai', 'anthropic']);
+const PROVIDERS = new Set(['mock', 'replay', 'openai', 'anthropic', 'venice']);
 
 // A mistyped flag (--workspce, --max-step) would otherwise be dropped silently and the run would
 // proceed with defaults, so unknown options are a usage error.
@@ -231,6 +235,7 @@ function buildRuntimeOptions(opts, extra = {}) {
     model: opts.model,
     apiKey: opts['api-key'],
     baseUrl: opts['base-url'],
+    headroomUrl: opts['headroom-url'],
     maxAttempts: num(opts['max-attempts'], undefined),
     baseDelayMs: num(opts['base-delay-ms'], undefined),
     contextWindow: num(opts['context-window'], undefined),
@@ -242,7 +247,12 @@ function buildRuntimeOptions(opts, extra = {}) {
     goal: opts.goal,
     pinned: opts.pinned,
     pinnedFiles: opts.pin ?? [],
+    instructions: opts.instructions,
+    skills: opts.skills,
     sandbox: opts.sandbox,
+    rtk: opts.rtk,
+    rtkBin: opts['rtk-bin'],
+    rtkTimeoutMs: num(opts['rtk-timeout-ms'], undefined),
     dockerImage: opts['docker-image'],
     dockerBin: opts['docker-bin'],
     jjBin: opts['jj-bin'],
@@ -531,7 +541,7 @@ function sessionsCommand(opts, io) {
 const resolveOk = (okFlag) => (okFlag ? EXIT.OK : EXIT.RUN_ERROR);
 
 async function doctorCommand(opts, io) {
-  const config = Config.load({ lenientJjBin: true, workspaceRoot: opts.workspace, provider: opts.provider, apiKey: opts['api-key'], baseUrl: opts['base-url'], jjBin: opts['jj-bin'], sandbox: opts.sandbox, dockerBin: opts['docker-bin'], sessionDir: opts['session-dir'] });
+  const config = Config.load({ lenientJjBin: true, workspaceRoot: opts.workspace, provider: opts.provider, apiKey: opts['api-key'], baseUrl: opts['base-url'], headroomUrl: opts['headroom-url'], jjBin: opts['jj-bin'], sandbox: opts.sandbox, dockerBin: opts['docker-bin'], sessionDir: opts['session-dir'] });
   const report = await runDoctor(config, { online: Boolean(opts.online) });
   if (opts.json) writeLine(io, JSON.stringify(report));
   else {
@@ -671,6 +681,32 @@ async function chatCommand(opts, io) {
   return lastOk && validation.ok ? EXIT.OK : EXIT.RUN_ERROR;
 }
 
+async function tuiCommand(opts, io) {
+  if (!io.stdin?.isTTY || !io.stdout?.isTTY) {
+    throw new CliError('tui needs an interactive terminal (stdin and stdout TTYs); use jjh chat for pipes');
+  }
+  if (opts.resume) assertResumable(opts.resume);
+  const engine = opts['tui-engine'] ?? 'auto';
+  if (!['auto', 'go', 'js'].includes(engine)) {
+    throw new CliError(`unknown --tui-engine ${engine} (expected auto|go|js)`);
+  }
+  const { options } = buildRuntimeOptions({ ...opts, 'no-seal': true }, { io, provider: opts.provider ?? 'mock' });
+  options.seal = false;
+  const isRealTerminal = io.stdin === process.stdin && io.stdout === process.stdout;
+  const useGo = engine === 'go' || (engine === 'auto' && isRealTerminal && goTuiAvailable());
+  if (useGo) {
+    if (!goTuiAvailable()) {
+      throw new CliError(`Go TUI binary not built (${goTuiBinaryPath()}); run npm run tui:build`);
+    }
+    try {
+      return await runGoTui({ options, opts, io });
+    } catch (err) {
+      if (engine === 'go') throw err;
+    }
+  }
+  return await runTui({ options, opts, io });
+}
+
 async function smokeCommand(opts, io) {
   const cfg = Config.load({ workspaceRoot: opts.workspace });
   if (!cfg.apiKey) {
@@ -698,6 +734,7 @@ const HELP = `jjh — confined coding-agent harness (TheHarnesGuide.md)
 Usage:
   jjh run "<prompt>" [options]            Run one turn with a provider
   jjh chat [options]                      Interactive multi-turn REPL (same options as run)
+  jjh tui [options]                       Full-screen terminal UI (same options as chat)
   jjh replay --fixture <file> [options]   Deterministic offline replay + validator
   jjh validate <session.jsonl> [--json]   Replay-validate a session log
   jjh scrub <session.jsonl> [--out f] [--now ISO] [--retention policy.json] [--json]
@@ -713,7 +750,8 @@ Usage:
 
 Run options:
   --workspace <dir>        Confined workspace root (default cwd)
-  --provider mock|replay|openai|anthropic   (required for run/chat; openai/anthropic also need an API key)
+  --provider mock|replay|openai|anthropic|venice   (required for run/chat; openai/anthropic/venice also need an API key)
+  --headroom-url <url>     Optional Headroom proxy URL (or JJH_HEADROOM_URL); routes LLM baseUrl through the proxy
   --fixture <file>         Fixture for replay
   --script <json>          Scripted mock responses
   --session <file>         Session log path (.jsonl)
@@ -723,8 +761,10 @@ Run options:
   --auto-write             Auto-approve workspace writes only
   --auto-exec              Auto-approve allowlisted process calls only
   --sandbox local|docker   Process seam backend (default local)
-  --exec-allowlist a,b,c   Per-call process allowlist
+  --exec-allowlist a,b,c   Extra allowed commands (added to jj, git, node, rg, ls, cat)
   --pin <path>             Pin a file into context (repeatable)
+  --instructions <file|none>  Repo instruction file to inject (default AGENTS.md)
+  --skills <glob|none>     Project skill files to inject (default .agents/skills/*/SKILL.md)
   --pinned                 Exempt this session's bodies from retention (pin cap, 90d hosted)
   --retention <file>       Retention windows JSON for scrub (overrides JJH_RETENTION_POLICY)
   --context-window <n>     Model effective context window (tokens)
@@ -735,10 +775,14 @@ Run options:
   --verify-argv <json>     Post-edit verification argv array
   --require-tool <name>    Require latest result from this run to succeed (run/replay, repeatable)
   --jj-bin <path>          Path to jj binary (default JJH_JJ_BIN or jj on PATH)
+  --rtk auto|on|off        Route local process commands through RTK (default auto)
+  --rtk-bin <path>         RTK binary name or path (default rtk; or JJH_RTK_BIN)
+  --rtk-timeout-ms <n>     Timeout for one rtk rewrite probe (default 2000)
   --jj-snapshot            Capture pre-mutation jj operation ID into the session log
   --rollback-on-verify-fail Restore pre-mutation jj op if verification fails or run aborts
   --rollback-scope <s>     turn (default): restore the turn baseline; mutation: undo newest edits one by one until verify passes
   --goal <text>            Goal metadata
+  --tui-engine auto|go|js  Full-screen UI engine (auto uses the Go Bubble Tea binary when built)
   --json                   Stream bounded NDJSON events + final record
 
 Exit codes: 0 ok, 1 run error, 2 usage/misconfiguration (missing --provider or API key, unknown option,
@@ -755,7 +799,7 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
       writeLine(io, HELP);
       return EXIT.OK;
     }
-    if (command === 'run' || command === 'chat') {
+    if (command === 'run' || command === 'chat' || command === 'tui') {
       assertProvider(opts);
       assertNoStrayFlags(opts);
     }
@@ -776,6 +820,8 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
       }
       case 'chat':
         return await chatCommand(opts, io);
+      case 'tui':
+        return await tuiCommand(opts, io);
       case 'replay':
         return (await replayCommand(opts, io)).exitCode;
       case 'validate':

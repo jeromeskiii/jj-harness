@@ -13,7 +13,7 @@ import { main, redactText } from '../src/cli/main.mjs';
 import { createRuntime } from '../src/runtime/wire.mjs';
 import { deriveMessages, validateReplay } from '../src/session/derive.mjs';
 import { findDanglingToolCalls } from '../src/session/repair.mjs';
-import { CompactionSubsystem } from '../src/runtime/compaction.mjs';
+import { CLEARED_TOOL_RESULT, CompactionSubsystem } from '../src/runtime/compaction.mjs';
 import { Config } from '../src/runtime/config.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -293,6 +293,37 @@ test('Week 3 P2: compaction keeps recent turns + pinned files, carries snapshot,
   assert.ok(res.postMessages.includes(pendingAssistant), 'pending tool_use pair kept verbatim');
   assert.ok(res.postMessages.some((m) => m.content === 'recent turn'));
   assert.ok(!res.postMessages.some((m) => m.content === 'old turn'));
+});
+
+test('P2 microcompact: threshold clears old tool results first, skipping the model summary', async () => {
+  const ws = tempWs();
+  writeFileSync(join(ws, 'big.txt'), 'A'.repeat(6000));
+  const rt = createRuntime({
+    workspaceRoot: ws,
+    provider: 'mock',
+    script: [
+      { kind: 'stream', toolCalls: [{ id: 'r1', name: 'fs_read', argsRaw: JSON.stringify({ path: 'big.txt' }) }] },
+      { kind: 'stream', text: 'first answer' },
+      // No summarize entry: if elision were not enough the run would fail FIXTURE_EXHAUSTED.
+      { kind: 'stream', text: 'second answer' },
+    ],
+    sessionPath: join(ws, 's.jsonl'),
+    contextWindow: 500,
+    compactionMargin: 100,
+    recentTurns: 1,
+  });
+  assert.equal((await rt.run({ text: 'read the big file', seal: false })).ok, true);
+  const second = await rt.run({ text: 'follow up', seal: false });
+  assert.equal(second.ok, true);
+  assert.equal(second.text, 'second answer');
+  const compactions = rt.session.find('compaction');
+  assert.equal(compactions.length, 1);
+  assert.equal(compactions[0].data.mode, 'elide');
+  assert.equal(compactions[0].data.summary, null);
+  assert.deepEqual(compactions[0].data.elidedCallIds, ['r1']);
+  const derived = deriveMessages(rt.session.entries());
+  assert.equal(derived.find((m) => m.role === 'tool').content, CLEARED_TOOL_RESULT);
+  assert.equal(validateReplay(rt.session.entries()).ok, true);
 });
 
 test('Week 3 acceptance: process killed mid-tool; session resumes cleanly with synthesized aborted result', async () => {
@@ -714,7 +745,7 @@ test('cli: misconfiguration fails fast with exit 2 before any session or request
         }
       }
     };
-    const noKeys = { JJH_API_KEY: undefined, OPENAI_API_KEY: undefined, ANTHROPIC_API_KEY: undefined };
+    const noKeys = { JJH_API_KEY: undefined, OPENAI_API_KEY: undefined, ANTHROPIC_API_KEY: undefined, VENICE_API_KEY: undefined };
 
     const noProvider = await attempt(['run', 'summarize']);
     assert.equal(noProvider.exit, 2);
@@ -729,7 +760,7 @@ test('cli: misconfiguration fails fast with exit 2 before any session or request
     assert.equal(typo.exit, 2);
     assert.match(typo.cap.stdoutText(), /unknown option --workspce/);
 
-    for (const provider of ['openai', 'anthropic']) {
+    for (const provider of ['openai', 'anthropic', 'venice']) {
       const res = await attempt(['run', 'x', '--provider', provider, '--base-url', 'http://127.0.0.1:9'], noKeys);
       assert.equal(res.exit, 2, provider);
       assert.match(res.cap.stdoutText(), /requires an API key/);
@@ -763,6 +794,8 @@ test('cli: misconfiguration fails fast with exit 2 before any session or request
     assert.match(blankEnv.cap.stdoutText(), /requires an API key/);
     assert.equal(Config.load({ provider: 'openai', env: { JJH_API_KEY: '', OPENAI_API_KEY: 'real' } }).apiKey, 'real');
     assert.equal(Config.load({ provider: 'anthropic', env: { JJH_API_KEY: ' ', ANTHROPIC_API_KEY: 'real' } }).apiKey, 'real');
+    assert.equal(Config.load({ provider: 'venice', env: { JJH_API_KEY: ' ', VENICE_API_KEY: 'real' } }).apiKey, 'real');
+    assert.equal(Config.load({ provider: 'venice', env: { OPENAI_API_KEY: 'o-real' } }).apiKey, null, 'venice never reads OPENAI_API_KEY');
     assert.equal(existsSync(sessionDir), false, 'no session file is created for rejected invocations');
 
     // Empty values must not silently drop verification or widen the allowlist.

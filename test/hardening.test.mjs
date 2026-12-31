@@ -10,7 +10,7 @@ import { SessionLog } from '../src/session/log.mjs';
 import { deriveMessages, validateReplay } from '../src/session/derive.mjs';
 import { findDanglingToolCalls, repairToolPairing } from '../src/session/repair.mjs';
 import { PermissionPolicy } from '../src/runtime/permissions.mjs';
-import { CompactionSubsystem } from '../src/runtime/compaction.mjs';
+import { CLEARED_TOOL_RESULT, CompactionSubsystem } from '../src/runtime/compaction.mjs';
 import { createRuntime } from '../src/runtime/wire.mjs';
 
 const FIXED_NOW = () => new Date('2026-12-01T00:00:00.000Z');
@@ -381,6 +381,93 @@ test('P2 x K2: compaction retaining an open pair, then crash repair, keeps the r
   assert.equal(derived[callAt + 1].toolCallId, 'c1');
   assert.equal(derived[callAt + 2].content, 'turn two', 'retained recent turn follows the result');
   assert.equal(validateReplay(log.entries()).ok, true);
+});
+
+test('P2: single-prompt agentic run compacts at API-round boundaries, not one giant turn', async () => {
+  const messages = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'do the whole task' },
+    assistantCalling('r1'),
+    toolResult('r1'),
+    assistantCalling('r2'),
+    toolResult('r2'),
+    { role: 'assistant', content: 'final answer' },
+  ];
+  const res = await compactor(fakeSession()).compact({ messages, turn: 1, step: 1, atTurnBoundary: true });
+  assert.equal(res.compacted, true, 'old agentic rounds are droppable without a new user turn');
+  assert.ok(!res.postMessages.some((m) => m.role === 'tool'));
+  assert.ok(res.postMessages.some((m) => m.content === 'final answer'));
+  assert.deepEqual(pairingViolations(res.postMessages), []);
+});
+
+test('P2 microcompact: old tool results are cleared to a placeholder, recent content and replay stay valid', () => {
+  const log = newLog();
+  log.append('system', { text: 'sys', templateVersion: log.header.promptTemplateVersion });
+  log.append('user/input', { text: 'turn one' });
+  log.append('llm/stream', { assistant: { text: '', toolCalls: [{ id: 'c1', name: 'fs_read', argsRaw: '{}' }] } });
+  log.append('tool/result', { toolCallId: 'c1', name: 'fs_read', content: 'OLD BIG OUTPUT '.repeat(40), isError: false });
+  log.append('llm/stream', { assistant: { text: 'answer one' } });
+  log.append('user/input', { text: 'turn two' });
+  log.append('llm/stream', { assistant: { text: '', toolCalls: [{ id: 'c2', name: 'fs_read', argsRaw: '{}' }] } });
+  log.append('tool/result', { toolCallId: 'c2', name: 'fs_read', content: 'RECENT BIG OUTPUT', isError: false });
+  log.append('llm/stream', { assistant: { text: 'answer two' } });
+
+  const messages = deriveMessages(log.entries());
+  const sub = compactor(log, { contextWindow: 1, compactionMargin: 0, recentTurns: 2 });
+  const res = sub.microcompact({ messages, trigger: 'threshold', turn: 2, step: 1, atTurnBoundary: true });
+  assert.equal(res.compacted, true);
+  assert.equal(res.mode, 'elide');
+  assert.equal(res.elided, 1);
+  assert.deepEqual(res.elidedCallIds, ['c1']);
+  const byCall = new Map(res.postMessages.filter((m) => m.role === 'tool').map((m) => [m.toolCallId, m]));
+  assert.equal(byCall.get('c1').content, CLEARED_TOOL_RESULT);
+  assert.equal(byCall.get('c2').content, 'RECENT BIG OUTPUT');
+  assert.deepEqual(pairingViolations(res.postMessages), []);
+  assert.equal(res.postMessages.length, messages.length, 'structure preserved, only payloads cleared');
+  const events = log.entries().filter((e) => e.type === 'compaction');
+  assert.equal(events.length, 1);
+  assert.equal(events[0].data.mode, 'elide');
+  assert.equal(events[0].data.tokensAfter < events[0].data.tokensBefore, true);
+  assert.equal(validateReplay(log.entries()).ok, true);
+  assert.equal(deriveMessages(log.entries()).find((m) => m.toolCallId === 'c1').content, CLEARED_TOOL_RESULT);
+  // A second elision finds nothing left to clear.
+  const again = sub.microcompact({
+    messages: deriveMessages(log.entries()),
+    trigger: 'threshold',
+    turn: 2,
+    step: 1,
+    atTurnBoundary: true,
+  });
+  assert.equal(again.compacted, false);
+});
+
+test('P2 microcompact: pinned files and recent tool results survive; an open call is untouched', () => {
+  const pending = assistantCalling('open-2');
+  const messages = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: '<pinned_file path="p.md">\nPIN\n</pinned_file>' },
+    { role: 'user', content: 'old turn' },
+    assistantCalling('c1'),
+    toolResult('c1'),
+    pending,
+    { role: 'user', content: 'recent turn' },
+    assistantCalling('c3'),
+    { role: 'tool', toolCallId: 'c3', name: 'fs_read', content: 'RECENT OUTPUT', isError: false },
+    { role: 'assistant', content: 'recent answer' },
+  ];
+  const res = compactor(fakeSession(), { contextWindow: 1, compactionMargin: 0, recentTurns: 2 }).microcompact({
+    messages,
+    turn: 2,
+    step: 1,
+    atTurnBoundary: true,
+  });
+  assert.equal(res.compacted, true);
+  assert.deepEqual(res.elidedCallIds, ['c1']);
+  const byCall = new Map(res.postMessages.filter((m) => m.role === 'tool').map((m) => [m.toolCallId, m]));
+  assert.equal(byCall.get('c1').content, CLEARED_TOOL_RESULT);
+  assert.equal(byCall.get('c3').content, 'RECENT OUTPUT');
+  assert.ok(res.postMessages.includes(pending), 'open tool call kept verbatim');
+  assert.ok(res.postMessages.some((m) => String(m.content).includes('<pinned_file')));
 });
 
 // --- Session validator ordering ------------------------------------------------------------

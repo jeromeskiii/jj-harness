@@ -1,0 +1,35 @@
+{
+  "name": "jj-harness-explorer-mcp",
+  "version": "0.1.6",
+  "mcpName": "io.github.jeromeskiii/jj-harness-explorer",
+  "description": "Read-only MCP server for exploring jj-harness (STDIO adapter plus legacy HTTP/SSE explorer)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jeromeskiii/jj-harness.git"
+  },
+  "type": "module",
+  "main": "dist/jjh-adapter.js",
+  "bin": {
+    "jj-harness-explorer-mcp": "dist/jjh-adapter.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/src/index.js",
+    "start:http": "node dist/src/http.js",
+    "dev": "npx tsx src/index.ts",
+    "build:jjh": "tsc -p tsconfig.jjh.json",
+    "start:jjh": "node dist/jjh-adapter.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "express": "^4.21.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}
+
+

@@ -386,6 +386,30 @@ test('D3/S1: afterTool truncates, spills to disk, redacts secrets and delimiters
   assert.ok(!spilled.includes(secret));
   assert.equal(rt.session.find('tool/spill').length, 1);
   assert.ok(rt.session.find('fs/write').some((e) => e.data.path === toolResult.meta.spilledTo));
+  const spillIgnore = join(ws, '.jjh', '.gitignore');
+  assert.equal(existsSync(spillIgnore), true, 'spill dir self-ignores so workspace git/jj status stays clean');
+  assert.equal(readFileSync(spillIgnore, 'utf8'), '*\n');
+  assert.equal(validateReplay(rt.session.entries()).ok, true);
+});
+
+test('D3/S1: spill preserves an existing .jjh/.gitignore and adds spill/ when needed', async () => {
+  const ws = tempWs();
+  mkdirSync(join(ws, '.jjh'), { recursive: true });
+  writeFileSync(join(ws, '.jjh', '.gitignore'), 'other-pattern\n');
+  writeFileSync(join(ws, 'big.txt'), 'x'.repeat(300));
+  const rt = createRuntime({
+    workspaceRoot: ws,
+    provider: 'mock',
+    script: [
+      { kind: 'stream', toolCalls: [{ id: 'r2', name: 'fs_read', argsRaw: JSON.stringify({ path: 'big.txt' }) }] },
+      { kind: 'stream', text: 'read done' },
+    ],
+    sessionPath: join(ws, 's.jsonl'),
+    toolResultMaxBytes: 90,
+  });
+  const res = await rt.run({ text: 'read big' });
+  assert.equal(res.ok, true);
+  assert.equal(readFileSync(join(ws, '.jjh', '.gitignore'), 'utf8'), 'other-pattern\nspill/\n');
   assert.equal(validateReplay(rt.session.entries()).ok, true);
 });
 

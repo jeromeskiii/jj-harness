@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { Config } from './config.mjs';
 import { LocalFs } from './fs-local.mjs';
 import { LocalProcess } from './process-local.mjs';
+import { createRtkRewriter } from './rtk.mjs';
 import { DockerProcess } from './sandbox-docker.mjs';
 import { PermissionPolicy, DEFAULT_PROMPT } from './permissions.mjs';
 import { CompactionSubsystem } from './compaction.mjs';
@@ -27,13 +28,68 @@ import {
   serializeFixture,
 } from '../llm/fixture.mjs';
 
+// Forwards every adapter method untouched, tapping `stream()` deltas for a UI observer.
+// A throwing observer must never break a run or a retry.
+function observingStream(llm, onDelta) {
+  return new Proxy(llm, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop);
+      if (prop === 'stream') {
+        return async function* observed(request) {
+          for await (const delta of value.call(target, request)) {
+            try {
+              onDelta(delta);
+            } catch {
+              /* observer errors are not run errors */
+            }
+            yield delta;
+          }
+        };
+      }
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+function parseSkillSummary(content, skillPath) {
+  const lines = String(content ?? '').split(/\r?\n/);
+  let name = '';
+  let description = '';
+  let bodyStart = 0;
+  if (lines[0]?.trim() === '---') {
+    for (let i = 1; i < lines.length; i++) {
+      const line = lines[i];
+      if (line.trim() === '---') {
+        bodyStart = i + 1;
+        break;
+      }
+      const m = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
+      if (!m) continue;
+      const value = m[2].trim().replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1');
+      if (m[1] === 'name' && !name) name = value;
+      if (m[1] === 'description' && !description) description = value;
+    }
+  }
+  if (!name) name = skillPath.split('/').slice(-2, -1)[0] || skillPath;
+  if (!description) {
+    description = (lines.slice(bodyStart).find((l) => l.trim()) ?? '').trim();
+  }
+  if (description.length > 600) description = `${description.slice(0, 597)}...`;
+  return { name, description };
+}
+
 export function createRuntime(options = {}) {
   const config = Config.load(options);
   const redactor = config.redactor;
 
   // Fail before a session file exists or a request leaves the machine ("Bearer null").
-  if ((config.provider === 'openai' || config.provider === 'anthropic') && !config.apiKey && !options.fetchImpl) {
-    const names = config.provider === 'anthropic' ? 'JJH_API_KEY or ANTHROPIC_API_KEY' : 'JJH_API_KEY or OPENAI_API_KEY';
+  if ((config.provider === 'openai' || config.provider === 'anthropic' || config.provider === 'venice') && !config.apiKey && !options.fetchImpl) {
+    const names =
+      config.provider === 'anthropic'
+        ? 'JJH_API_KEY or ANTHROPIC_API_KEY'
+        : config.provider === 'venice'
+          ? 'JJH_API_KEY or VENICE_API_KEY'
+          : 'JJH_API_KEY or OPENAI_API_KEY';
     throw Object.assign(new Error(`${config.provider} provider requires an API key (${names}, or --api-key)`), {
       code: 'API_KEY_REQUIRED',
     });
@@ -89,7 +145,7 @@ export function createRuntime(options = {}) {
       toolsHash,
       assertExhausted: options.assertFixtureExhausted ?? false,
     });
-  } else if (config.provider === 'openai') {
+  } else if (config.provider === 'openai' || config.provider === 'venice') {
     inner = new OpenAiCompatibleAdapter({
       baseUrl: config.baseUrl,
       apiKey: config.apiKey,
@@ -107,6 +163,12 @@ export function createRuntime(options = {}) {
     inner = new MockLlmAdapter({ script: options.script ?? [{ kind: 'stream', text: 'ok' }] });
   } else {
     throw new Error(`unknown provider: ${config.provider}`);
+  }
+
+  // Live delta observers (the TUI) tap the raw adapter stream before RetryingLlmAdapter
+  // buffers text_delta events for retry safety, without deltas entering the session log.
+  if (typeof options.onStreamDelta === 'function') {
+    inner = observingStream(inner, options.onStreamDelta);
   }
 
   const retrying = new RetryingLlmAdapter({
@@ -156,6 +218,16 @@ export function createRuntime(options = {}) {
     audit,
     maxReadBytes: config.maxReadBytes,
   });
+  const rtkRewriter =
+    config.sandbox === 'docker'
+      ? null
+      : createRtkRewriter({
+          mode: config.rtk,
+          bin: config.rtkBin,
+          pathEnv: config.childEnv.PATH,
+          timeoutMs: config.rtkTimeoutMs,
+          spawnFn: options.spawnFn,
+        });
   const proc =
     config.sandbox === 'docker'
       ? new DockerProcess({
@@ -173,6 +245,7 @@ export function createRuntime(options = {}) {
           audit,
           env: config.childEnv,
           spawnFn: options.spawnFn,
+          rewriter: rtkRewriter,
         });
 
   const permissions = new PermissionPolicy({
@@ -193,6 +266,66 @@ export function createRuntime(options = {}) {
     llm,
   });
   const loop = createLoop({ session, llm, tools, hooks, config, fs, process: proc });
+
+  // Repo instructions (default AGENTS.md): read once through the FS seam and captured as a
+  // context/instructions event, so every provider sees the repo's rules from the first step.
+  // Missing files are fine; resume never duplicates the event.
+  if (config.instructions && session.find('context/instructions').length === 0) {
+    try {
+      const file = fs.read(config.instructions, { maxBytes: Math.min(config.maxReadBytes, 32768) });
+      if (file.content.trim()) {
+        const content = file.truncated
+          ? `${file.content}\n...[repo instructions truncated at ${Buffer.byteLength(file.content)} of ${file.bytes} bytes]`
+          : file.content;
+        session.append('context/instructions', {
+          path: file.path,
+          content,
+          bytes: file.bytes,
+          truncated: Boolean(file.truncated),
+        });
+      }
+    } catch {
+      /* no instructions file, or unreadable: run without it */
+    }
+  }
+
+  // Project skills (default `.agents/skills/*/SKILL.md`): injected as a compact index (name,
+  // description, path) after repo instructions; the model reads the matching SKILL.md on demand.
+  // One event per session; resume never duplicates it.
+  if (config.skills) {
+    const existing = new Set(session.find('context/instructions').map((e) => e.data?.path));
+    if (!existing.has(config.skills)) {
+      let skillPaths = [];
+      try {
+        skillPaths = fs.glob(config.skills);
+      } catch {
+        skillPaths = [];
+      }
+      const index = [];
+      for (const skillPath of skillPaths) {
+        try {
+          const file = fs.read(skillPath, { maxBytes: Math.min(config.maxReadBytes, 16384) });
+          if (!file.content.trim()) continue;
+          const { name, description } = parseSkillSummary(file.content, skillPath);
+          index.push({ name, description, path: skillPath });
+        } catch {
+          /* unreadable skill: skip it */
+        }
+      }
+      if (index.length > 0) {
+        const content = [
+          'Project skills (read a SKILL.md with fs_read when its description matches the task):',
+          ...index.map((s) => `- ${s.name}: ${s.description} [${s.path}]`),
+        ].join('\n');
+        session.append('context/instructions', {
+          path: config.skills,
+          content,
+          bytes: Buffer.byteLength(content),
+          truncated: false,
+        });
+      }
+    }
+  }
 
   // Pinned files: read once through FS seam, captured as context/pin events (retained by compaction).
   const existingPins = new Set(session.find('context/pin').map((e) => e.data?.path));

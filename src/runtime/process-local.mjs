@@ -253,6 +253,7 @@ export class LocalProcess {
     maxBufferBytes = 1024 * 1024,
     killGraceMs = 300,
     spawnFn = spawn,
+    rewriter = null,
   }) {
     this.root = realpathSync(root);
     this.allowlist = [...(allowlist ?? [])];
@@ -262,6 +263,7 @@ export class LocalProcess {
     this.maxBufferBytes = maxBufferBytes;
     this.killGraceMs = killGraceMs;
     this.spawnFn = spawnFn;
+    this.rewriter = rewriter;
     this.kind = 'local';
   }
 
@@ -305,8 +307,17 @@ export class LocalProcess {
         /* best-effort confined HOME */
       }
     }
+    let effectiveArgv = argv;
+    let rewritten = false;
+    if (this.rewriter) {
+      const rw = await this.rewriter.rewrite(argv, { cwd: cwdInfo.abs, env: this.env, signal });
+      if (rw?.argv?.length) {
+        effectiveArgv = rw.argv;
+        rewritten = true;
+      }
+    }
     const result = await spawnCapture({
-      argv,
+      argv: effectiveArgv,
       cwd: cwdInfo.abs,
       env: this.env,
       timeoutMs: timeoutMs ?? this.timeoutMs,
@@ -317,10 +328,11 @@ export class LocalProcess {
       spawnFn: this.spawnFn,
     });
     if (result.spawnError) {
-      throw new ProcessError('PROCESS_SPAWN_FAILED', `failed to spawn ${argv[0]}: ${result.spawnError.message}`);
+      throw new ProcessError('PROCESS_SPAWN_FAILED', `failed to spawn ${effectiveArgv[0]}: ${result.spawnError.message}`);
     }
     const out = {
-      argv,
+      argv: effectiveArgv,
+      ...(rewritten ? { requestedArgv: argv } : {}),
       cwd: cwdInfo.rel,
       exitCode: result.exitCode,
       signal: result.signal,
@@ -335,7 +347,8 @@ export class LocalProcess {
       type: 'process/exec',
       data: {
         sandbox: 'local',
-        argv,
+        argv: effectiveArgv,
+        ...(rewritten ? { requestedArgv: argv } : {}),
         cwd: cwdInfo.rel,
         exitCode: out.exitCode,
         signal: out.signal,

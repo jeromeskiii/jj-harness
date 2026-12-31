@@ -175,16 +175,31 @@ export function createHooks({
       if (atBoundary) resetTurnSnapshotState();
 
       if (atBoundary || ctx.forceCompaction) {
+        const trigger = ctx.forceCompaction ? 'context_overflow' : 'threshold';
         if (compaction.shouldCompact({ messages, force: Boolean(ctx.forceCompaction) })) {
-          const res = await compaction.compact({
+          // Cheap stage first: clear old tool-result payloads before paying for a model summary.
+          const elided = await compaction.microcompact({
             messages,
-            trigger: ctx.forceCompaction ? 'context_overflow' : 'threshold',
+            trigger,
             turn: ctx.turn,
             step: ctx.step,
             atTurnBoundary: atBoundary,
             signal: ctx.signal,
           });
-          if (res.compacted) messages = deriveMessages(session.entries());
+          if (elided?.compacted) messages = deriveMessages(session.entries());
+          // Elision alone may bring a threshold-triggered payload back under the limit. A
+          // provider-reported overflow is always followed by a summary to guarantee a shrink.
+          if (compaction.shouldCompact({ messages, force: Boolean(ctx.forceCompaction) })) {
+            const res = await compaction.compact({
+              messages,
+              trigger,
+              turn: ctx.turn,
+              step: ctx.step,
+              atTurnBoundary: atBoundary,
+              signal: ctx.signal,
+            });
+            if (res.compacted) messages = deriveMessages(session.entries());
+          }
         }
       }
 
@@ -306,6 +321,34 @@ export function createHooks({
         let spillInfo = null;
         try {
           const written = fs.write(spillRel, content, { signal: ctx.signal, scope: ['.jjh/spill'] });
+          // Spill files live inside the workspace; a self-ignoring .jjh/.gitignore keeps the
+          // workspace's git/jj status clean. Best effort: a failure here never fails the tool.
+          try {
+            const ignoreFile = fs.read('.jjh/.gitignore', { signal: ctx.signal });
+            const ignoreText = ignoreFile.content ?? '';
+            const coversSpill = ignoreText.split(/\r?\n/).some((line) => {
+              const entry = line.trim();
+              return (
+                entry === '*' ||
+                entry === 'spill' ||
+                entry === 'spill/' ||
+                entry === '/spill' ||
+                entry === '/spill/' ||
+                entry === '.jjh' ||
+                entry === '.jjh/'
+              );
+            });
+            if (!coversSpill) {
+              const next = ignoreText === '' || ignoreText.endsWith('\n') ? `${ignoreText}spill/\n` : `${ignoreText}\nspill/\n`;
+              fs.write('.jjh/.gitignore', next, { signal: ctx.signal, scope: ['.jjh'] });
+            }
+          } catch {
+            try {
+              fs.write('.jjh/.gitignore', '*\n', { signal: ctx.signal, scope: ['.jjh'] });
+            } catch {
+              /* ignore */
+            }
+          }
           spillInfo = { path: written.path, bytes: written.bytes, sha256: sha256Hex(content) };
           session.append('tool/spill', {
             toolCallId: ctx.toolCallId,

@@ -557,6 +557,64 @@ test(
   },
 );
 
+test(
+  'Week 4: Docker sandbox image with Blood runs blood check inside container with zero tool changes',
+  { skip: !HAS_DOCKER_JJ },
+  async () => {
+    const ws = tempWorkspace('jjh-docker-blood-');
+    const sessDir = tempWorkspace('jjh-docker-blood-sess-');
+    const home = tempWorkspace('jjh-docker-blood-home-');
+    try {
+      writeFileSync(join(ws, 'package.blood'), 'Package { name: "hello" }\n');
+      mkdirSync(join(ws, 'src'), { recursive: true });
+      writeFileSync(
+        join(ws, 'src/main.blood'),
+        'namespace hello\npub fn add(a: u64, b: u64) -> u64 { a + b }\n\ntest "adds" {\n    assert add(1, 2) == 3\n}\n',
+      );
+      const rt = createRuntime({
+        workspaceRoot: ws,
+        provider: 'mock',
+        script: [
+          {
+            kind: 'stream',
+            toolCalls: [
+              {
+                id: 'b1',
+                name: 'process_exec',
+                argsRaw: JSON.stringify({ argv: ['blood', 'check'], cwd: '.' }),
+              },
+              {
+                id: 'b2',
+                name: 'process_exec',
+                argsRaw: JSON.stringify({ argv: ['blood', 'test'], cwd: '.' }),
+              },
+            ],
+          },
+          { kind: 'stream', text: 'blood in docker ok' },
+        ],
+        sessionPath: join(sessDir, 'session.jsonl'),
+        sandbox: 'docker',
+        dockerImage: DOCKER_JJ_IMAGE,
+        childEnv: { HOME: home },
+        approvalPrompt: async () => 'allow_once',
+      });
+      const res = await rt.run({ text: 'run blood in docker' });
+      assert.equal(res.ok, true);
+      const results = rt.session.find('tool/result');
+      assert.match(results[0].data.content, /ok: check/);
+      assert.match(results[1].data.content, /ok listed=0 picked=1 executed=1 passed=1/);
+      const execs = rt.session.find('process/exec');
+      assert.equal(execs.length, 2);
+      assert.ok(execs.every((e) => e.data.sandbox === 'docker' && e.data.image === DOCKER_JJ_IMAGE && e.data.exitCode === 0));
+      assert.equal(validateReplay(rt.session.entries()).ok, true);
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+      rmSync(sessDir, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
+
 test('D2 Config/Secrets seam: env read once, redaction of secrets and PII', () => {
   const ws = tempWorkspace('jjh-cfg-');
   try {
@@ -571,6 +629,27 @@ test('D2 Config/Secrets seam: env read once, redaction of secrets and PII', () =
     });
     assert.equal(cfg.allowlist.includes('node'), true);
     assert.equal(cfg.allowlist.includes('jj'), true);
+    assert.equal(cfg.allowlist.includes('blood'), true);
+    assert.equal(cfg.allowlist.includes('blood-dev'), true);
+    // --exec-allowlist / JJH_EXEC_ALLOWLIST extend the defaults instead of replacing them.
+    const extended = Config.load({
+      workspaceRoot: ws,
+      env: { PATH: '/usr/bin:/bin', HOME: '/tmp' },
+      execAllowlist: ['blood'],
+    });
+    for (const cmd of ['jj', 'git', 'node', 'rg', 'ls', 'cat', 'blood']) {
+      assert.equal(extended.allowlist.includes(cmd), true, `${cmd} must stay allowlisted`);
+    }
+    const extendedEnv = Config.load({
+      workspaceRoot: ws,
+      env: { PATH: '/usr/bin:/bin', HOME: '/tmp', JJH_EXEC_ALLOWLIST: 'blood, blood-dev' },
+    });
+    for (const cmd of ['jj', 'git', 'node', 'rg', 'ls', 'cat', 'blood', 'blood-dev']) {
+      assert.equal(extendedEnv.allowlist.includes(cmd), true, `${cmd} must stay allowlisted`);
+    }
+    assert.equal(Config.load({ workspaceRoot: ws, env: { PATH: '/usr/bin:/bin', HOME: '/tmp' } }).instructions, 'AGENTS.md');
+    assert.equal(Config.load({ workspaceRoot: ws, env: { PATH: '/usr/bin:/bin', HOME: '/tmp' }, instructions: 'none' }).instructions, null);
+    assert.equal(Config.load({ workspaceRoot: ws, env: { PATH: '/usr/bin:/bin', HOME: '/tmp', JJH_INSTRUCTIONS: 'CLAUDE.md' } }).instructions, 'CLAUDE.md');
     assert.equal(cfg.redactor.redactString('key sk-supersecret123456 here'), 'key [REDACTED:secret] here');
     assert.equal(cfg.redactor.redactString('mail me a@b.com'), 'mail me [REDACTED:email]');
     assert.equal(cfg.redactor.redactString('ghp_1234567890abcdef'), '[REDACTED:github-token]');
@@ -604,6 +683,23 @@ test('D2 Config/Secrets seam: env read once, redaction of secrets and PII', () =
     assert.equal(Config.load({ env: { PATH: '/usr/bin:/bin', HOME: '/tmp', JJH_MODEL: 'm-x' }, provider: 'anthropic' }).model, 'm-x');
     assert.equal(anthropic.redactor.redactString('anth-secret-key-123'), '[REDACTED:secret]');
 
+    const venice = Config.load({
+      env: {
+        PATH: '/usr/bin:/bin',
+        HOME: '/tmp',
+        VENICE_API_KEY: 'VENICE_INFERENCE_KEY_abcdefghijklmnopqrstuvwxyz0123456789ABCD',
+        VENICE_BASE_URL: 'https://venice.example/api/v1',
+      },
+      provider: 'venice',
+    });
+    assert.equal(venice.apiKey, 'VENICE_INFERENCE_KEY_abcdefghijklmnopqrstuvwxyz0123456789ABCD');
+    assert.equal(venice.baseUrl, 'https://venice.example/api/v1');
+    assert.equal(venice.model, 'deepseek-v4-1-flash-1017-uncensored');
+    const veniceDefault = Config.load({ env: { PATH: '/usr/bin:/bin', HOME: '/tmp', VENICE_API_KEY: 'k-venice-123456' }, provider: 'venice' });
+    assert.equal(veniceDefault.baseUrl, 'https://api.venice.ai/api/v1');
+    assert.equal(Config.load({ env: { PATH: '/usr/bin:/bin', HOME: '/tmp', VENICE_API_KEY: 'k-venice-123456' }, provider: 'venice', model: 'm-v' }).model, 'm-v');
+    assert.equal(Config.load({ env: { PATH: '/usr/bin:/bin', HOME: '/tmp', OPENAI_API_KEY: 'o-key-123456' }, provider: 'venice' }).apiKey, null, 'venice never falls back to OPENAI_API_KEY');
+
     const explicit = Config.load({
       workspaceRoot: ws,
       env: { PATH: '/usr/bin:/bin', HOME: '/tmp' },
@@ -624,6 +720,50 @@ test('D2 Config: a user-supplied verify command is authorized in the process all
       verifyArgv: ['/usr/bin/env', 'true'],
     });
     assert.ok(cfg.allowlist.includes('/usr/bin/env'), 'verify argv[0] must be in the allowlist');
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('D2 Config: optional Headroom proxy URL routes baseUrl without breaking explicit overrides', () => {
+  const ws = tempWorkspace('jjh-headroom-cfg-');
+  try {
+    const openai = Config.load({
+      workspaceRoot: ws,
+      env: { PATH: '/usr/bin:/bin', HOME: '/tmp', JJH_HEADROOM_URL: 'http://127.0.0.1:8787/' },
+      provider: 'openai',
+    });
+    assert.equal(openai.headroomUrl, 'http://127.0.0.1:8787');
+    assert.equal(openai.baseUrl, 'http://127.0.0.1:8787/v1');
+
+    const venice = Config.load({
+      workspaceRoot: ws,
+      env: { PATH: '/usr/bin:/bin', HOME: '/tmp', JJH_HEADROOM_URL: 'http://127.0.0.1:8787/v1' },
+      provider: 'venice',
+    });
+    assert.equal(venice.baseUrl, 'http://127.0.0.1:8787/v1');
+
+    const anthropic = Config.load({
+      workspaceRoot: ws,
+      env: { PATH: '/usr/bin:/bin', HOME: '/tmp', JJH_HEADROOM_URL: 'http://127.0.0.1:8787/' },
+      provider: 'anthropic',
+    });
+    assert.equal(anthropic.baseUrl, 'http://127.0.0.1:8787');
+
+    const explicitBase = Config.load({
+      workspaceRoot: ws,
+      env: { PATH: '/usr/bin:/bin', HOME: '/tmp', JJH_HEADROOM_URL: 'http://127.0.0.1:8787', JJH_BASE_URL: 'https://override.example/v1' },
+      provider: 'openai',
+    });
+    assert.equal(explicitBase.baseUrl, 'https://override.example/v1');
+
+    const explicitHeadroom = Config.load({
+      workspaceRoot: ws,
+      env: { PATH: '/usr/bin:/bin', HOME: '/tmp', JJH_BASE_URL: 'https://override.example/v1' },
+      provider: 'openai',
+      headroomUrl: 'http://127.0.0.1:9999/',
+    });
+    assert.equal(explicitHeadroom.baseUrl, 'http://127.0.0.1:9999/v1');
   } finally {
     rmSync(ws, { recursive: true, force: true });
   }

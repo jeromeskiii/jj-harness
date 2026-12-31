@@ -10,14 +10,16 @@ export const SECRET_PATTERNS = [
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g, '[REDACTED:private-key]'],
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*$/g, '[REDACTED:private-key]'],
   // Covers sk-ant-api03-... (Anthropic) via the hyphen/underscore character class.
-  [/sk-(?:proj-)?[A-Za-z0-9_-]{8,}/g, '[REDACTED:sk-key]'],
+  [/\bsk-(?:proj-)?[A-Za-z0-9_-]{8,}/g, '[REDACTED:sk-key]'],
   // Stripe-style sk_/pk_/rk_ keys and hyphenated pk-/rk- keys (e.g. Langfuse pk-lf-...).
   [/\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{8,}/g, '[REDACTED:api-key]'],
   [/\b(?:pk|rk)-[A-Za-z0-9_-]{16,}/g, '[REDACTED:api-key]'],
-  [/gh[pousr]_[A-Za-z0-9]{10,}/g, '[REDACTED:github-token]'],
-  [/AKIA[0-9A-Z]{16}/g, '[REDACTED:aws-key]'],
-  [/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [REDACTED]'],
-  [/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[REDACTED:jwt]'],
+  [/\bgh[pousr]_[A-Za-z0-9]{10,}/g, '[REDACTED:github-token]'],
+  // Venice keys: VENICE_INFERENCE_KEY_<42> / VENICE_ADMIN_KEY_<42>, older hyphenated prefixes, and bare 42-char keys are not matched (too short to be safe).
+  [/\bVENICE[_-](?:INFERENCE|ADMIN)[_-]KEY[_-][A-Za-z0-9_-]{8,}/g, '[REDACTED:venice-key]'],
+  [/\bAKIA[0-9A-Z]{16}/g, '[REDACTED:aws-key]'],
+  [/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [REDACTED]'],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[REDACTED:jwt]'],
   [/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED:email]'],
 ];
 
@@ -53,7 +55,16 @@ export function createRedactor({ secrets = [] } = {}) {
   return { redactString, redact, secrets: known };
 }
 
-const DEFAULT_ALLOWLIST = ['jj', 'git', 'node', 'rg', 'ls', 'cat'];
+const DEFAULT_ALLOWLIST = ['jj', 'git', 'node', 'rg', 'ls', 'cat', 'blood', 'blood-dev'];
+
+function parseRtkMode(raw) {
+  if (raw === undefined || raw === null || raw === '') return 'auto';
+  const s = String(raw).trim().toLowerCase();
+  if (s === '0' || s === 'false' || s === 'off') return 'off';
+  if (s === '1' || s === 'true' || s === 'on') return 'on';
+  if (s === 'auto') return 'auto';
+  throw Object.assign(new Error(`JJH_RTK/--rtk must be auto|on|off, got "${raw}"`), { code: 'INVALID_RTK_MODE', exit: 2 });
+}
 
 // Policy overrides arrive as JSON in the env so hosted deployments can set windows without code changes.
 function parseRetentionEnv(raw) {
@@ -97,6 +108,9 @@ export class Config {
     const workspaceRoot = options.workspaceRoot ?? process.cwd();
     const provider = options.provider ?? 'mock';
     const anthropic = provider === 'anthropic';
+    const venice = provider === 'venice';
+    // Provider key env var and base URL; JJH_API_KEY always wins over the provider-specific name.
+    const providerKeyEnv = anthropic ? 'ANTHROPIC_API_KEY' : venice ? 'VENICE_API_KEY' : 'OPENAI_API_KEY';
     // An exported-but-empty variable (JJH_API_KEY=) is unset, so it falls through to the provider key.
     // An explicit empty option stays empty and is rejected by the missing-key guard instead.
     const envKey = (name) => (env[name]?.trim() ? env[name] : undefined);
@@ -105,22 +119,43 @@ export class Config {
     const apiKey =
       explicitKey ??
       envKey('JJH_API_KEY') ??
-      envKey(anthropic ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY') ??
+      envKey(providerKeyEnv) ??
       null;
+    const normaliseHeadroom = (value) => {
+      const trimmed = typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '';
+      return trimmed || null;
+    };
+    const toHeadroomBase = (url) => (url ? (anthropic || /\/v1$/.test(url) ? url : `${url}/v1`) : null);
+    const explicitHeadroomUrl = normaliseHeadroom(options.headroomUrl);
+    const headroomUrl = explicitHeadroomUrl ?? normaliseHeadroom(env.JJH_HEADROOM_URL);
+    const explicitHeadroomBaseUrl = toHeadroomBase(explicitHeadroomUrl);
+    const headroomBaseUrl = toHeadroomBase(headroomUrl);
     const baseUrl =
       options.baseUrl ??
+      explicitHeadroomBaseUrl ??
       env.JJH_BASE_URL ??
+      headroomBaseUrl ??
       (anthropic
         ? env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com'
-        : env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1');
-    const model = options.model ?? env.JJH_MODEL ?? (anthropic ? null : 'gpt-4o-mini');
+        : venice
+          ? env.VENICE_BASE_URL ?? 'https://api.venice.ai/api/v1'
+          : env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1');
+    const model = options.model ?? env.JJH_MODEL ?? (anthropic ? null : venice ? 'deepseek-v4-1-flash-1017-uncensored' : 'gpt-4o-mini');
     // Anthropic has no default: a guessed ID can be wrong or retired, so createRuntime requires an explicit one.
     const jjBin = resolveJjBin(env, options.jjBin, { lenient: Boolean(options.lenientJjBin) });
-    const allowlist = options.execAllowlist
+    const allowlistExtra = options.execAllowlist
       ? [...options.execAllowlist]
       : env.JJH_EXEC_ALLOWLIST
         ? env.JJH_EXEC_ALLOWLIST.split(',').map((s) => s.trim()).filter(Boolean)
-        : [...new Set([...DEFAULT_ALLOWLIST, basename(jjBin)])];
+        : [];
+    // --exec-allowlist / JJH_EXEC_ALLOWLIST extend the defaults; they never remove jj/git/node/rg/ls/cat.
+    const allowlist = [...new Set([...DEFAULT_ALLOWLIST, basename(jjBin), ...allowlistExtra])];
+    // Repo instructions file injected into every session (relative to the workspace). `none` disables it.
+    const rawInstructions = options.instructions ?? env.JJH_INSTRUCTIONS ?? 'AGENTS.md';
+    const instructions = rawInstructions === null || /^(none|off)$/i.test(rawInstructions) ? null : rawInstructions;
+    // Project skills (`.agents/skills/*/SKILL.md`) are injected after the instructions file.
+    const rawSkills = options.skills ?? env.JJH_SKILLS ?? '.agents/skills/*/SKILL.md';
+    const skills = rawSkills === null || /^(none|off)$/i.test(rawSkills) ? null : String(rawSkills);
     // A user-supplied verification command is trusted config, not a model-generated tool call.
     // Add its argv[0] so the (model-facing) allowlist does not silently veto the verifier — which
     // would fail every verify and, with rollback enabled, could roll back otherwise-good edits.
@@ -151,12 +186,15 @@ export class Config {
       provider,
       apiKey,
       baseUrl,
+      headroomUrl,
       jjBin,
       allowlist,
       childEnv,
       redactor,
       sessionDir: options.sessionDir ?? env.JJH_SESSION_DIR ?? join(homedir(), '.jjh', 'sessions'),
       spillDir: options.spillDir ?? join(workspaceRoot, '.jjh', 'spill'),
+      instructions,
+      skills,
       contextWindow: options.contextWindow ?? (Number(env.JJH_CONTEXT_WINDOW) || 128000),
       compactionMargin: options.compactionMargin ?? 8192,
       recentTurns: options.recentTurns ?? 2,
@@ -171,6 +209,9 @@ export class Config {
       pinned: Boolean(options.pinned),
       pinnedFiles: options.pinnedFiles ?? [],
       sandbox: options.sandbox ?? env.JJH_SANDBOX ?? 'local',
+      rtk: parseRtkMode(options.rtk ?? env.JJH_RTK),
+      rtkBin: options.rtkBin ?? env.JJH_RTK_BIN ?? 'rtk',
+      rtkTimeoutMs: options.rtkTimeoutMs ?? (Number(env.JJH_RTK_TIMEOUT_MS) || 2000),
       dockerImage: options.dockerImage ?? env.JJH_DOCKER_IMAGE ?? 'node:24-alpine',
       dockerBin: options.dockerBin ?? env.JJH_DOCKER_BIN ?? 'docker',
       maxReadBytes: options.maxReadBytes ?? 2 * 1024 * 1024,

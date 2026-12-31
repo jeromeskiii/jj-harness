@@ -15,8 +15,8 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
       - name: Verify release tag
@@ -26,6 +26,18 @@ jobs:
           version=$(node -p "require('./package.json').version")
           test "$RELEASE_TAG" = "v$version"
       - run: npm ci --no-audit --no-fund
+      - name: Install and build MCP adapter
+        run: |
+          (cd mcp-server && npm ci --no-audit --no-fund)
+          ./mcp-server/node_modules/.bin/tsc -p mcp-server/tsconfig.jjh.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tui/go.mod
+          cache-dependency-path: tui/go.sum
+      - name: Build and test Go TUI
+        run: |
+          npm run tui:build:platforms
+          npm run tui:test
       - name: Install jj (pinned, checksum-verified)
         run: scripts/install-jj.sh
       - run: npm test
