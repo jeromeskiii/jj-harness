@@ -38,6 +38,7 @@ JJH_API_KEY=... node src/cli/main.mjs run "Summarize README.md" --provider anthr
 # --auto-exec approves the allowlisted call.
 JJH_API_KEY=... node src/cli/main.mjs run "Check jj status and summarize what changed" --provider openai --workspace /path/to/jj-workspace --yes --json
 npm run smoke                             # mandatory pre-release live smoke (fails closed without a key)
+node src/cli/main.mjs smoke --provider venice --json   # same gate against Venice
 
 # Record a fixture, replay it (record to a scratch path: fixtures/ is tracked)
 node src/cli/main.mjs run "record me" --provider mock --script script.json --record /tmp/x-record.jsonl
