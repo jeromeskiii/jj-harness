@@ -134,3 +134,37 @@ test('template strings can supply JSX style property values', () => {
   const source = 'const style = { padding: `23px`, gap: `${size}px 7px` };';
   assert.deepEqual(scan('card.tsx', source).map(v => v.value), ['23px', '7px']);
 });
+
+test('inline style values end at the attribute boundary', () => {
+  const source = '<div style="padding:23px"><p style="margin:9px">';
+  assert.deepEqual(scan('card.html', source).map(v => v.value), ['23px', '9px']);
+});
+
+test('incomplete JSX preserves numeric styles', () => {
+  assert.deepEqual(scan('card.jsx', 'const e=<div style={{padding:23}}><span').map(v => v.value), ['23px']);
+});
+
+test('interpolation suffixes are not independent lengths', () => {
+  const source = 'const style = { padding: `${1}6px` };';
+  assert.deepEqual(scan('card.tsx', source + 'const Box = styled.div`gap: ${size}6px 7px;`;').map(v => v.value), ['7px']);
+});
+
+test('CSS interpolation results are scanned without unrelated JS strings', () => {
+  const source = 'const unrelated = "gap: 9px"; const Box = styled.div`${p => p.big && "padding: 23px;"}`;';
+  assert.deepEqual(scan('card.tsx', source).map(v => v.value), ['23px']);
+});
+
+test('spacing values traverse alternatives and TS wrappers but not call arguments', () => {
+  const source = 'const s={padding: compact ? 16 : 23, gap: x || "7px", margin:"9px" as const, inset: fn(29)}';
+  assert.deepEqual(scan('card.tsx', source).map(v => v.value), ['23px', '7px', '9px']);
+});
+
+test('unrelated style changes preserve sibling fingerprints', () => {
+  const source = 'const first = {padding:23}; const second = {padding:23};';
+  assert.equal(scan('styles.tsx', source)[1].fingerprint, scan('styles.tsx', source.replace('23', '16'))[0].fingerprint);
+});
+
+test('plain CSS templates retain declarations and skip partial units', () => {
+  const source = 'const card = `margin:23px; gap: 5px${unit};`;';
+  assert.deepEqual(scan('card.tsx', source).map(v => v.value), ['23px']);
+});

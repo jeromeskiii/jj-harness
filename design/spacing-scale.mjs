@@ -33,6 +33,14 @@ function stripComments(source, lineComments) {
 }
 
 function* declarations(file, source) {
+  if (/\.(html|vue)$/i.test(file)) {
+    const markup = source.replace(/<!--[\s\S]*?-->/g, '');
+    const styles = /<style\b[^>]*>([\s\S]*?)<\/style\s*>|\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+    for (const match of markup.matchAll(styles)) {
+      yield* cssDeclarations(match[1] ?? match[2] ?? match[3] ?? match[4], false);
+    }
+    return;
+  }
   if (!/\.[jt]sx$/i.test(file)) {
     yield* cssDeclarations(source, file.endsWith('.scss'));
     return;
@@ -51,45 +59,106 @@ function* declarations(file, source) {
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
     // An editor may be midway through an incomplete JSX element.
-    yield* cssDeclarations(source, true);
+    const partial = stripComments(source, true);
+    for (const match of partial.matchAll(SPACING_DECL)) {
+      const rest = partial.slice(match.index + match[0].length);
+      const literal = /^(?:"([^"]*)"|'([^']*)'|(-?\d*\.?\d+)(?=\s*[,}]|\s*$))/.exec(rest);
+      const value = literal ? literal[1] ?? literal[2] ?? literal[3] + 'px' : /^[^;{},]*/.exec(rest)[0];
+      yield { symbol: 'module', value };
+    }
     return;
   }
   yield* scriptDeclarations(tree.program);
 }
 
-function* scriptDeclarations(node) {
+function templateText(node) {
+  // Drop numeric fragments attached to an unknown interpolation.
+  return node.quasis.map((part, i) => {
+    const text = part.value.cooked ?? part.value.raw;
+    const whole = i === 0 ? text : text.replace(/^[\d.]+px\b/i, '');
+    return part.tail ? whole : whole.replace(/-?[\d.]+px$/i, '');
+  }).join(' ');
+}
+
+// Only follow expressions whose value can be returned. Arguments, tests and
+// type annotations are not themselves spacing values.
+function* values(node, css = false) {
+  if (!node) return;
+  switch (node.type) {
+    case 'StringLiteral': yield node.value; break;
+    case 'TemplateLiteral': yield templateText(node); break;
+    case 'NumericLiteral': if (!css) yield node.value + 'px'; break;
+    case 'UnaryExpression':
+      if (!css && ['+', '-'].includes(node.operator) && node.argument.type === 'NumericLiteral') {
+        yield node.operator + node.argument.value + 'px';
+      }
+      break;
+    case 'ConditionalExpression':
+      yield* values(node.consequent, css);
+      yield* values(node.alternate, css);
+      break;
+    case 'LogicalExpression':
+      if (node.operator !== '&&') yield* values(node.left, css);
+      yield* values(node.right, css);
+      break;
+    case 'TSAsExpression':
+    case 'TSSatisfiesExpression':
+    case 'TSNonNullExpression':
+    case 'ParenthesizedExpression':
+      yield* values(node.expression, css);
+      break;
+    case 'ArrowFunctionExpression':
+    case 'FunctionExpression':
+      if (css) yield* values(node.body, true);
+      break;
+    case 'BlockStatement':
+      if (css) for (const statement of node.body) yield* values(statement, true);
+      break;
+    case 'ReturnStatement':
+      if (css) yield* values(node.argument, true);
+      break;
+  }
+}
+
+function* scriptDeclarations(node, symbol = 'module') {
   if (!node?.type) return;
+  if (node.type === 'VariableDeclarator' || node.type === 'FunctionDeclaration') {
+    symbol = node.id?.name ?? symbol;
+  }
   if (node.type === 'TemplateLiteral') {
-    // Keep CSS blocks intact across interpolation holes. Scan the expressions
-    // independently so nested JSX retains JavaScript numeric pixel semantics.
-    yield* cssDeclarations(node.quasis.map(part => part.value.raw).join(' '), false);
-    for (const expression of node.expressions) yield* scriptDeclarations(expression);
+    yield* cssDeclarations(templateText(node), false, symbol);
+    for (const expression of node.expressions) yield* scriptDeclarations(expression, symbol);
+    return;
+  }
+  if (node.type === 'TaggedTemplateExpression') {
+    const template = node.quasi;
+    yield* cssDeclarations(templateText(template), false, symbol);
+    for (const expression of template.expressions) {
+      if (!['TaggedTemplateExpression', 'TemplateLiteral'].includes(expression.type)) {
+        for (const css of values(expression, true)) yield* cssDeclarations(css, false, symbol);
+      }
+      yield* scriptDeclarations(expression, symbol);
+    }
     return;
   }
   if (node.type === 'ObjectProperty' && (!node.computed || node.key.type === 'StringLiteral')) {
     const key = node.key.name ?? node.key.value;
-    const literal = node.value;
-    let value;
-    if (literal.type === 'TemplateLiteral') value = literal.quasis.map(part => part.value.raw).join(' ');
-    if (literal.type === 'StringLiteral') value = literal.value;
-    if (literal.type === 'NumericLiteral') value = literal.value + 'px';
-    if (literal.type === 'UnaryExpression' && literal.operator === '-' && literal.argument.type === 'NumericLiteral') {
-      value = '-' + literal.argument.value + 'px';
-    }
-    if (typeof key === 'string' && value != null && SPACING_PROPERTY.test(key)) {
-      yield { symbol: 'module', value };
+    if (typeof key === 'string' && SPACING_PROPERTY.test(key)) {
+      for (const value of values(node.value)) yield { symbol, value };
+    } else if (key != null) {
+      symbol = symbol + '.' + key;
     }
   }
   for (const child of Object.values(node)) {
     if (Array.isArray(child)) {
-      for (const entry of child) yield* scriptDeclarations(entry);
+      for (const entry of child) yield* scriptDeclarations(entry, symbol);
     } else if (child?.type) {
-      yield* scriptDeclarations(child);
+      yield* scriptDeclarations(child, symbol);
     }
   }
 }
 
-function* cssDeclarations(source, lineComments) {
+function* cssDeclarations(source, lineComments, owner = 'module') {
   const text = stripComments(source, lineComments);
   const stack = [];
   let cursor = 0;
@@ -107,7 +176,9 @@ function* cssDeclarations(source, lineComments) {
     }
     const rest = text.slice(match.index + match[0].length);
     const value = /^[^;{}]*/.exec(rest)[0];
-    yield { symbol: stack.at(-1) ?? 'module', value };
+    const selector = stack.at(-1);
+    const symbol = selector && owner !== 'module' ? owner + ' ' + selector : selector ?? owner;
+    yield { symbol, value };
   }
 }
 
