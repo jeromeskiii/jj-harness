@@ -209,6 +209,7 @@ test('Week 2 acceptance: agent edits files through confined tools; replay valida
   const rt = createRuntime({
     workspaceRoot: ws,
     provider: 'mock',
+    configPath: 'none',
     script: [
       { kind: 'stream', toolCalls: [{ id: 'w1', name: 'fs_write', argsRaw: JSON.stringify({ path: 'dir/a.txt', content: 'hello' }) }] },
       { kind: 'stream', toolCalls: [{ id: 'g1', name: 'fs_glob', argsRaw: JSON.stringify({ pattern: '**/*.txt' }) }] },
@@ -233,6 +234,7 @@ test('Week 3 P2: compaction keeps recent turns + pinned files, carries snapshot,
   const rt = createRuntime({
     workspaceRoot: ws,
     provider: 'mock',
+    configPath: 'none',
     script: [
       { kind: 'stream', text: 'answer to turn one' },
       { kind: 'summarize', summary: 'MODEL SUMMARY: turn one was about files.' },
@@ -301,6 +303,7 @@ test('P2 microcompact: threshold clears old tool results first, skipping the mod
   const rt = createRuntime({
     workspaceRoot: ws,
     provider: 'mock',
+    configPath: 'none',
     script: [
       { kind: 'stream', toolCalls: [{ id: 'r1', name: 'fs_read', argsRaw: JSON.stringify({ path: 'big.txt' }) }] },
       { kind: 'stream', text: 'first answer' },
@@ -392,6 +395,7 @@ test('D3 beforeStop: stopping is a decision — post-edit verification continuat
   const rt = createRuntime({
     workspaceRoot: ws,
     provider: 'mock',
+    configPath: 'none',
     script: [
       { kind: 'stream', toolCalls: [{ id: 'w1', name: 'fs_write', argsRaw: JSON.stringify({ path: 'out.txt', content: 'x' }) }] },
       { kind: 'stream', text: 'first try' },
@@ -424,6 +428,7 @@ test('a truncated (length) reply never executes its tool calls', async () => {
   const rt = createRuntime({
     workspaceRoot: ws,
     provider: 'mock',
+    configPath: 'none',
     script: [
       { kind: 'stream', toolCalls: [{ id: 'w', name: 'fs_write', argsRaw: JSON.stringify({ path: 'a.txt', content: 'partial' }) }], finishReason: 'length' },
       { kind: 'stream', text: 'unused' },

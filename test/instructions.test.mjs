@@ -20,6 +20,7 @@ function cleanEnv(extra = {}) {
   return {
     PATH: process.env.PATH ?? '/usr/bin:/bin',
     HOME: process.env.HOME ?? '/tmp',
+    JJH_MEMORY: 'off',
     ...extra,
   };
 }

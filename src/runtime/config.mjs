@@ -488,6 +488,31 @@ export class Config {
     // Project skills (`.agents/skills/*/SKILL.md`) are injected after the instructions file.
     const rawSkills = options.skills ?? env.JJH_SKILLS ?? '.agents/skills/*/SKILL.md';
     const skills = rawSkills === null || /^(none|off)$/i.test(rawSkills) ? null : String(rawSkills);
+    // Plain Markdown cross-session memory: global (~/.jjh/memory.md) + project (.jjh/memory.md).
+    // `--memory none` or `JJH_MEMORY=off` disables; `--memory <file>` loads only that file.
+    const rawMemory = options.memory !== undefined ? options.memory : env.JJH_MEMORY;
+    let memory = 'default';
+    if (rawMemory === null || rawMemory === false || (rawMemory !== undefined && /^(none|off|0|false)$/i.test(String(rawMemory).trim()))) {
+      memory = null;
+    } else if (rawMemory !== undefined && String(rawMemory).trim() !== '') {
+      memory = String(rawMemory).trim();
+    }
+    const rawMemoryCap = options.memoryMaxBytes ?? env.JJH_MEMORY_MAX_BYTES;
+    const memoryMaxBytes =
+      rawMemoryCap !== undefined && Number.isFinite(Number(rawMemoryCap)) && Number(rawMemoryCap) > 0
+        ? Math.floor(Number(rawMemoryCap))
+        : 8192;
+    const globalMemoryPath =
+      options.globalMemoryPath !== undefined
+        ? options.globalMemoryPath
+        : provider === 'replay'
+          ? null
+          : resolvedConfigPath
+            ? join(dirname(resolvedConfigPath), 'memory.md')
+            : null;
+    const defaultGlobalMemoryPath = join(homedir(), '.jjh', 'memory.md');
+    const globalMemoryDisplayPath =
+      globalMemoryPath === defaultGlobalMemoryPath ? '~/.jjh/memory.md' : globalMemoryPath;
     // A user-supplied verification command is trusted config, not a model-generated tool call.
     // Add its argv[0] so the (model-facing) allowlist does not silently veto the verifier — which
     // would fail every verify and, with rollback enabled, could roll back otherwise-good edits.
@@ -536,6 +561,10 @@ export class Config {
       spillDir: options.spillDir ?? join(workspaceRoot, '.jjh', 'spill'),
       instructions,
       skills,
+      memory,
+      memoryMaxBytes,
+      globalMemoryPath,
+      globalMemoryDisplayPath,
       contextWindow: options.contextWindow ?? (Number(env.JJH_CONTEXT_WINDOW) || 128000),
       compactionMargin: options.compactionMargin ?? 8192,
       recentTurns: options.recentTurns ?? 2,

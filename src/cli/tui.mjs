@@ -15,6 +15,11 @@ import {
   loadImageAttachments,
   tryLoadLoneImagePath,
 } from '../runtime/attachments.mjs';
+import {
+  appendMemoryFact,
+  listMemorySources,
+  resolveWritableMemoryTarget,
+} from '../runtime/memory.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
@@ -42,13 +47,15 @@ const FAILED_STOP_REASONS = new Set([
 ]);
 
 const HELP_LINES = [
-  'commands: /help  /attach <file>  /todos [clear|toggle]  /status  /diff  /undo  /land [bookmark]  /commands  /model [id]  /compact  /expand  /thinking  /mcp  /session  /clear  /exit',
+  'commands: /help  /attach <file>  /remember [-g] <fact>  /memory  /todos [clear|toggle]  /status  /diff  /undo  /land [bookmark]  /commands  /model [id]  /compact  /expand  /thinking  /mcp  /session  /clear  /exit',
   'keys: Enter send/queue  ·  Shift/Alt+Enter newline  ·  Tab complete (@file, /cmds)  ·  Ctrl+O toggle tools  ·  Ctrl+R toggle thinking  ·  Ctrl+T toggle todos  ·  PgUp/PgDn/Wheel scroll  ·  Up/Down history  ·  Ctrl+C abort/exit  ·  Ctrl+D exit',
 ];
 
 export const SLASH_COMMANDS = [
   { name: '/help', desc: 'show commands and keys' },
   { name: '/attach', desc: 'attach an image to the next prompt' },
+  { name: '/remember', desc: 'append a dated fact to memory (-g for global)' },
+  { name: '/memory', desc: 'show global and project memory files' },
   { name: '/todos', desc: 'show, toggle, or clear checklist' },
   { name: '/status', desc: 'jj status' },
   { name: '/diff', desc: 'jj diff [args]' },
@@ -725,6 +732,7 @@ export function ingestEvent(view, event) {
             msg.role === 'user' &&
             typeof msg.content === 'string' &&
             !msg.content.startsWith('<repo_instructions') &&
+            !msg.content.startsWith('<memory') &&
             !msg.content.startsWith('<pinned_file') &&
             !msg.content.startsWith('<context_delta')
           ) {
@@ -1584,6 +1592,49 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
         } catch (err) {
           view.blocks.push({ role: 'error', text: `/attach failed: ${err?.message ?? err}` });
         }
+      }
+    } else if (name === '/remember') {
+      let fact = rawText.trim().slice(parts[0].length).trim();
+      let global = false;
+      if (fact === '-g' || fact === '--global') {
+        global = true;
+        fact = '';
+      } else if (fact.startsWith('-g ')) {
+        global = true;
+        fact = fact.slice(3).trim();
+      } else if (fact.startsWith('--global ')) {
+        global = true;
+        fact = fact.slice(9).trim();
+      }
+      if (!fact) {
+        view.blocks.push({ role: 'error', text: '/remember requires a fact (usage: /remember [-g|--global] <fact>)' });
+      } else {
+        try {
+          const target = resolveWritableMemoryTarget(runtime.config, { global });
+          const res = appendMemoryFact(target.path, fact, {
+            isProject: target.isProject,
+            workspaceRoot: runtime.config.workspaceRoot,
+            redactor: runtime.config.redactor,
+          });
+          view.blocks.push({ role: 'info', text: `remembered (${target.scope}: ${target.displayPath}): ${res.line}` });
+        } catch (err) {
+          view.blocks.push({ role: 'error', text: `/remember failed: ${err?.message ?? err}` });
+        }
+      }
+    } else if (name === '/memory') {
+      if (runtime.config.memory === null) {
+        view.blocks.push({ role: 'info', text: 'memory: disabled (--memory none or JJH_MEMORY=off)' });
+      } else {
+        const sources = listMemorySources(runtime.config);
+        const lines = [];
+        for (const s of sources) {
+          const cap = s.truncated ? ' [TRUNCATED]' : '';
+          lines.push(`[${s.scope}] ${s.displayPath} (${s.bytes}/${s.maxBytes} B${cap})`);
+          if (!s.exists || s.entries.length === 0) lines.push('  (empty)');
+          else for (const e of s.entries) lines.push(`  ${e.index}. ${e.date ? `[${e.date}] ` : ''}${e.text}`);
+        }
+        view.blocks.push({ role: 'info', text: 'memory' });
+        view.blocks.push({ role: 'code', text: lines.join('\n') });
       }
     } else if (name === '/session') {
       view.blocks.push({ role: 'info', text: runtime.session.path });

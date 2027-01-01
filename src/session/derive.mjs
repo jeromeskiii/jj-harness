@@ -76,6 +76,15 @@ export function deriveV1(entries) {
         });
         break;
       }
+      case 'context/memory': {
+        const source = String(data.path ?? 'memory.md').replace(/"/g, '&quot;');
+        const scope = data.scope ? ` scope="${String(data.scope).replace(/"/g, '&quot;')}"` : '';
+        messages.push({
+          role: 'user',
+          content: `<memory${scope} path="${source}">\n${String(data.content ?? '').replace(/<\/memory/gi, '&lt;/memory')}\n</memory>`,
+        });
+        break;
+      }
       case 'context/pin':
         messages.push({
           role: 'user',
