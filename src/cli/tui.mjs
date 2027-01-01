@@ -39,42 +39,47 @@ const MAGENTA = '35';
 const CYAN = '36';
 const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
-// 16-bit jjh shinobi mascot sprite (24x24 pixels -> 12 half-block ANSI rows).
+// CURSED + hand art sprite from assets/logo.png (44x32 pixels -> 16 half-block ANSI rows).
 const MASCOT_PALETTE = {
   '.': null,
-  K: '12;12;16',
-  W: '244;240;232',
-  S: '140;144;156',
-  L: '208;210;218',
-  D: '72;75;88',
-  C: '46;49;58',
-  O: '255;86;0',
+  D: '120;28;26',
+  R: '226;74;66',
+  G: '150;150;150',
+  W: '240;240;240',
 };
 const MASCOT_GRID = [
-  '...........KK...........',
-  '.........KKWWKK.........',
-  '.......KKWWWWSSK........',
-  '.....KKWWWWWWWSSK.......',
-  '....KWWKWWWWWWWSSSK.....',
-  '...KWWKWWWWWWWWWWSSK....',
-  '...KWWWWKKKKKKKKWWWK....',
-  '..KWWKSKKKKKKKKKKSWWK...',
-  '..KWKSKKKOKKKOKKKKSWK...',
-  '.KWKKSKKKKKKKKKKKKSKWK..',
-  '.KWKKSKKKOKKKOKKKKSKWK..',
-  '.KWKKSKKKOKKKOKKKKSKWK..',
-  '..KKKSKKOOKKOOKKKKSKK...',
-  '...KKSKKKKKKKKKKKKSKK...',
-  '....KKWWWWWWWWWWWWKK....',
-  '....KWWWWWWKKWWWWWKWWK..',
-  '.....KWWWWWWWWWWWWKWWWK.',
-  '....KKOOKWWWWWWKKOOKKK..',
-  '...KDDKOSOKKKKOSOKDDKWK.',
-  '..KDDDKOOOKKKKOOOKDDDK..',
-  '..KCCCDKKLLLLLLKKDCCCK..',
-  '..KCCCDKKLKLLKLKKDCCCK..',
-  '...KCCKOOOKKKKOOOKCCK...',
-  '....KKOOKKCCCCKKOOKK....',
+  '......GWWWG.WG.GWGWWWG.GWWWGGWWWWGWWWW......',
+  '.....WWG.WW.WG.GWGW..GWWG..WGW...GWG.WW.....',
+  '.....GW.....WG.GWGW..GWWW...GW...GWG..W.....',
+  '.....WW.....WG.GWGWWWW..WWWGGWWWWGWG..W.....',
+  '.....WW.....WG.GWGW.WW.....WGW...GWG..W.....',
+  '.....GWG.WW.WG.GWGW..WGWG..WGW...GWG.WG.....',
+  '......GWWWG..WWWGGW..GW.WWWGGWWWWGWWWW......',
+  '............................................',
+  'DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD',
+  'D..........WW.......GGWG..........G........D',
+  'D..........GWWWWGG.G.GG.WGG.G......G.......D',
+  'D............GGWGGWWWGWWG...G.......G.GG...D',
+  'D....G.........WW..GWWWGWG..W......GGG.W...D',
+  'D...GW..GWGGG..GG..GWWWGWW.GG.....GWG..W...D',
+  'D..GWGWWGWWW.G.WWGWGGW.WWGWGG.....GW..GG...D',
+  'D....WWWWWWWW..GWGGWWGGWWWGG.....WGW.GGGG..D',
+  'D.G..GW...WGW..GWGGGG.WWGWGGG..GWGWWWGGGGG.D',
+  'D.G.GW....WWG....WGW..GWWGW..G.WWWWWWWWGW..D',
+  'D.........WWG.....GW.G.WWGG.....WWW...GG..GD',
+  'D.........WGGWWG.GW..WWWWGWG.GWWWWW........D',
+  'D........GGWWGWW.GWWWG..WWWWGGWWGGGG.......D',
+  'D.........WG..WW.WW..WWW.W.GGGWW...WGG.....D',
+  'D...........G.WGGWWWW..GW..G..WWW...GW.....D',
+  'D..........GGGG.GW....WGGGGG.GWWG.GGWGW....D',
+  '.............GG.WG........GGWWWWWWGG.GG....D',
+  'D.........GGGGGGW........GGWWWG.....G......D',
+  'D.........WWGGGW........G.W.WW..G..........D',
+  'D........GW.GWWW.......GG.WWGGGWGGG.G......D',
+  'D......GG.G.GWWG......GG.GGG...GWG.G.......D',
+  'D......W....WG.......WWWGGG.G...G..........D',
+  '.....................G.G..GW...............D',
+  'DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD',
 ];
 
 export function renderMascot() {
@@ -120,7 +125,8 @@ function renderWelcomeLines({ width, version, providerLabel, sessionLabel }) {
     '',
     '',
   ];
-  return sprite.map((art, i) => `  ${art}   ${info[i] ?? ''}`);
+  const infoOffset = Math.max(0, Math.floor((sprite.length - info.length) / 2));
+  return sprite.map((art, i) => `  ${art}   ${info[i - infoOffset] ?? ''}`);
 }
 
 const FAILED_STOP_REASONS = new Set([
