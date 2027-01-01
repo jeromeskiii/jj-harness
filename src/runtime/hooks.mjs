@@ -53,14 +53,17 @@ export function createHooks({
   }
 
   async function captureJjSnapshot({ toolCallId, tool, signal }) {
+    if (signal?.aborted) return null;
     let out = null;
     let error = null;
     try {
+      // Do not forward the run AbortSignal into `jj op log`: jj snapshots the working copy into
+      // the colocated Git backend during `op log`, so SIGTERM mid-flight can leave stale
+      // `.git/index.lock` or `.git/refs/jj/keep/*.lock` files that break the subsequent rollback.
       out = await proc.exec({
         argv: [config.jjBin, '--no-pager', '--color=never', 'op', 'log', '--no-graph', '-n', '1', '-T', 'id ++ "\\n"'],
         cwd: '.',
         timeoutMs: 10000,
-        signal,
       });
     } catch (err) {
       error = { code: err?.code ?? 'JJ_SNAPSHOT_ERROR', message: err?.message ?? String(err) };
@@ -300,6 +303,13 @@ export function createHooks({
 
     // beforeTool — every side effect passes exactly one gate (permission policy object).
     beforeTool: async (ctx = {}) => {
+      const abortedDeny = () => ({
+        allowed: false,
+        decision: 'deny',
+        reason: 'aborted',
+        error: { code: 'ABORTED', message: 'tool call aborted' },
+      });
+      if (ctx.signal?.aborted) return abortedDeny();
       const gate = currentGate();
       if (gate) {
         const name = ctx.toolDef?.name ?? ctx.call?.name;
@@ -359,6 +369,7 @@ export function createHooks({
           };
         }
       }
+      if (decision.allowed && ctx.signal?.aborted) return abortedDeny();
       const mutating = Boolean(
         ctx.toolDef?.mutates || ctx.toolDef?.tier === 'write' || ctx.toolDef?.tier === 'process',
       );
@@ -374,6 +385,7 @@ export function createHooks({
           tool: ctx.toolDef?.name ?? ctx.call?.name,
           signal: ctx.signal,
         });
+        if (ctx.signal?.aborted) return abortedDeny();
         // --rollback-on-verify-fail promises to restore the workspace if verification fails or the
         // run aborts. Without a captured checkpoint that promise cannot be kept, so refuse the
         // mutation (fail closed) rather than make an edit that can no longer be rolled back.

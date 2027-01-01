@@ -1350,6 +1350,17 @@ test('abort path runs beforeStop rollback when rollbackOnVerifyFail is set', { s
     assert.equal(jj(['commit', '-m', 'seed']).status, 0);
 
     const controller = new AbortController();
+    let abortedDuringExec = false;
+    const spawnFn = (cmd, args, opts) => {
+      const child = spawn(cmd, args, opts);
+      // Abort once the long process_exec actually starts (after p1's jj snapshot completes).
+      if (cmd === 'node' && !abortedDuringExec) {
+        abortedDuringExec = true;
+        setImmediate(() => controller.abort());
+      }
+      return child;
+    };
+
     const rt = createRuntime({
       workspaceRoot: repo,
       jjBin: JJ_BIN,
@@ -1375,34 +1386,92 @@ test('abort path runs beforeStop rollback when rollbackOnVerifyFail is set', { s
       sessionPath: join(sessionDir, 'session.jsonl'),
       rollbackOnVerifyFail: true,
       approvalPrompt: async () => 'allow_once',
+      spawnFn,
     });
 
-    const runPromise = rt.run({ text: 'mutate then abort', signal: controller.signal });
-    const waitFor = async (predicate, timeoutMs = 4000) => {
-      const start = Date.now();
-      while (Date.now() - start < timeoutMs) {
-        if (predicate()) return true;
-        await new Promise((r) => setTimeout(r, 20));
-      }
-      return false;
-    };
-    const sawMutation = await waitFor(() => {
-      try {
-        return rt.session.find('worktree/mutation').length > 0;
-      } catch {
-        return false;
-      }
-    });
-    assert.equal(sawMutation, true);
-    // Abort during the long process_exec so the loop hits the post-tools abort branch.
-    await waitFor(() => rt.session.find('tool/call').some((e) => e.data.toolCallId === 'p1'));
-    controller.abort();
-    const res = await runPromise;
-    assert.ok(['aborted', 'aborted_rolled_back'].includes(res.stopReason), res.stopReason);
+    const res = await rt.run({ text: 'mutate then abort', signal: controller.signal });
+    assert.equal(abortedDuringExec, true);
+    assert.equal(res.stopReason, 'aborted_rolled_back');
     const rollbacks = rt.session.find('jj/rollback');
     assert.equal(rollbacks.length, 1);
+    assert.equal(rollbacks[0].data.ok, true);
     assert.equal(rollbacks[0].data.reason, 'aborted');
     assert.equal(readFileSync(join(repo, 'app.txt'), 'utf8'), 'good\n');
+    assert.equal(validateReplay(rt.session.entries()).ok, true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(sessionDir, { recursive: true, force: true });
+  }
+});
+
+test('abort during jj snapshot capture finishes snapshot cleanly and rolls back without stale locks', { skip: !HAS_JJ }, async () => {
+  const repo = tempWs('jjh-jj-abort-snap-');
+  const sessionDir = tempWs('jjh-jj-abort-snap-sess-');
+  try {
+    const jj = (args) => spawnSync(JJ_BIN, ['--no-pager', '--color=never', ...args], { cwd: repo, encoding: 'utf8' });
+    assert.equal(jj(['git', 'init']).status, 0);
+    assert.equal(jj(['config', 'set', '--repo', 'user.name', 'Test']).status, 0);
+    assert.equal(jj(['config', 'set', '--repo', 'user.email', 't@e.com']).status, 0);
+    writeFileSync(join(repo, 'app.txt'), 'good\n');
+    assert.equal(jj(['commit', '-m', 'seed']).status, 0);
+
+    const controller = new AbortController();
+    let opLogCalls = 0;
+    let nodeSpawned = false;
+    const spawnFn = (cmd, args, opts) => {
+      if (cmd === 'node') nodeSpawned = true;
+      const child = spawn(cmd, args, opts);
+      // Fire abort mid-flight during the 2nd jj op log (per-mutation snapshot before p1).
+      // jj must not be SIGTERM'd while holding colocated .git/*.lock files, and p1 must not run.
+      if (cmd === JJ_BIN && args.includes('op') && args.includes('log')) {
+        opLogCalls++;
+        if (opLogCalls === 2) {
+          setImmediate(() => controller.abort());
+        }
+      }
+      return child;
+    };
+
+    const rt = createRuntime({
+      workspaceRoot: repo,
+      jjBin: JJ_BIN,
+      execAllowlist: ['jj', 'node'],
+      provider: 'mock',
+      script: [
+        {
+          kind: 'stream',
+          toolCalls: [{ id: 'w1', name: 'fs_write', argsRaw: JSON.stringify({ path: 'app.txt', content: 'broken\n' }) }],
+        },
+        {
+          kind: 'stream',
+          toolCalls: [
+            {
+              id: 'p1',
+              name: 'process_exec',
+              argsRaw: JSON.stringify({ argv: ['node', '-e', 'process.exit(0)'], timeoutMs: 10000 }),
+            },
+          ],
+        },
+        { kind: 'stream', text: 'never' },
+      ],
+      sessionPath: join(sessionDir, 'session.jsonl'),
+      rollbackOnVerifyFail: true,
+      approvalPrompt: async () => 'allow_once',
+      spawnFn,
+    });
+
+    const res = await rt.run({ text: 'abort during snapshot', signal: controller.signal });
+    assert.equal(opLogCalls, 2);
+    assert.equal(rt.session.find('jj/snapshot_skipped').length, 0, 'in-flight jj snapshot must finish instead of being killed');
+    assert.equal(rt.session.find('jj/checkpoint').length, 2);
+    assert.equal(nodeSpawned, false, 'mutating tool must not execute after abort during its snapshot');
+    assert.equal(res.stopReason, 'aborted_rolled_back');
+    const rollbacks = rt.session.find('jj/rollback');
+    assert.equal(rollbacks.length, 1);
+    assert.equal(rollbacks[0].data.ok, true);
+    assert.equal(rollbacks[0].data.reason, 'aborted');
+    assert.equal(readFileSync(join(repo, 'app.txt'), 'utf8'), 'good\n');
+    assert.equal(validateReplay(rt.session.entries()).ok, true);
   } finally {
     rmSync(repo, { recursive: true, force: true });
     rmSync(sessionDir, { recursive: true, force: true });
