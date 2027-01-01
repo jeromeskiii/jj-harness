@@ -22,7 +22,7 @@ function isPinnedMessage(m) {
   return (
     m.role === 'user' &&
     typeof m.content === 'string' &&
-    (m.content.startsWith('<pinned_file') || m.content.startsWith('<repo_instructions'))
+    (m.content.startsWith('<pinned_file') || m.content.startsWith('<repo_instructions') || m.content.startsWith('<memory'))
   );
 }
 
@@ -32,6 +32,7 @@ function isTurnStart(m) {
     m.content.startsWith('<context_delta>') ||
     m.content.startsWith('<pinned_file') ||
     m.content.startsWith('<repo_instructions') ||
+    m.content.startsWith('<memory') ||
     m.content.startsWith('<compaction_summary>')
   );
 }

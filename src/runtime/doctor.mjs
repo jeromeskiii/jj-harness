@@ -5,6 +5,7 @@ import { accessSync, constants as fsConstants, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createMcpManager } from './mcp-client.mjs';
 import { loadCustomCommands } from './commands.mjs';
+import { listMemorySources } from './memory.mjs';
 import { USER_HOOK_EVENTS } from './user-hooks.mjs';
 
 export const MIN_NODE_MAJOR = 24;
@@ -145,6 +146,17 @@ export function checkHooks(config) {
   return ok('hooks', parts.join(', '));
 }
 
+export function checkMemory(config) {
+  if (config.memory === null) return skip('memory', 'disabled (--memory none / JJH_MEMORY=off)');
+  const sources = listMemorySources(config);
+  const active = sources.filter((s) => s.exists && s.bytes > 0);
+  if (active.length === 0) return skip('memory', 'no memory files (~/.jjh/memory.md or .jjh/memory.md)');
+  const parts = active.map(
+    (s) => `${s.scope}: ${s.displayPath} (${s.entries.length} entr${s.entries.length === 1 ? 'y' : 'ies'}, ${s.bytes}/${s.maxBytes} B${s.truncated ? ', truncated' : ''})`,
+  );
+  return active.some((s) => s.truncated) ? warn('memory', parts.join('; ')) : ok('memory', parts.join('; '));
+}
+
 /** Run every check. `ok` is false when any check failed; warnings and skips do not fail the run. */
 export async function runDoctor(config, { online = false, run = defaultRun, fetchImpl, nodeVersion } = {}) {
   const checks = [
@@ -158,6 +170,7 @@ export async function runDoctor(config, { online = false, run = defaultRun, fetc
     await checkMcp(config),
     checkCommands(config),
     checkHooks(config),
+    checkMemory(config),
   ];
   return { ok: checks.every((c) => c.status !== 'fail'), checks };
 }

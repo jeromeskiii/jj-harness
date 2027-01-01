@@ -23,6 +23,13 @@ import {
   loadImageAttachments,
   tryLoadLoneImagePath,
 } from '../runtime/attachments.mjs';
+import {
+  MemoryError,
+  appendMemoryFact,
+  listMemorySources,
+  pruneMemoryFile,
+  resolveWritableMemoryTarget,
+} from '../runtime/memory.mjs';
 
 export const EXIT = { OK: 0, RUN_ERROR: 1, USAGE: 2, ABORTED: 130 };
 
@@ -57,14 +64,14 @@ const CLI_OPTIONS = [
   { name: 'fork-session', kind: 'boolean', group: 'core', commands: SESSION_TURN_COMMANDS, help: 'Continue from --resume/--continue in a new linked session log' },
   { name: 'provider', kind: 'value', arg: 'mock|replay|openai|anthropic|venice', values: ['mock', 'replay', 'openai', 'anthropic', 'venice'], group: 'core', commands: PROVIDER_COMMANDS, help: 'Required for run/chat/tui (or set JJH_PROVIDER / jjh config set provider)' },
   { name: 'model', kind: 'value', arg: '<id>', group: 'core', commands: PROVIDER_COMMANDS, help: 'Model id (or JJH_MODEL). Anthropic has no default' },
-  { name: 'workspace', kind: 'value', arg: '<dir>', group: 'core', commands: [...TURN_COMMANDS, 'scrub', 'sessions', 'doctor', 'smoke'], help: 'Confined workspace root (default cwd)' },
+  { name: 'workspace', kind: 'value', arg: '<dir>', group: 'core', commands: [...TURN_COMMANDS, 'scrub', 'sessions', 'doctor', 'smoke', 'memory'], help: 'Confined workspace root (default cwd)' },
   { name: 'output-format', kind: 'value', arg: 'text|json|stream-json', values: ['text', 'json', 'stream-json'], group: 'core', commands: ['run', 'replay', 'config'], help: 'Output format for run/-p (default text; --json aliases stream-json)' },
   { name: 'permission-mode', kind: 'value', arg: 'default|acceptEdits|plan|bypass', values: ['default', 'acceptEdits', 'plan', 'bypass'], group: 'core', commands: TURN_COMMANDS, help: 'Permission mode: default, acceptEdits, plan (read-only), or bypass' },
   { name: 'allowed-tools', kind: 'multi', arg: '<a,b,...>', group: 'core', commands: TURN_COMMANDS, help: 'Restrict active tools to this allowlist (comma-separated or repeatable)' },
   { name: 'disallowed-tools', kind: 'multi', arg: '<a,b,...>', group: 'core', commands: TURN_COMMANDS, help: 'Exclude these tools from the model and runtime (comma-separated or repeatable)' },
   { name: 'yes', kind: 'boolean', group: 'core', commands: [...TURN_COMMANDS, 'smoke'], help: 'Auto-approve writes (session) and allowed process calls (per call)' },
-  { name: 'json', kind: 'boolean', group: 'core', commands: ['run', 'chat', 'replay', 'validate', 'scrub', 'sessions', 'doctor', 'tools', 'smoke', 'config'], help: 'Stream bounded NDJSON events + final record (or JSON report)' },
-  { name: 'config', kind: 'value', arg: '<file|none>', group: 'core', commands: [...TURN_COMMANDS, 'sessions', 'doctor', 'smoke', 'config'], help: 'User config JSON path (default ~/.jjh/config.json; none disables)' },
+  { name: 'json', kind: 'boolean', group: 'core', commands: ['run', 'chat', 'replay', 'validate', 'scrub', 'sessions', 'doctor', 'tools', 'smoke', 'config', 'memory'], help: 'Stream bounded NDJSON events + final record (or JSON report)' },
+  { name: 'config', kind: 'value', arg: '<file|none>', group: 'core', commands: [...TURN_COMMANDS, 'sessions', 'doctor', 'smoke', 'config', 'memory'], help: 'User config JSON path (default ~/.jjh/config.json; none disables)' },
 
   // Advanced options (shown in `jjh -h --all` and matching `jjh <cmd> -h`)
   { name: 'base-url', kind: 'value', arg: '<url>', group: 'advanced', commands: PROVIDER_COMMANDS, help: 'LLM endpoint override (or JJH_BASE_URL)' },
@@ -85,6 +92,7 @@ const CLI_OPTIONS = [
   { name: 'pin', kind: 'multi', arg: '<path>', group: 'advanced', commands: TURN_COMMANDS, help: 'Pin a file into context (repeatable)' },
   { name: 'instructions', kind: 'value', arg: '<file|none>', group: 'advanced', commands: TURN_COMMANDS, help: 'Repo instruction file to inject (default AGENTS.md)' },
   { name: 'skills', kind: 'value', arg: '<glob|none>', group: 'advanced', commands: TURN_COMMANDS, help: 'Project skill files to inject (default .agents/skills/*/SKILL.md)' },
+  { name: 'memory', kind: 'value', arg: '<file|none>', group: 'advanced', commands: [...TURN_COMMANDS, 'doctor', 'memory'], help: 'Markdown memory file to inject (default ~/.jjh/memory.md + .jjh/memory.md; none disables)' },
   { name: 'skill-policy', kind: 'value', arg: '<json>', group: 'advanced', commands: TURN_COMMANDS, help: 'Skill gateway policy: skill-gated tool exposure + per-call authorization (needs --risk)' },
   { name: 'risk', kind: 'value', arg: '<level>', values: ['low', 'medium', 'high', 'critical'], group: 'advanced', commands: TURN_COMMANDS, help: 'Task risk for the gateway: low|medium|high|critical (no default)' },
   { name: 'pinned', kind: 'boolean', group: 'advanced', commands: [...TURN_COMMANDS, 'scrub'], help: "Exempt this session's bodies from retention (pin cap, 90d hosted)" },
@@ -114,11 +122,17 @@ const CLI_OPTIONS = [
   { name: 'no-hooks', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Disable user lifecycle hooks (pre-tool, post-tool, on-stop)' },
   { name: 'online', kind: 'boolean', group: 'advanced', commands: ['doctor'], help: 'doctor: validate the API key against the provider' },
   { name: 'out', kind: 'value', arg: '<file>', group: 'advanced', commands: ['scrub'], help: 'scrub: write the scrubbed session here' },
-  { name: 'now', kind: 'value', arg: '<iso>', group: 'advanced', commands: ['scrub', 'sessions'], help: 'Override the current time for scrub/sessions' },
-  { name: 'older-than', kind: 'value', arg: '<days>', group: 'advanced', commands: ['sessions'], help: 'sessions list: only sessions older than this many days' },
+  { name: 'now', kind: 'value', arg: '<iso>', group: 'advanced', commands: ['scrub', 'sessions', 'memory'], help: 'Override the current time for scrub/sessions/memory' },
+  { name: 'older-than', kind: 'value', arg: '<days>', group: 'advanced', commands: ['sessions', 'memory'], help: 'sessions list / memory prune: older than this many days' },
   { name: 'limit', kind: 'value', arg: '<n>', group: 'advanced', commands: ['sessions'], help: 'sessions list: max sessions to show (default 20; 0 for all)' },
-  { name: 'apply', kind: 'boolean', group: 'advanced', commands: ['sessions'], help: 'sessions prune: write changes (default is a dry run)' },
+  { name: 'apply', kind: 'boolean', group: 'advanced', commands: ['sessions', 'memory'], help: 'sessions/memory prune: write changes (default is a dry run)' },
   { name: 'include-unsealed', kind: 'boolean', group: 'advanced', commands: ['sessions'], help: 'sessions prune: also consider unsealed sessions' },
+  { name: 'global', kind: 'boolean', group: 'advanced', commands: ['memory'], help: 'memory: target global ~/.jjh/memory.md instead of project .jjh/memory.md' },
+  { name: 'project', kind: 'boolean', group: 'advanced', commands: ['memory'], help: 'memory list: show only project .jjh/memory.md' },
+  { name: 'keep', kind: 'value', arg: '<n>', group: 'advanced', commands: ['memory'], help: 'memory prune: keep only the newest N entries' },
+  { name: 'match', kind: 'value', arg: '<text>', group: 'advanced', commands: ['memory'], help: 'memory prune: remove entries containing this text' },
+  { name: 'index', kind: 'value', arg: '<n>', group: 'advanced', commands: ['memory'], help: 'memory prune: remove entry number N (1-based)' },
+  { name: 'clear', kind: 'boolean', group: 'advanced', commands: ['memory'], help: 'memory prune: remove all entries' },
 ];
 const OPTIONS_BY_NAME = new Map(CLI_OPTIONS.map((opt) => [opt.name, opt]));
 const BOOLEAN = new Set(CLI_OPTIONS.filter((opt) => opt.kind === 'boolean').map((opt) => opt.name));
@@ -154,6 +168,16 @@ const CLI_COMMANDS = [
       'jjh config set <key> <value> [--config <file>] [--json]',
       'jjh config unset <key> [--config <file>] [--json]',
       'jjh config path [--config <file>] [--json]',
+    ],
+  },
+  {
+    name: 'memory',
+    summary: 'Manage plain Markdown memory (~/.jjh/memory.md and .jjh/memory.md)',
+    usage: [
+      'jjh memory [list] [--global|--project] [--workspace <dir>] [--memory <file>] [--json]',
+      'jjh memory add <fact...> [--global] [--workspace <dir>] [--memory <file>] [--json]',
+      'jjh memory prune [--older-than <days>|--keep <n>|--match <text>|--index <n>|--clear] [--apply] [--global] [--workspace <dir>] [--json]',
+      'jjh memory path [--global] [--workspace <dir>] [--memory <file>] [--json]',
     ],
   },
   {
@@ -245,6 +269,7 @@ Usage:
   jjh chat [options]                      Interactive multi-turn REPL
   jjh tui [prompt] [options]              Full-screen terminal UI
   jjh config [list|get|set|unset|path]    Manage user defaults (~/.jjh/config.json; never stores API keys)
+  jjh memory [list|add|prune|path]        Manage plain Markdown memory (~/.jjh/memory.md & .jjh/memory.md)
   jjh replay --fixture <file> [options]   Deterministic offline replay + validator
   jjh validate <session.jsonl> [--json]   Replay-validate a session log
   jjh scrub <session.jsonl> [options]     Apply retention windows to one session log
@@ -753,6 +778,7 @@ function buildRuntimeOptions(opts, extra = {}) {
     pinnedFiles: opts.pin ?? [],
     instructions: opts.instructions,
     skills: opts.skills,
+    memory: opts.memory,
     risk: opts.risk,
     gatewayConfirmed: Boolean(opts.yes ?? extra.yes ?? permissionMode === 'bypass'),
     permissionMode,
@@ -1204,7 +1230,7 @@ function configCommand(opts, io) {
 async function doctorCommand(opts, io) {
   const { runDoctor } = await import('../runtime/doctor.mjs');
   const provider = opts.provider ?? resolveDefaultProvider({ configPath: opts.config }) ?? undefined;
-  const config = Config.load({ configPath: opts.config, lenientJjBin: true, workspaceRoot: opts.workspace, provider, model: opts.model, apiKey: opts['api-key'], baseUrl: opts['base-url'], headroomUrl: opts['headroom-url'], jjBin: opts['jj-bin'], sandbox: opts.sandbox, dockerBin: opts['docker-bin'], sessionDir: opts['session-dir'] });
+  const config = Config.load({ configPath: opts.config, lenientJjBin: true, workspaceRoot: opts.workspace, provider, model: opts.model, apiKey: opts['api-key'], baseUrl: opts['base-url'], headroomUrl: opts['headroom-url'], jjBin: opts['jj-bin'], sandbox: opts.sandbox, dockerBin: opts['docker-bin'], sessionDir: opts['session-dir'], memory: opts.memory });
   const report = await runDoctor(config, { online: Boolean(opts.online) });
   if (opts.json) writeLine(io, JSON.stringify(report));
   else {
@@ -1212,6 +1238,94 @@ async function doctorCommand(opts, io) {
     writeLine(io, report.ok ? 'doctor: all required checks passed' : 'doctor: required checks failed');
   }
   return resolveOk(report.ok);
+}
+
+function memoryCommand(opts, io) {
+  const action = opts._[1] ?? 'list';
+  const cfg = Config.load({
+    configPath: opts.config,
+    workspaceRoot: opts.workspace,
+    memory: opts.memory,
+    lenientJjBin: true,
+  });
+  const nowOpt = opts.now !== undefined ? () => new Date(opts.now) : () => new Date();
+  if (opts.global && opts.project) {
+    throw new CliError('cannot combine --global and --project');
+  }
+  switch (action) {
+    case 'list': {
+      const scope = opts.global ? 'global' : opts.project ? 'project' : 'all';
+      const sources = listMemorySources(cfg, { scope });
+      if (opts.json) {
+        writeLine(io, JSON.stringify({ disabled: cfg.memory === null, sources }));
+      } else if (cfg.memory === null) {
+        writeLine(io, 'memory: disabled (--memory none or JJH_MEMORY=off)');
+      } else {
+        for (const s of sources) {
+          const capNote = s.truncated ? ' [TRUNCATED]' : '';
+          writeLine(io, `[${s.scope}] ${s.displayPath} (${s.bytes}/${s.maxBytes} bytes${capNote})`);
+          if (!s.exists || s.entries.length === 0) {
+            writeLine(io, '  (empty)');
+          } else {
+            for (const entry of s.entries) {
+              const dateTag = entry.date ? `[${entry.date}] ` : '';
+              writeLine(io, `  ${entry.index}. ${dateTag}${entry.text}`);
+            }
+          }
+        }
+      }
+      return EXIT.OK;
+    }
+    case 'path': {
+      const target = resolveWritableMemoryTarget(cfg, { global: Boolean(opts.global) });
+      if (opts.json) writeLine(io, JSON.stringify(target));
+      else writeLine(io, target.path);
+      return EXIT.OK;
+    }
+    case 'add': {
+      const fact = opts._.slice(2).join(' ').trim();
+      if (!fact) throw new CliError('memory add requires a fact: jjh memory add "<fact>" [--global]');
+      const target = resolveWritableMemoryTarget(cfg, { global: Boolean(opts.global) });
+      const res = appendMemoryFact(target.path, fact, {
+        now: nowOpt,
+        isProject: target.isProject,
+        workspaceRoot: cfg.workspaceRoot,
+        redactor: cfg.redactor,
+      });
+      if (opts.json) writeLine(io, JSON.stringify({ scope: target.scope, displayPath: target.displayPath, ...res }));
+      else writeLine(io, `remembered (${target.scope}: ${target.displayPath}): ${res.line}`);
+      return EXIT.OK;
+    }
+    case 'prune': {
+      const target = resolveWritableMemoryTarget(cfg, { global: Boolean(opts.global) });
+      const keep = opts.keep !== undefined ? num(opts.keep, undefined) : undefined;
+      const olderThanDays = opts['older-than'] !== undefined ? num(opts['older-than'], undefined) : undefined;
+      const index = opts.index !== undefined ? num(opts.index, undefined) : undefined;
+      const res = pruneMemoryFile(target.path, {
+        keep,
+        olderThanDays,
+        match: opts.match,
+        index,
+        clear: Boolean(opts.clear),
+        now: nowOpt,
+        apply: Boolean(opts.apply),
+      });
+      if (opts.json) {
+        writeLine(io, JSON.stringify({ scope: target.scope, displayPath: target.displayPath, ...res }));
+      } else if (!res.exists) {
+        writeLine(io, `${target.displayPath}: file does not exist (nothing to prune)`);
+      } else if (res.removedCount === 0) {
+        writeLine(io, `${target.displayPath}: no matching entries (${res.beforeCount} total)`);
+      } else {
+        const mode = res.dryRun ? 'dry run (pass --apply to write)' : 'applied';
+        writeLine(io, `${target.displayPath}: ${res.removedCount} of ${res.beforeCount} entries pruned (${mode})`);
+        for (const entry of res.removed) writeLine(io, `  - ${entry.raw.trim()}`);
+      }
+      return EXIT.OK;
+    }
+    default:
+      throw new CliError('memory requires an action: list | add <fact> | prune | path');
+  }
 }
 
 async function toolsCommand(opts, io) {
@@ -1242,7 +1356,7 @@ async function completionCommand(opts, io) {
   return EXIT.OK;
 }
 
-const CHAT_HELP = `chat commands: /help  /attach <file>  /todos [clear]  /land [bookmark] [--remote <r>] [-m <msg>] [--dry-run]  /commands  /mcp  /session  /exit  /quit`;
+const CHAT_HELP = `chat commands: /help  /attach <file>  /remember [-g] <fact>  /memory  /todos [clear]  /land [bookmark] [--remote <r>] [-m <msg>] [--dry-run]  /commands  /mcp  /session  /exit  /quit`;
 
 function isChatExit(line) {
   const cmd = line.trim().toLowerCase();
@@ -1353,6 +1467,54 @@ async function chatCommand(opts, io) {
       }
       if (text === '/help') {
         if (!json) io.stderr.write(`${CHAT_HELP}\n`);
+        prompt();
+        continue;
+      }
+      if (text === '/remember' || text.startsWith('/remember ')) {
+        let rest = text.slice('/remember'.length).trim();
+        let global = false;
+        if (rest === '-g' || rest === '--global') {
+          global = true;
+          rest = '';
+        } else if (rest.startsWith('-g ')) {
+          global = true;
+          rest = rest.slice(3).trim();
+        } else if (rest.startsWith('--global ')) {
+          global = true;
+          rest = rest.slice(9).trim();
+        }
+        if (!rest) {
+          io.stderr.write('error: /remember requires a fact (usage: /remember [-g|--global] <fact>)\n');
+        } else {
+          try {
+            const target = resolveWritableMemoryTarget(runtime.config, { global });
+            const res = appendMemoryFact(target.path, rest, {
+              isProject: target.isProject,
+              workspaceRoot: runtime.config.workspaceRoot,
+              redactor: runtime.config.redactor,
+            });
+            if (json) writeLine(io, JSON.stringify({ type: 'memory', scope: target.scope, displayPath: target.displayPath, ...res }));
+            else writeLine(io, `remembered (${target.scope}: ${target.displayPath}): ${res.line}`);
+          } catch (err) {
+            io.stderr.write(`error: ${err.message}\n`);
+          }
+        }
+        prompt();
+        continue;
+      }
+      if (text === '/memory') {
+        const sources = listMemorySources(runtime.config);
+        if (json) {
+          writeLine(io, JSON.stringify({ type: 'memory', disabled: runtime.config.memory === null, sources }));
+        } else if (runtime.config.memory === null) {
+          writeLine(io, 'memory: disabled');
+        } else {
+          for (const s of sources) {
+            writeLine(io, `[${s.scope}] ${s.displayPath} (${s.bytes}/${s.maxBytes} bytes)`);
+            if (!s.exists || s.entries.length === 0) writeLine(io, '  (empty)');
+            else for (const e of s.entries) writeLine(io, `  ${e.index}. ${e.date ? `[${e.date}] ` : ''}${e.text}`);
+          }
+        }
         prompt();
         continue;
       }
@@ -1740,6 +1902,8 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
         return await smokeCommand(opts, io);
       case 'config':
         return configCommand(opts, io);
+      case 'memory':
+        return memoryCommand(opts, io);
       case 'completion':
         return await completionCommand(opts, io);
       default:
@@ -1760,6 +1924,7 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
     const exit =
       err instanceof CliError ||
       err instanceof ConfigError ||
+      err instanceof MemoryError ||
       USAGE_CODES.has(err?.code)
         ? (err.exit ?? EXIT.USAGE)
         : EXIT.RUN_ERROR;

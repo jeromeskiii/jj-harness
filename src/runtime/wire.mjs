@@ -13,6 +13,7 @@ import { createHooks } from './hooks.mjs';
 import { createMcpManager } from './mcp-client.mjs';
 import { createSubagentRunner } from './subagents.mjs';
 import { loadCustomCommands } from './commands.mjs';
+import { readMemoryFile, resolveMemorySources } from './memory.mjs';
 import { countEnabledHooks, createUserHookRunner } from './user-hooks.mjs';
 import { gatewayFromPolicy, parseRisk } from './skill-gateway.mjs';
 import { SYSTEM_PROMPT, PROMPT_TEMPLATE_VERSION } from './prompts.mjs';
@@ -248,6 +249,7 @@ export function createRuntime(options = {}) {
       path: options.forkFromPath,
       messages: deriveMessages(parentCopy.entries()),
       hasInstructions: parent.find('context/instructions').length > 0,
+      hasMemory: parent.find('context/memory').length > 0,
       todos: latestTodos(parent.events),
     };
   }
@@ -530,6 +532,40 @@ export function createRuntime(options = {}) {
           content,
           bytes: Buffer.byteLength(content),
           truncated: false,
+        });
+      }
+    }
+  }
+
+  // Cross-session Markdown memory: global (~/.jjh/memory.md) + project (.jjh/memory.md),
+  // injected once per session as <memory> blocks, frozen for KV cache, preserved by compaction.
+  if (config.memory !== null && !forkedParent?.hasMemory && session.find('context/memory').length === 0) {
+    const cap = Math.min(config.maxReadBytes, config.memoryMaxBytes ?? 8192);
+    for (const source of resolveMemorySources(config)) {
+      let loaded = null;
+      if (source.seamPath) {
+        try {
+          const file = fs.read(source.seamPath, { maxBytes: cap });
+          if (file.content.trim()) {
+            const redacted = redactor.redactString(file.content);
+            const content = file.truncated
+              ? `${redacted}\n...[memory truncated at ${Buffer.byteLength(redacted, 'utf8')} of ${file.bytes} bytes]`
+              : redacted;
+            loaded = { content, bytes: file.bytes, truncated: Boolean(file.truncated) };
+          }
+        } catch {
+          /* missing or unreadable project memory file */
+        }
+      } else {
+        loaded = readMemoryFile(source.path, { maxBytes: cap, redactor });
+      }
+      if (loaded) {
+        session.append('context/memory', {
+          scope: source.scope,
+          path: source.displayPath,
+          content: loaded.content,
+          bytes: loaded.bytes,
+          truncated: loaded.truncated,
         });
       }
     }
