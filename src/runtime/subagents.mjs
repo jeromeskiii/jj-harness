@@ -1,7 +1,7 @@
 // Parallel Jujutsu (jj) subagent runner: spawns isolated workers in ephemeral `jj workspace add`
 // checkouts, runs them concurrently with their own session logs and verify/rollback gates, merges
 // clean results into the parent working copy, and surfaces any conflicts via structured hunks.
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -274,7 +274,14 @@ export function createSubagentRunner({
     }
     const defaultBaseChangeId = resolvedBases.get(parsed.tasks[0].baseRev);
 
-    const batchDir = mkdtempSync(join(tmpdir(), `jjh-sub-${batchId}-`));
+    // Under Seatbelt, place ephemeral subagent checkouts inside the parent's confined HOME/tmp so
+    // the parent's sandboxed `jj workspace add` can write there without dirtying the workspace.
+    const batchBaseDir =
+      config.sandbox === 'seatbelt' && config.childEnv?.HOME
+        ? join(config.childEnv.HOME, 'tmp')
+        : tmpdir();
+    if (batchBaseDir !== tmpdir()) mkdirSync(batchBaseDir, { recursive: true });
+    const batchDir = mkdtempSync(join(batchBaseDir, `jjh-sub-${batchId}-`));
     const createdWorkspaces = [];
     const controller = new AbortController();
     activeControllers.add(controller);

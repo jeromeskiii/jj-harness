@@ -7,6 +7,7 @@ import { LocalFs } from './fs-local.mjs';
 import { LocalProcess } from './process-local.mjs';
 import { createRtkRewriter } from './rtk.mjs';
 import { DockerProcess } from './sandbox-docker.mjs';
+import { SeatbeltProcess } from './sandbox-seatbelt.mjs';
 import { PermissionPolicy, DEFAULT_PROMPT } from './permissions.mjs';
 import { CompactionSubsystem } from './compaction.mjs';
 import { createHooks } from './hooks.mjs';
@@ -409,14 +410,25 @@ export function createRuntime(options = {}) {
           dockerBin: config.dockerBin,
           spawnFn: options.spawnFn,
         })
-      : new LocalProcess({
-          root: config.workspaceRoot,
-          allowlist: config.allowlist,
-          audit,
-          env: config.childEnv,
-          spawnFn: options.spawnFn,
-          rewriter: rtkRewriter,
-        });
+      : config.sandbox === 'seatbelt'
+        ? new SeatbeltProcess({
+            root: config.workspaceRoot,
+            allowlist: config.allowlist,
+            audit,
+            env: config.childEnv,
+            seatbeltBin: config.seatbeltBin,
+            spawnFn: options.spawnFn,
+            rewriter: rtkRewriter,
+            platform: options.platform,
+          })
+        : new LocalProcess({
+            root: config.workspaceRoot,
+            allowlist: config.allowlist,
+            audit,
+            env: config.childEnv,
+            spawnFn: options.spawnFn,
+            rewriter: rtkRewriter,
+          });
 
   const permissions = new PermissionPolicy({
     session,
