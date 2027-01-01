@@ -409,6 +409,7 @@ export function createRuntime(options = {}) {
     root: config.workspaceRoot,
     audit,
     maxReadBytes: config.maxReadBytes,
+    maxGlobResults: config.maxGlobResults,
   });
   const rtkRewriter =
     config.sandbox === 'docker'

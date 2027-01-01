@@ -620,6 +620,23 @@ export class Config {
         `--tool-concurrency / JJH_TOOL_CONCURRENCY must be an integer between 1 and 16 (1 = sequential); got "${rawToolConcurrency}"`,
       );
     }
+    const positiveInteger = (raw, flag, name) => {
+      const value = Number(raw);
+      if (!Number.isInteger(value) || value < 1) {
+        throw new ConfigError(`--${flag} / ${name} must be a positive integer; got "${raw}"`);
+      }
+      return value;
+    };
+    const maxReadBytes = positiveInteger(
+      options.maxReadBytes ?? env.JJH_MAX_READ_BYTES ?? 2 * 1024 * 1024,
+      'max-read-bytes',
+      'JJH_MAX_READ_BYTES',
+    );
+    const maxGlobResults = positiveInteger(
+      options.maxGlobResults ?? env.JJH_MAX_GLOB_RESULTS ?? 500,
+      'max-glob-results',
+      'JJH_MAX_GLOB_RESULTS',
+    );
     const jjIdentity = resolveVcsIdentity(workspaceRoot, env);
     const workspaceKey = createHash('sha256').update(resolve(workspaceRoot)).digest('hex').slice(0, 12);
     const childEnv = {
@@ -682,7 +699,8 @@ export class Config {
       userCommandsDir,
       dockerImage: options.dockerImage ?? env.JJH_DOCKER_IMAGE ?? 'node:24-alpine',
       dockerBin: options.dockerBin ?? env.JJH_DOCKER_BIN ?? 'docker',
-      maxReadBytes: options.maxReadBytes ?? 2 * 1024 * 1024,
+      maxReadBytes,
+      maxGlobResults,
       retention: resolveRetentionPolicy(options.retention ?? parseRetentionEnv(env.JJH_RETENTION_POLICY)),
     };
   }

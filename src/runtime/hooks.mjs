@@ -11,6 +11,7 @@ import { pendingCheckpoints } from '../session/jj-checkpoints.mjs';
 import { buildMutationEvent } from './mutation-event.mjs';
 import { SYSTEM_PROMPT, CACHE_BREAKPOINTS, PROMPT_TEMPLATE_VERSION } from './prompts.mjs';
 import { createTask, PermissionError } from './skill-gateway.mjs';
+import { formatSpill } from './spill-format.mjs';
 
 function sanitizeId(id) {
   return String(id).replace(/[^A-Za-z0-9_.-]/g, '_');
@@ -430,7 +431,9 @@ export function createHooks({
         const spillRel = `.jjh/spill/${sanitizeId(ctx.toolCallId)}.txt`;
         let spillInfo = null;
         try {
-          const written = fs.write(spillRel, content, { signal: ctx.signal, scope: ['.jjh/spill'] });
+          // A quarter of the limit leaves room for a few lines per fs_read page.
+          const spillText = formatSpill(content, Math.max(256, Math.floor(limit / 4)));
+          const written = fs.write(spillRel, spillText, { signal: ctx.signal, scope: ['.jjh/spill'] });
           // Spill files live inside the workspace; a self-ignoring .jjh/.gitignore keeps the
           // workspace's git/jj status clean. Best effort: a failure here never fails the tool.
           try {
@@ -459,7 +462,7 @@ export function createHooks({
               /* ignore */
             }
           }
-          spillInfo = { path: written.path, bytes: written.bytes, sha256: sha256Hex(content) };
+          spillInfo = { path: written.path, bytes: written.bytes, sha256: sha256Hex(spillText) };
           session.append('tool/spill', {
             toolCallId: ctx.toolCallId,
             tool: toolName,
@@ -471,7 +474,7 @@ export function createHooks({
         } catch (err) {
           meta.spillError = err?.message ?? String(err);
         }
-        const notice = `\n…[TRUNCATED: ${originalBytes} bytes total, showing first ${Buffer.byteLength(prefix)}${spillInfo ? `; full output spilled to ${spillInfo.path} sha256=${spillInfo.sha256}` : ''}]`;
+        const notice = `\n…[TRUNCATED: ${originalBytes} bytes total, showing first ${Buffer.byteLength(prefix)}${spillInfo ? `; full output spilled to ${spillInfo.path} sha256=${spillInfo.sha256}; page it with fs_read startLine/endLine, a few lines per call` : ''}]`;
         content = prefix + notice;
         meta = {
           ...meta,
