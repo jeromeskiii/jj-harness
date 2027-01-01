@@ -30,6 +30,7 @@ import {
   pruneMemoryFile,
   resolveWritableMemoryTarget,
 } from '../runtime/memory.mjs';
+import { formatUsd } from '../runtime/cost.mjs';
 
 export const EXIT = { OK: 0, RUN_ERROR: 1, USAGE: 2, ABORTED: 130 };
 
@@ -39,6 +40,8 @@ const FAILED_STOP_REASONS = new Set([
   'verify_failed_rolled_back',
   'max_steps',
   'max_steps_rolled_back',
+  'max_cost',
+  'max_cost_rolled_back',
   'length',
 ]);
 
@@ -102,6 +105,7 @@ const CLI_OPTIONS = [
   { name: 'recent-turns', kind: 'value', arg: '<n>', group: 'advanced', commands: TURN_COMMANDS, help: 'Recent turns kept verbatim by compaction' },
   { name: 'tool-result-max-bytes', kind: 'value', arg: '<n>', group: 'advanced', commands: TURN_COMMANDS, help: 'Cap on one tool result before spill' },
   { name: 'max-steps', kind: 'value', arg: '<n>', group: 'advanced', commands: [...TURN_COMMANDS, 'smoke'], help: 'Step cap per turn' },
+  { name: 'max-cost', kind: 'value', arg: '<usd>', group: 'core', commands: TURN_COMMANDS, help: 'Session spend cap in USD (or JJH_MAX_COST); stops across turns and subagents' },
   { name: 'max-continuations', kind: 'value', arg: '<n>', group: 'advanced', commands: TURN_COMMANDS, help: 'Continuation cap after a truncated or incomplete turn' },
   { name: 'max-attempts', kind: 'value', arg: '<n>', group: 'advanced', commands: [...TURN_COMMANDS, 'smoke'], help: 'LLM retry attempts' },
   { name: 'base-delay-ms', kind: 'value', arg: '<n>', group: 'advanced', commands: [...TURN_COMMANDS, 'smoke'], help: 'LLM retry base delay in milliseconds' },
@@ -772,6 +776,7 @@ function buildRuntimeOptions(opts, extra = {}) {
     recentTurns: num(opts['recent-turns'], undefined),
     toolResultMaxBytes: num(opts['tool-result-max-bytes'], undefined),
     maxSteps: num(opts['max-steps'], undefined),
+    maxCostUsd: opts['max-cost'] !== undefined ? opts['max-cost'] : undefined,
     maxContinuations: num(opts['max-continuations'], undefined),
     goal: opts.goal,
     pinned: opts.pinned,
@@ -959,6 +964,7 @@ async function runCommand(opts, io, extra = {}) {
   const unsatisfied = requiredChecks.filter((check) => check.status !== 'passed');
   const exitCode = runExit !== EXIT.OK ? runExit
     : (validation && !validation.ok) || unsatisfied.length ? EXIT.RUN_ERROR : EXIT.OK;
+  const cost = runtime.costSummary?.() ?? null;
   if (jsonOutput) {
     writeLine(
       io,
@@ -976,11 +982,15 @@ async function runCommand(opts, io, extra = {}) {
         requiredChecks,
         verification: verification ?? (options.verifyArgv ? { status: 'not_run', exitCode: null } : null),
         rollback,
+        ...(cost ? { cost } : {}),
       }),
     );
   } else {
     if (result.text) writeLine(io, result.text);
     io.stderr.write(`session: ${runtime.session.path}\n`);
+    if ((result.stopReason === 'max_cost' || result.stopReason === 'max_cost_rolled_back') && cost) {
+      io.stderr.write(`budget exceeded: ${formatUsd(cost.spentUsd)} / ${formatUsd(cost.maxCostUsd)}\n`);
+    }
     if (validation && !validation.ok) {
       io.stderr.write(`validation failed: ${validation.errors.map((e) => e.message).join('; ')}\n`);
     }

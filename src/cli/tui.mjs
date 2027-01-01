@@ -20,6 +20,9 @@ import {
   listMemorySources,
   resolveWritableMemoryTarget,
 } from '../runtime/memory.mjs';
+import { estimateCostUsd, formatUsd, resolveModelPricing } from '../runtime/cost.mjs';
+
+export { estimateCostUsd };
 
 const VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
@@ -41,6 +44,8 @@ const FAILED_STOP_REASONS = new Set([
   'verify_failed_rolled_back',
   'max_steps',
   'max_steps_rolled_back',
+  'max_cost',
+  'max_cost_rolled_back',
   'length',
   'llm_error',
   'before_step_error',
@@ -401,31 +406,6 @@ export function completionFor(text, cursor, { files = [], commands = SLASH_COMMA
   return null;
 }
 
-const MODEL_PRICING = {
-  'gpt-4o-mini': { input: 0.15, output: 0.6 },
-  'gpt-4o': { input: 2.5, output: 10 },
-  'gpt-4.1-mini': { input: 0.4, output: 1.6 },
-  'gpt-4.1': { input: 2, output: 8 },
-  'claude-3-5-haiku': { input: 0.8, output: 4 },
-  'claude-3-5-sonnet': { input: 3, output: 15 },
-  'claude-3-7-sonnet': { input: 3, output: 15 },
-  'claude-sonnet-4': { input: 3, output: 15 },
-};
-
-// Returns estimated session cost in USD for known models, or null when pricing is unknown.
-export function estimateCostUsd(model, usage) {
-  const name = String(model ?? '').toLowerCase();
-  if (!name || !usage) return null;
-  const key = Object.keys(MODEL_PRICING)
-    .filter((candidate) => name === candidate || name.startsWith(candidate))
-    .sort((a, b) => b.length - a.length)[0];
-  if (!key) return null;
-  const price = MODEL_PRICING[key];
-  const input = Math.max(0, usage.input ?? 0);
-  const output = Math.max(0, usage.output ?? 0);
-  return (input * price.input + output * price.output) / 1_000_000;
-}
-
 export function formatTokens(n) {
   const value = Math.max(0, Number(n) || 0);
   if (value < 1000) return String(Math.round(value));
@@ -568,6 +548,7 @@ export function createView() {
     usage: { input: 0, output: 0, cacheRead: 0 },
     contextTokens: 0,
     subagents: [],
+    subagentCostUsd: 0,
     todos: [],
     todosCollapsed: false,
   };
@@ -760,10 +741,19 @@ export function ingestEvent(view, event) {
       }
       break;
     }
+    case 'budget/exceeded':
+      view.blocks.push({
+        role: 'error',
+        text: `budget exceeded: ${formatUsd(data.spentUsd)} / ${formatUsd(data.maxCostUsd)}`,
+      });
+      break;
     case 'subagent/end': {
       const id = String(data.workerId ?? data.name ?? '');
       const existing = view.subagents.find((w) => w.id === id);
       const nextState = data.ok ? 'ok' : 'failed';
+      if (typeof data.costUsd === 'number' && Number.isFinite(data.costUsd) && data.costUsd > 0) {
+        view.subagentCostUsd = (view.subagentCostUsd ?? 0) + data.costUsd;
+      }
       if (existing) {
         existing.state = nextState;
         existing.steps = data.steps ?? existing.steps;
@@ -1175,6 +1165,9 @@ export function renderScreen({
   queue = [],
   model = '',
   contextWindow = 128000,
+  maxCostUsd = null,
+  modelPricing = null,
+  spentUsd = null,
 }) {
   const W = Math.max(24, Math.floor(width));
   const H = Math.max(6, Math.floor(height));
@@ -1293,8 +1286,19 @@ export function renderScreen({
     : ` ready${scrollBadge}`;
   const windowTokens = Math.max(1, Number(contextWindow) || 128000);
   const ctxPct = Math.min(999, Math.round((100 * (view.contextTokens ?? 0)) / windowTokens));
-  const cost = estimateCostUsd(model, usage);
-  const costText = cost != null && (usage.input > 0 || usage.output > 0) ? ` · $${cost.toFixed(4)}` : '';
+  const baseCost = estimateCostUsd(model, usage, modelPricing);
+  const totalCost =
+    typeof spentUsd === 'number' && Number.isFinite(spentUsd)
+      ? spentUsd
+      : baseCost != null
+        ? baseCost + (view.subagentCostUsd ?? 0)
+        : null;
+  const costText =
+    maxCostUsd != null && totalCost != null
+      ? ` · $${totalCost.toFixed(4)}/${formatUsd(maxCostUsd)}`
+      : totalCost != null && (usage.input > 0 || usage.output > 0 || totalCost > 0)
+        ? ` · $${totalCost.toFixed(4)}`
+        : '';
   const cacheText = usage.cacheRead ? ` cache ${formatTokens(usage.cacheRead)}` : '';
   const right = `turn ${view.turn} step ${view.step} · ctx ${ctxPct}% · ${formatTokens(usage.input)} in ${formatTokens(usage.output)} out${cacheText}${costText} · /help `;
   const gap = Math.max(1, W - displayWidth(left) - displayWidth(right));
@@ -1422,6 +1426,11 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
       scroll += currentBodyLen - lastBodyLength;
     }
     const completion = currentCompletion();
+    const costInfo = runtime?.costSummary ? runtime.costSummary() : null;
+    const spentUsd =
+      costInfo && (costInfo.pricedSteps > 0 || costInfo.subagentCostUsd > 0 || runtime?.config?.maxCostUsd != null)
+        ? costInfo.spentUsd
+        : null;
     const screen = renderScreen({
       view,
       width: W,
@@ -1436,6 +1445,9 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
       queue,
       model: activeModel,
       contextWindow: runtime?.config?.contextWindow ?? 128000,
+      maxCostUsd: runtime?.config?.maxCostUsd ?? null,
+      modelPricing: runtime?.config?.modelPricing ?? null,
+      spentUsd,
     });
     scroll = screen.scroll;
     lastBodyLength = screen.bodyLength;
@@ -1677,6 +1689,14 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
       if (!nextModel) {
         const cur = runtime?.config?.model ?? options.model ?? '(default)';
         view.blocks.push({ role: 'info', text: `model: ${provider}:${cur}` });
+      } else if (
+        runtime?.config?.maxCostUsd != null &&
+        !resolveModelPricing(nextModel, runtime?.config?.modelPricing)
+      ) {
+        view.blocks.push({
+          role: 'error',
+          text: `cannot switch to "${nextModel}" while --max-cost (${formatUsd(runtime.config.maxCostUsd)}) is active: model has no known pricing`,
+        });
       } else {
         if (runtime?.config) runtime.config.model = nextModel;
         if (runtime?.inner && 'model' in runtime.inner) runtime.inner.model = nextModel;

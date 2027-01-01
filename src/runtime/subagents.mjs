@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isCommandAllowed } from './process-local.mjs';
+import { formatUsd, resolveModelPricing } from './cost.mjs';
 import { validateReplay } from '../session/derive.mjs';
 import { jjBase, parseConflictHunks, readConflicts } from '../tools/jj.mjs';
 
@@ -132,6 +133,7 @@ export function createSubagentRunner({
   baseOptions = {},
   allowedTools = null,
   disallowedTools = null,
+  costBudget = null,
 } = {}) {
   const activeControllers = new Set();
 
@@ -215,12 +217,33 @@ export function createSubagentRunner({
       };
     }
 
-    // Validate per-task verifyArgv before spawning any workspaces.
+    if (costBudget?.exceeded()) {
+      const snap = costBudget.summary();
+      return {
+        ok: false,
+        error: {
+          code: 'BUDGET_EXCEEDED',
+          message: `session spend cap reached (${formatUsd(snap.spentUsd)} / ${formatUsd(snap.maxCostUsd)}); refusing to spawn subagents`,
+        },
+      };
+    }
+
+    // Validate per-task verifyArgv and model pricing before spawning any workspaces.
     const verifyPlans = new Map();
     for (const task of parsed.tasks) {
       const check = resolveWorkerVerifyArgv(task);
       if (!check.ok) return { ok: false, error: { code: check.code, message: check.message } };
       verifyPlans.set(task.name, check.verifyArgv);
+      const taskModel = task.model ?? config.model;
+      if (costBudget?.maxCostUsd != null && taskModel && !resolveModelPricing(taskModel, config.modelPricing)) {
+        return {
+          ok: false,
+          error: {
+            code: 'COST_PRICING_UNKNOWN',
+            message: `task "${task.name}" model "${taskModel}" has no known pricing while --max-cost is active`,
+          },
+        };
+      }
     }
 
     const batchId = randomUUID().slice(0, 8);
@@ -258,6 +281,7 @@ export function createSubagentRunner({
     const onAbort = () => controller.abort();
     signal?.addEventListener?.('abort', onAbort, { once: true });
     if (signal?.aborted) controller.abort();
+    const unsubBudget = costBudget?.onExceeded?.(() => controller.abort());
 
     try {
       // 1. Create ephemeral jj workspaces sequentially to avoid jj op-store races.
@@ -287,6 +311,30 @@ export function createSubagentRunner({
       const workerResults = await runPool(workspaceSpecs, parsed.concurrency, async (spec) => {
         const { wsName, wsPath, task, baseChangeId } = spec;
         const workerId = `${batchId}:${task.name}`;
+        costBudget?.markWorkerLive?.(workerId);
+        if (costBudget?.exceeded()) {
+          const snap = costBudget.summary();
+          return {
+            spec,
+            workerId,
+            name: task.name,
+            mode: task.mode,
+            ok: false,
+            stopReason: 'max_cost',
+            steps: 0,
+            text: '',
+            costUsd: 0,
+            usage: null,
+            sessionId: null,
+            sessionPath: null,
+            validationOk: true,
+            verification: null,
+            error: {
+              code: 'BUDGET_EXCEEDED',
+              message: `session spend cap reached (${formatUsd(snap.spentUsd)} / ${formatUsd(snap.maxCostUsd)})`,
+            },
+          };
+        }
         session.append('subagent/start', {
           batchId,
           workerId,
@@ -326,6 +374,10 @@ export function createSubagentRunner({
             allowedTools: filters.allowedTools,
             disallowedTools: filters.disallowedTools,
             maxSteps,
+            maxCostUsd: config.maxCostUsd,
+            modelPricing: config.modelPricing,
+            parentBudget: costBudget,
+            workerId,
             verifyArgv,
             autoVerify: false,
             jjSnapshot: task.mode === 'edit',
@@ -348,6 +400,7 @@ export function createSubagentRunner({
               ? `${rawText.slice(0, MAX_WORKER_TEXT_CHARS)}\n…[truncated]`
               : rawText;
 
+          const workerCost = child.costSummary?.() ?? null;
           return {
             spec,
             workerId,
@@ -357,6 +410,8 @@ export function createSubagentRunner({
             stopReason: turn.stopReason,
             steps: turn.steps,
             text,
+            costUsd: workerCost?.spentUsd ?? 0,
+            usage: workerCost?.tokens ?? null,
             sessionId: child.session.header.sessionId,
             sessionPath: child.session.path,
             validationOk: validation.ok,
@@ -364,6 +419,7 @@ export function createSubagentRunner({
             error: turn.error ?? (verifyFailed ? { code: 'VERIFY_FAILED', message: 'worker verification failed' } : null),
           };
         } catch (err) {
+          const workerCost = child?.costSummary?.() ?? null;
           return {
             spec,
             workerId,
@@ -373,6 +429,8 @@ export function createSubagentRunner({
             stopReason: 'worker_error',
             steps: 0,
             text: '',
+            costUsd: workerCost?.spentUsd ?? 0,
+            usage: workerCost?.tokens ?? null,
             sessionId: child?.session?.header?.sessionId ?? null,
             sessionPath: child?.session?.path ?? null,
             validationOk: false,
@@ -428,6 +486,7 @@ export function createSubagentRunner({
           stopReason: wr.stopReason,
           steps: wr.steps,
           text: wr.text,
+          costUsd: wr.costUsd ?? 0,
           changeId,
           empty,
           changedFiles,
@@ -448,6 +507,8 @@ export function createSubagentRunner({
           ok: wr.ok,
           stopReason: wr.stopReason,
           steps: wr.steps,
+          costUsd: wr.costUsd ?? 0,
+          ...(wr.usage ? { usage: wr.usage } : {}),
           sessionId: wr.sessionId,
           sessionPath: wr.sessionPath,
           changeId,
@@ -522,6 +583,7 @@ export function createSubagentRunner({
       }
 
       const allOk = summarizedWorkers.every((w) => w.ok);
+      const budgetHit = Boolean(costBudget?.exceeded());
       return {
         ok: allOk,
         batchId,
@@ -532,17 +594,24 @@ export function createSubagentRunner({
         hasConflicts: Boolean(conflictState.hasConflicts),
         conflicts: conflictState.conflicts,
         ...(conflictHunks.length > 0 ? { conflictHunks } : {}),
+        ...(budgetHit ? { budgetExceeded: true } : {}),
         workers: summarizedWorkers,
         ...(!allOk
           ? {
-              error: {
-                code: 'SUBAGENT_PARTIAL_FAILURE',
-                message: `${summarizedWorkers.filter((w) => !w.ok).length} of ${summarizedWorkers.length} subagent(s) failed`,
-              },
+              error: budgetHit
+                ? {
+                    code: 'BUDGET_EXCEEDED',
+                    message: `session spend cap reached (${formatUsd(costBudget.spentUsd)} / ${formatUsd(costBudget.maxCostUsd)}) while running subagents`,
+                  }
+                : {
+                    code: 'SUBAGENT_PARTIAL_FAILURE',
+                    message: `${summarizedWorkers.filter((w) => !w.ok).length} of ${summarizedWorkers.length} subagent(s) failed`,
+                  },
             }
           : {}),
       };
     } finally {
+      unsubBudget?.();
       signal?.removeEventListener?.('abort', onAbort);
       activeControllers.delete(controller);
       for (const ws of createdWorkspaces.splice(0)) {

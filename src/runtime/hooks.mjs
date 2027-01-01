@@ -31,6 +31,7 @@ export function createHooks({
   mcpAllowed = null,
   mcpDisallowed = null,
   userHooks = null,
+  costBudget = null,
 }) {
   let pendingDelta = null;
   let mcpReady = false;
@@ -200,6 +201,9 @@ export function createHooks({
   return {
     // beforeStep — ONLY place the outgoing payload is modified (assembly, injection, compaction, cache check).
     beforeStep: async (ctx = {}) => {
+      if (costBudget?.exceeded()) {
+        return { stop: true, stopExtra: { budgetExceeded: true } };
+      }
       // Connect configured MCP servers once and expose their tools before the first LLM request.
       if (mcp && !mcpReady) {
         await mcp.ensureConnected();
@@ -530,12 +534,29 @@ export function createHooks({
 
     // beforeStop — stopping is a decision, not a default (continuation, goal checks, post-edit verify).
     beforeStop: async (ctx = {}) => {
+      const stopForBudget = async () => {
+        const snap = costBudget?.summary?.() ?? {};
+        session.append('budget/exceeded', {
+          spentUsd: snap.spentUsd ?? 0,
+          maxCostUsd: snap.maxCostUsd ?? config.maxCostUsd ?? null,
+          subagentCostUsd: snap.subagentCostUsd ?? 0,
+          tokens: snap.tokens ?? null,
+        });
+        if (config.rollbackOnVerifyFail && baselineOpId && mutatedSinceVerify) {
+          const rolledBack = await restoreJjSnapshot({ reason: 'max_cost' });
+          return { stop: true, reason: rolledBack ? 'max_cost_rolled_back' : 'max_cost' };
+        }
+        return { stop: true, reason: 'max_cost' };
+      };
       if (ctx.signal?.aborted) {
         if (config.rollbackOnVerifyFail && baselineOpId && mutatedSinceVerify) {
           const rolledBack = await restoreJjSnapshot({ reason: 'aborted' });
           return { stop: true, reason: rolledBack ? 'aborted_rolled_back' : 'aborted' };
         }
         return { stop: true, reason: 'aborted' };
+      }
+      if (ctx.budgetExceeded) {
+        return stopForBudget();
       }
       if (ctx.stepLimit === true) {
         if (config.rollbackOnVerifyFail && baselineOpId && mutatedSinceVerify) {
@@ -553,6 +574,7 @@ export function createHooks({
         if (userHooks?.hasHooks('on-stop')) {
           const hookRes = await userHooks.run('on-stop', { stopReason: reason }, { signal: ctx.signal });
           if (hookRes.blocked && onStopAttempts < (config.maxContinuations ?? 2)) {
+            if (costBudget?.exceeded()) return stopForBudget();
             onStopAttempts++;
             pendingDelta = hookRes.feedback.join('\n') || `on-stop hook "${hookRes.hook}" blocked completion. Address the issue and finish.`;
             return { stop: false, reason: 'hook_blocked', hook: hookRes.hook };
@@ -575,6 +597,7 @@ export function createHooks({
           mutatedSinceVerify = false;
           return finalizeStop('verified');
         }
+        if (costBudget?.exceeded()) return stopForBudget();
         pendingDelta = `Post-edit verification failed (${error ? error.code : `exit ${out?.exitCode}`}). Fix the issue, then finish.`;
         return { stop: false, reason: 'verify_failed', verifyExitCode: out?.exitCode ?? null };
       }

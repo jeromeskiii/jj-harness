@@ -37,14 +37,7 @@ export function createLoop({ session, llm, tools, hooks, config, fs, process: pr
 
       let prepared;
       try {
-        prepared = await hooks.beforeStep({
-          session,
-          turn,
-          step,
-          atTurnBoundary: step === 1,
-          forceCompaction,
-          signal,
-        });
+        prepared = await hooks.beforeStep({ session, turn, step, atTurnBoundary: step === 1, forceCompaction, signal });
       } catch (err) {
         session.append('step/error', { turn, step, message: err?.message ?? String(err), code: err?.code ?? null });
         fatalError = err;
@@ -52,6 +45,11 @@ export function createLoop({ session, llm, tools, hooks, config, fs, process: pr
         break;
       }
       forceCompaction = false;
+      if (prepared?.stop) {
+        stopReason = (await stopFromHook(prepared.stopExtra ?? { budgetExceeded: true })).reason ?? 'max_cost';
+        session.append('step/end', { turn, step });
+        break;
+      }
 
       let stream;
       try {
@@ -292,8 +290,8 @@ export function createLoop({ session, llm, tools, hooks, config, fs, process: pr
       text: finalText,
       error: fatalError ? { code: fatalError.code ?? 'ERROR', message: fatalError.message } : null,
     });
-    // max_steps / truncated replies fail; verify rollbacks keep ok=true (CLI maps exit).
-    const failedStop = /^(llm_error|before_step_error|max_steps|max_steps_rolled_back|length)$/;
+    // max_steps / max_cost / truncated replies fail; verify rollbacks keep ok=true (CLI maps exit).
+    const failedStop = /^(llm_error|before_step_error|max_steps|max_steps_rolled_back|max_cost|max_cost_rolled_back|length)$/;
     return {
       ok: !fatalError && !failedStop.test(stopReason),
       text: finalText,
