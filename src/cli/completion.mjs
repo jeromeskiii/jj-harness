@@ -6,6 +6,7 @@ const SUBCOMMANDS_WITH_ACTIONS = {
   sessions: ['list', 'inspect', 'validate', 'prune'],
   config: ['list', 'get', 'set', 'unset', 'path'],
   memory: ['list', 'add', 'prune', 'path'],
+  theme: ['list', 'set', 'preview', 'export'],
   completion: ['zsh', 'bash', 'fish'],
 };
 
@@ -95,6 +96,8 @@ function generateZsh({ commands, options, configKeys }) {
         specs.push(`        '2:key:(${configKeys.join(' ')})'`);
       } else if (c.name === 'memory') {
         specs.push(`        '1:action:(${SUBCOMMANDS_WITH_ACTIONS.memory.join(' ')})'`);
+      } else if (c.name === 'theme') {
+        specs.push(`        '1:action:(${SUBCOMMANDS_WITH_ACTIONS.theme.join(' ')})'`);
       } else if (c.name === 'completion') {
         specs.push(`        '1:shell:(${SUBCOMMANDS_WITH_ACTIONS.completion.join(' ')})'`);
       } else if (c.name === 'help') {
@@ -203,6 +206,11 @@ ${cmdFlagCases}
         COMPREPLY=( $(compgen -W "${SUBCOMMANDS_WITH_ACTIONS.memory.join(' ')}" -- "$cur") )
       fi
       ;;
+    theme)
+      if [[ $COMP_CWORD -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "${SUBCOMMANDS_WITH_ACTIONS.theme.join(' ')}" -- "$cur") )
+      fi
+      ;;
     completion)
       if [[ $COMP_CWORD -eq 2 ]]; then
         COMPREPLY=( $(compgen -W "${SUBCOMMANDS_WITH_ACTIONS.completion.join(' ')}" -- "$cur") )
@@ -267,6 +275,11 @@ function generateFish({ commands, options, configKeys }) {
   for (const action of SUBCOMMANDS_WITH_ACTIONS.memory) {
     lines.push(
       `complete -c jjh -n '__fish_seen_subcommand_from memory; and not __fish_seen_subcommand_from ${SUBCOMMANDS_WITH_ACTIONS.memory.join(' ')}' -a '${action}'`,
+    );
+  }
+  for (const action of SUBCOMMANDS_WITH_ACTIONS.theme) {
+    lines.push(
+      `complete -c jjh -n '__fish_seen_subcommand_from theme; and not __fish_seen_subcommand_from ${SUBCOMMANDS_WITH_ACTIONS.theme.join(' ')}' -a '${action}'`,
     );
   }
   for (const sh of SUBCOMMANDS_WITH_ACTIONS.completion) {

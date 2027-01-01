@@ -1,3 +1,7 @@
+import { readUiEnv, resolveConfigPath } from '../runtime/config.mjs';
+import { context } from './ui/commands.mjs';
+import { getTheme } from './ui/theme.mjs';
+import { themedFrame } from './ui/frame.mjs';
 // Full-screen terminal UI for jjh chat. Zero dependencies: raw ANSI on the alternate screen.
 // The view is a pure reducer over session events (`ingestEvent`), so rendering and keys can be tested
 // without a terminal. Live tokens arrive through the runtime `onStreamDelta` observer, never the log.
@@ -117,8 +121,8 @@ function renderWelcomeLines({ width, version, providerLabel, sessionLabel }) {
     `${orange}jj-harness${RESET} ${paint(DIM, `v${version}`)}`,
     paint(DIM, truncate(providerLabel || 'confined Jujutsu coding harness', infoWidth)),
     sessionLabel ? paint(DIM, truncate(sessionLabel, infoWidth)) : '',
-    '',
-    paint(DIM, truncate('Enter send/queue · Shift+Enter newline', infoWidth)),
+    paint(BOLD, 'Describe a task below'),
+    paint(DIM, truncate('Enter sends · Shift+Enter newline', infoWidth)),
     paint(DIM, truncate('@file picker · / commands · /help', infoWidth)),
     paint(DIM, truncate('Ctrl+O tools · Ctrl+R thinking · Ctrl+T todos', infoWidth)),
     paint(DIM, truncate('Ctrl+C abort/exit', infoWidth)),
@@ -1248,6 +1252,7 @@ export function renderScreen({
   approval = null,
   scroll = 0,
   spinner = 0,
+  unicode = true,
   version = VERSION,
   providerLabel = '',
   sessionLabel = '',
@@ -1312,7 +1317,7 @@ export function renderScreen({
   const bodyBottom = cursor - 1;
   const bodyHeight = Math.max(1, bodyBottom - 1);
   const body = renderBody(view, W);
-  if (body.length === 0 && bodyHeight >= 13 && W >= 60 && !approvalHeight && !completionCount && !todoHeight) {
+  if (body.length === 0 && bodyHeight >= 16 && W >= 74 && unicode && !approvalHeight && !completionCount && !todoHeight) {
     const welcome = renderWelcomeLines({
       width: W,
       version: cleanVersion,
@@ -1323,6 +1328,10 @@ export function renderScreen({
     for (let i = 0; i < welcome.length && 1 + topPad + i < H - 1; i++) {
       lines[1 + topPad + i] = welcome[i];
     }
+  }
+  if (!body.length && !lines.slice(1).some(Boolean) && !approvalHeight && !completionCount && !todoHeight) {
+    lines[1] = paint(BOLD, truncate(' Describe a task below', W));
+    if (bodyHeight >= 3) lines[2] = paint(DIM, truncate(' Enter sends · /help', W));
   }
   const maxScroll = Math.max(0, body.length - bodyHeight);
   const offset = Math.min(Math.max(0, scroll), maxScroll);
@@ -1421,6 +1430,10 @@ export function classicClassify(result) {
 export async function runTui({ options, opts = {}, io, runtime: injected = null }) {
   const stdin = io.stdin;
   const stdout = io.stdout;
+  const env = io.env ?? {};
+  const { caps, selected, discovered } = context({ opts, io, ui: readUiEnv(env),
+    configPath: resolveConfigPath({ configPath: opts.config, env }) });
+  const theme = getTheme(selected.name, discovered);
   const proc = io.process ?? process;
   const width = () => Math.max(24, Math.min(240, Number(stdout.columns) || 100));
   const height = () => Math.max(8, Number(stdout.rows) || 30);
@@ -1534,6 +1547,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
         ? costInfo.spentUsd
         : null;
     const screen = renderScreen({
+      unicode: caps.unicode,
       view,
       width: W,
       height: H,
@@ -1554,7 +1568,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     scroll = screen.scroll;
     lastBodyLength = screen.bodyLength;
     let frame = `${ESC}H`;
-    screen.lines.forEach((line, i) => {
+    themedFrame(theme, caps, screen.lines).forEach((line, i) => {
       frame += `${ESC}${i + 1};1H${ESC}2K${line}`;
     });
     frame += view.running ? `${ESC}?25l` : `${ESC}${screen.cursorRow};${screen.cursorCol}H${ESC}?25h`;
@@ -2247,7 +2261,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
   proc.on?.('SIGTERM', onSigterm);
   proc.on?.('SIGINT', onSigint);
   timer = setInterval(() => {
-    if (view.running && !finished) {
+    if (caps.motion && view.running && !finished) {
       spinner += 1;
       render();
     }

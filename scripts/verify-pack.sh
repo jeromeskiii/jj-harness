@@ -16,6 +16,8 @@ jjh="$tmp/install/node_modules/.bin/jjh"
 
 test "$("$jjh" --version)" = "jjh $(node -p "require('./package.json').version")"
 "$jjh" tools
+"$jjh" theme list --config none >/dev/null
+"$jjh" demo --config none --width 80 >/dev/null
 "$jjh" replay --fixture "$tmp/install/node_modules/jj-harness/fixtures/week1-hello.jsonl" --workspace "$tmp/ws" --yes --json | tail -n 1
 grep -q "hello world" "$tmp/ws/hello.txt"
 node scripts/verify-packaged-cli.mjs "$jjh"

@@ -11,6 +11,7 @@ import {
   USER_CONFIG_KEYS,
   createRedactor,
   loadUserConfig,
+  readUiEnv,
   resolveConfigPath,
   resolveDefaultProvider,
   saveUserConfig,
@@ -74,8 +75,11 @@ const CLI_OPTIONS = [
   { name: 'allowed-tools', kind: 'multi', arg: '<a,b,...>', group: 'core', commands: TURN_COMMANDS, help: 'Restrict active tools to this allowlist (comma-separated or repeatable)' },
   { name: 'disallowed-tools', kind: 'multi', arg: '<a,b,...>', group: 'core', commands: TURN_COMMANDS, help: 'Exclude these tools from the model and runtime (comma-separated or repeatable)' },
   { name: 'yes', kind: 'boolean', group: 'core', commands: [...TURN_COMMANDS, 'smoke'], help: 'Auto-approve writes (session) and allowed process calls (per call)' },
-  { name: 'json', kind: 'boolean', group: 'core', commands: ['run', 'chat', 'replay', 'validate', 'scrub', 'sessions', 'doctor', 'tools', 'smoke', 'config', 'memory'], help: 'Stream bounded NDJSON events + final record (or JSON report)' },
-  { name: 'config', kind: 'value', arg: '<file|none>', group: 'core', commands: [...TURN_COMMANDS, 'sessions', 'doctor', 'smoke', 'config', 'memory'], help: 'User config JSON path (default ~/.jjh/config.json; none disables)' },
+  { name: 'json', kind: 'boolean', group: 'core', commands: ['run', 'chat', 'replay', 'validate', 'scrub', 'sessions', 'doctor', 'tools', 'smoke', 'config', 'memory', 'theme'], help: 'Stream bounded NDJSON events + final record (or JSON report)' },
+  { name: 'config', kind: 'value', arg: '<file|none>', group: 'core', commands: [...TURN_COMMANDS, 'sessions', 'doctor', 'smoke', 'config', 'memory', 'theme', 'demo'], help: 'User config JSON path (default ~/.jjh/config.json; none disables; theme.toml lives beside it)' },
+
+  { name: 'theme', kind: 'value', arg: 'nexora|phoenix|auto|<name>', group: 'core', commands: ['theme', 'demo', 'tui'], help: 'Theme for theme/demo/tui output (beats CLI_THEME and theme.toml)' },
+  { name: 'width', kind: 'value', arg: '<30-100>', group: 'advanced', commands: ['theme', 'demo'], help: 'Render width in columns (default: terminal width, max 100)' },
 
   // Advanced options (shown in `jjh -h --all` and matching `jjh <cmd> -h`)
   { name: 'base-url', kind: 'value', arg: '<url>', group: 'advanced', commands: PROVIDER_COMMANDS, help: 'LLM endpoint override (or JJH_BASE_URL)' },
@@ -187,6 +191,21 @@ const CLI_COMMANDS = [
     ],
   },
   {
+    name: 'theme',
+    summary: 'List, switch, preview, or export CLI color themes (nexora, phoenix, custom)',
+    usage: [
+      'jjh theme list [--json]',
+      'jjh theme set <nexora|phoenix|auto|name>',
+      'jjh theme preview [name] [--width <n>]',
+      'jjh theme export <alacritty|windows-terminal|iterm2|starship|bat|delta> [name]',
+    ],
+  },
+  {
+    name: 'demo',
+    summary: 'Render the design-system demo screen in the active theme',
+    usage: ['jjh demo [--theme <name>] [--width <n>]'],
+  },
+  {
     name: 'replay',
     summary: 'Deterministic offline replay + validator',
     usage: ['jjh replay --fixture <file> [options]'],
@@ -276,6 +295,8 @@ Usage:
   jjh tui [prompt] [options]              Full-screen terminal UI
   jjh config [list|get|set|unset|path]    Manage user defaults (~/.jjh/config.json; never stores API keys)
   jjh memory [list|add|prune|path]        Manage plain Markdown memory (~/.jjh/memory.md & .jjh/memory.md)
+  jjh theme [list|set|preview|export]     List, switch, preview, or export CLI color themes
+  jjh demo [--theme <name>]               Render the design-system demo screen
   jjh replay --fixture <file> [options]   Deterministic offline replay + validator
   jjh validate <session.jsonl> [--json]   Replay-validate a session log
   jjh scrub <session.jsonl> [options]     Apply retention windows to one session log
@@ -1918,6 +1939,14 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
         return configCommand(opts, io);
       case 'memory':
         return memoryCommand(opts, io);
+      case 'theme': {
+        const { themeCommand } = await import('./ui/commands.mjs');
+        return themeCommand({ opts, io, ui: readUiEnv(io.env), configPath: resolveConfigPath({ configPath: opts.config, env: io.env }) });
+      }
+      case 'demo': {
+        const { demoCommand } = await import('./ui/commands.mjs');
+        return demoCommand({ opts, io, ui: readUiEnv(io.env), configPath: resolveConfigPath({ configPath: opts.config, env: io.env }) });
+      }
       case 'completion':
         return await completionCommand(opts, io);
       default:
