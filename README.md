@@ -1,6 +1,13 @@
-# jj-harness (`jjh`)
+<p align="center">
+  <img src="assets/logo.png" alt="jj-harness mascot" width="180" />
+</p>
 
-A confined coding-agent harness implementing `TheHarnesGuide.md` for **Jujutsu (jj)** workspaces. Zero runtime dependencies, Node 24 ESM, headless CLI first.
+<h1 align="center">jj-harness (<code>jjh</code>)</h1>
+
+<p align="center">
+  A confined coding-agent harness implementing <code>TheHarnesGuide.md</code> for <strong>Jujutsu (jj)</strong> workspaces.<br />
+  Zero runtime dependencies, Node 24 ESM, headless CLI first.
+</p>
 
 Requires Node 24+ and the `jj` binary. Install `jj` on macOS with `brew install jj` (other platforms: https://github.com/jj-vcs/jj#installation). Then put `jj` on `PATH` or set `JJH_JJ_BIN` / `--jj-bin`. Live `jj status` needs a colocated jj workspace (`.jj` present).
 

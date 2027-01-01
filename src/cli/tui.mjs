@@ -39,6 +39,83 @@ const MAGENTA = '35';
 const CYAN = '36';
 const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
+// 16-bit jjh mascot sprite (20x20 pixels -> 10 half-block ANSI rows).
+const MASCOT_PALETTE = {
+  '.': null,
+  K: '14;14;18',
+  W: '246;244;234',
+  S: '146;150;162',
+  L: '204;207;216',
+  D: '64;67;80',
+  O: '255;92;0',
+};
+const MASCOT_GRID = [
+  '.........KK.........',
+  '.......KKWWKK.......',
+  '.....KKWWWWSSK......',
+  '....KWWKWWWWSSK.....',
+  '...KWWWWWWWWWWSSK...',
+  '..KWWWKKKKKKKKWWWK..',
+  '..KWKSKKOKKKOKKSWK..',
+  '.KWKKSKKKKKKKKKSKWK.',
+  '.KWKKSKKOKKKOKKSKWK.',
+  '.KWKKSKOOKKOOKKSKWK.',
+  '..KKKSKKKKKKKKKSKK..',
+  '...KKWWWWWWWWWWKK...',
+  '...KWWWWKKWWWWWWKK..',
+  '....KWWWWWWWWWWKWWK.',
+  '...KKOOKWWWWKKOOKK..',
+  '..KDDKOOOKKOOOKDDK..',
+  '.KDDDDKKLLLLKKDDDDK.',
+  '.KDDDDKKLKLKKKDDDDK.',
+  '..KDDKOOOKKOOOKDDK..',
+  '...KKOOKKKKKKOOKK...',
+];
+
+export function renderMascot() {
+  const rows = [];
+  for (let y = 0; y < MASCOT_GRID.length; y += 2) {
+    const topRow = MASCOT_GRID[y];
+    const botRow = MASCOT_GRID[y + 1] ?? '.'.repeat(topRow.length);
+    let line = '';
+    for (let x = 0; x < topRow.length; x++) {
+      const top = MASCOT_PALETTE[topRow[x]];
+      const bot = MASCOT_PALETTE[botRow[x]];
+      if (!top && !bot) {
+        line += ' ';
+      } else if (top && bot) {
+        line += `${ESC}38;2;${top};48;2;${bot}m▀${RESET}`;
+      } else if (top) {
+        line += `${ESC}38;2;${top}m▀${RESET}`;
+      } else {
+        line += `${ESC}38;2;${bot}m▄${RESET}`;
+      }
+    }
+    rows.push(line);
+  }
+  return rows;
+}
+
+function renderWelcomeLines({ width, version, providerLabel, sessionLabel }) {
+  const sprite = renderMascot();
+  const spriteWidth = MASCOT_GRID[0].length;
+  const infoWidth = Math.max(10, width - spriteWidth - 6);
+  const orange = `${ESC}1;38;2;255;92;0m`;
+  const info = [
+    '',
+    `${orange}jj-harness${RESET} ${paint(DIM, `v${version}`)}`,
+    paint(DIM, truncate(providerLabel || 'confined Jujutsu coding harness', infoWidth)),
+    sessionLabel ? paint(DIM, truncate(sessionLabel, infoWidth)) : '',
+    '',
+    paint(DIM, truncate('Enter send/queue · Shift+Enter newline', infoWidth)),
+    paint(DIM, truncate('@file picker · / commands · /help', infoWidth)),
+    paint(DIM, truncate('Ctrl+O tools · Ctrl+R thinking · Ctrl+T todos', infoWidth)),
+    paint(DIM, truncate('Ctrl+C abort/exit', infoWidth)),
+    '',
+  ];
+  return sprite.map((art, i) => `  ${art}   ${info[i] ?? ''}`);
+}
+
 const FAILED_STOP_REASONS = new Set([
   'verify_failed_budget',
   'verify_failed_rolled_back',
@@ -1222,6 +1299,18 @@ export function renderScreen({
   const bodyBottom = cursor - 1;
   const bodyHeight = Math.max(1, bodyBottom - 1);
   const body = renderBody(view, W);
+  if (body.length === 0 && bodyHeight >= 11 && W >= 56 && !approvalHeight && !completionCount && !todoHeight) {
+    const welcome = renderWelcomeLines({
+      width: W,
+      version: cleanVersion,
+      providerLabel: cleanProvider,
+      sessionLabel: cleanSession,
+    });
+    const topPad = Math.max(0, Math.floor((bodyHeight - welcome.length) / 2));
+    for (let i = 0; i < welcome.length && 1 + topPad + i < H - 1; i++) {
+      lines[1 + topPad + i] = welcome[i];
+    }
+  }
   const maxScroll = Math.max(0, body.length - bodyHeight);
   const offset = Math.min(Math.max(0, scroll), maxScroll);
   const end = body.length - offset;
