@@ -153,11 +153,12 @@ export function createBuiltinTools({ subagents = null } = {}) {
       parameters: obj({ pattern: { type: 'string', minLength: 1 } }),
       tier: 'readonly',
       async execute(args, ctx) {
-        const matches = ctx.fs.glob(args.pattern, { signal: ctx.signal });
-        return { pattern: args.pattern, count: matches.length, matches };
+        const { matches, truncated } = ctx.fs.globDetailed(args.pattern, { signal: ctx.signal });
+        return { pattern: args.pattern, count: matches.length, matches, ...(truncated ? { truncated } : {}) };
       },
       renderUi(result) {
-        return { summary: `glob ${result.pattern}: ${result.count} matches` };
+        const suffix = result.truncated ? ' (truncated)' : '';
+        return { summary: `glob ${result.pattern}: ${result.count} matches${suffix}` };
       },
     },
     {

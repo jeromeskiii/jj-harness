@@ -4,6 +4,8 @@ import { accessSync, constants as fsConstants, mkdirSync, realpathSync, statSync
 import { isAbsolute, relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
+const MAX_TIMER_MS = 2_147_483_647;
+
 export class ProcessError extends Error {
   constructor(code, message, details) {
     super(message);
@@ -190,7 +192,8 @@ export function spawnCapture({
       }
     }
     if (timeoutMs > 0) {
-      timeoutTimer = setTimeout(() => terminate('timeout'), timeoutMs);
+      // Node turns a delay past 2^31-1 ms into 1 ms, which would kill the command at once.
+      timeoutTimer = setTimeout(() => terminate('timeout'), Math.min(timeoutMs, MAX_TIMER_MS));
     }
 
     const stdoutDecoder = new StringDecoder('utf8');

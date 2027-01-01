@@ -141,6 +141,19 @@ export function createSubagentRunner({
     return proc.exec({ argv: [...jjBase({ config }), ...argv], cwd, signal });
   }
 
+  // exec() reports a failed jj command through exitCode, so a bare await would hide it.
+  async function cleanupJj(action, target, argv, failures) {
+    let message;
+    try {
+      const res = await jj(argv);
+      if (res.exitCode === 0) return;
+      message = res.stderr.trim() || `exit ${res.exitCode}`;
+    } catch (err) {
+      message = err?.message ?? String(err);
+    }
+    failures.push({ action, target, message });
+  }
+
   function resolveWorkerVerifyArgv(task) {
     if (task.mode === 'readonly' || task.verify === false) return { ok: true, verifyArgv: null };
     if (task.verifyArgv !== null && task.verifyArgv !== undefined) {
@@ -283,6 +296,7 @@ export function createSubagentRunner({
     if (batchBaseDir !== tmpdir()) mkdirSync(batchBaseDir, { recursive: true });
     const batchDir = mkdtempSync(join(batchBaseDir, `jjh-sub-${batchId}-`));
     const createdWorkspaces = [];
+    const cleanupFailures = [];
     const controller = new AbortController();
     activeControllers.add(controller);
     const onAbort = () => controller.abort();
@@ -304,6 +318,8 @@ export function createSubagentRunner({
         if (addRes.exitCode !== 0) {
           return {
             ok: false,
+            // Filled by `finally`, which forgets the workspaces already created.
+            cleanupFailures,
             error: {
               code: 'SUBAGENT_WORKSPACE_FAILED',
               message: `jj workspace add failed for "${task.name}": ${addRes.stderr.trim() || `exit ${addRes.exitCode}`}`,
@@ -528,12 +544,13 @@ export function createSubagentRunner({
 
       // 4. Forget ephemeral workspaces BEFORE abandoning/merging so jj updates the default workspace cleanly.
       for (const ws of createdWorkspaces.splice(0)) {
-        await jj(['workspace', 'forget', ws.wsName]).catch(() => {});
+        await cleanupJj('workspace forget', ws.wsName, ['workspace', 'forget', ws.wsName], cleanupFailures);
       }
 
       // Abandon non-empty commits left by failed or readonly-aborted workers.
       for (const target of discardTargets) {
-        await jj(['abandon', `${target.baseChangeId}..${target.changeId}`]).catch(() => {});
+        const range = `${target.baseChangeId}..${target.changeId}`;
+        await cleanupJj('abandon', range, ['abandon', range], cleanupFailures);
       }
 
       // 5. Merge clean edit workers into the parent working copy.
@@ -555,6 +572,7 @@ export function createSubagentRunner({
             baseChangeId: defaultBaseChangeId,
             baseOpId,
             workers: summarizedWorkers,
+            ...(cleanupFailures.length > 0 ? { cleanupFailures } : {}),
             error: {
               code: 'SUBAGENT_MERGE_FAILED',
               message: `jj new merge failed: ${mergeRes.stderr.trim() || `exit ${mergeRes.exitCode}`}`,
@@ -603,6 +621,7 @@ export function createSubagentRunner({
         ...(conflictHunks.length > 0 ? { conflictHunks } : {}),
         ...(budgetHit ? { budgetExceeded: true } : {}),
         workers: summarizedWorkers,
+        ...(cleanupFailures.length > 0 ? { cleanupFailures } : {}),
         ...(!allOk
           ? {
               error: budgetHit
@@ -622,7 +641,7 @@ export function createSubagentRunner({
       signal?.removeEventListener?.('abort', onAbort);
       activeControllers.delete(controller);
       for (const ws of createdWorkspaces.splice(0)) {
-        await jj(['workspace', 'forget', ws.wsName]).catch(() => {});
+        await cleanupJj('workspace forget', ws.wsName, ['workspace', 'forget', ws.wsName], cleanupFailures);
       }
       try {
         rmSync(batchDir, { recursive: true, force: true });

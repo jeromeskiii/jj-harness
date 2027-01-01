@@ -421,11 +421,12 @@ export class LocalFs {
       matcher = (line) => (caseSensitive ? line : line.toLowerCase()).includes(needle);
     }
     const cap = Math.max(1, Math.min(500, maxMatches));
-    const files = this.glob(glob ?? '**/*', { signal });
+    // Only the match count is capped: a page limit on files would turn into false "no match".
+    const walk = this.globDetailed(glob ?? '**/*', { signal, limit: Number.POSITIVE_INFINITY });
     const matches = [];
+    const skipped = [];
     let truncated = false;
-    const probeBuf = Buffer.alloc(8192);
-    for (const rel of files) {
+    for (const rel of walk.matches) {
       this._checkAbort(signal);
       const info = this._resolve(rel);
       let st;
@@ -434,44 +435,59 @@ export class LocalFs {
       } catch {
         continue;
       }
-      if (!st.isFile() || st.size === 0 || st.size > this.maxReadBytes) continue;
-      const fd = openSync(info.real, 'r');
-      let content;
-      try {
-        const probeLen = Math.min(probeBuf.length, st.size);
-        const readProbe = readSync(fd, probeBuf, 0, probeLen, 0);
-        if (probeBuf.subarray(0, readProbe).includes(0)) continue; // skip binary files
-        const full = st.size <= probeLen
-          ? probeBuf.subarray(0, readProbe)
-          : (() => {
-              const buf = Buffer.alloc(st.size);
-              probeBuf.copy(buf, 0, 0, readProbe);
-              let offset = readProbe;
-              while (offset < st.size) {
-                const n = readSync(fd, buf, offset, st.size - offset, offset);
-                if (n === 0) break;
-                offset += n;
-              }
-              return buf.subarray(0, offset);
-            })();
-        content = full.toString('utf8');
-      } finally {
-        closeSync(fd);
-      }
-      const lines = content.split(/\r?\n/);
-      for (let i = 0; i < lines.length; i++) {
-        if (matcher(lines[i])) {
-          if (matches.length >= cap) {
-            truncated = true;
-            break;
-          }
-          const text = lines[i].length > 500 ? `${lines[i].slice(0, 500)}…` : lines[i];
-          matches.push({ path: rel, line: i + 1, text });
+      if (!st.isFile() || st.size === 0) continue;
+      const complete = this._scanLines(info.real, signal, (line, number) => {
+        if (!matcher(line)) return true;
+        if (matches.length >= cap) {
+          truncated = true;
+          return false;
         }
-      }
+        const text = line.length > 500 ? `${line.slice(0, 500)}…` : line;
+        matches.push({ path: rel, line: number, text });
+        return true;
+      });
+      if (!complete) skipped.push(rel);
       if (truncated) break;
     }
-    return { pattern, count: matches.length, truncated, matches };
+    return {
+      pattern,
+      count: matches.length,
+      truncated: truncated || walk.truncated,
+      matches,
+      ...(skipped.length > 0 ? { skipped } : {}),
+    };
+  }
+
+  // Streams a text file line by line so size alone never hides it. Binary files are
+  // ignored. Returns false when a single line exceeds maxReadBytes and the rest of the
+  // file is left unsearched. `onLine` returns false to stop early.
+  _scanLines(path, signal, onLine) {
+    const fd = openSync(path, 'r');
+    try {
+      const chunk = Buffer.alloc(65536);
+      const decoder = new StringDecoder('utf8');
+      let carry = '';
+      let number = 0;
+      let first = true;
+      for (;;) {
+        this._checkAbort(signal);
+        const n = readSync(fd, chunk, 0, chunk.length, null);
+        if (n === 0) break;
+        if (first && chunk.subarray(0, Math.min(n, 8192)).includes(0)) return true;
+        first = false;
+        const parts = (carry + decoder.write(chunk.subarray(0, n))).split('\n');
+        carry = parts.pop();
+        for (const line of parts) {
+          if (!onLine(line.endsWith('\r') ? line.slice(0, -1) : line, ++number)) return true;
+        }
+        if (carry.length > this.maxReadBytes) return false;
+      }
+      carry += decoder.end();
+      if (carry.length > 0) onLine(carry.endsWith('\r') ? carry.slice(0, -1) : carry, ++number);
+      return true;
+    } finally {
+      closeSync(fd);
+    }
   }
 
   write(inputPath, content, { signal, scope } = {}) {
@@ -514,12 +530,17 @@ export class LocalFs {
   }
 
   glob(pattern, { signal } = {}) {
+    return this.globDetailed(pattern, { signal }).matches;
+  }
+
+  // `truncated` lets callers tell "no more files" apart from "stopped looking".
+  globDetailed(pattern, { signal, limit = this.maxGlobResults } = {}) {
     this._checkAbort(signal);
     const re = globToRegExp(pattern);
     const matches = [];
     const stack = [this.root];
     let visited = 0;
-    while (stack.length > 0 && matches.length < this.maxGlobResults && visited < 50000) {
+    while (stack.length > 0 && matches.length <= limit && visited < 50000) {
       this._checkAbort(signal);
       const dir = stack.pop();
       let items;
@@ -555,10 +576,12 @@ export class LocalFs {
           continue;
         }
         matches.push(rel);
-        if (matches.length >= this.maxGlobResults) break;
+        if (matches.length > limit) break;
       }
     }
+    const truncated = matches.length > limit || (visited >= 50000 && stack.length > 0);
+    if (matches.length > limit) matches.length = limit;
     matches.sort();
-    return matches;
+    return { matches, truncated };
   }
 }
