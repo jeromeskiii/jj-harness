@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { RetentionPolicyError, resolveRetentionPolicy } from '../session/retention.mjs';
 import { emptyUserHooks, mergeUserHooks, validateUserHooks } from './user-hooks.mjs';
 import { parseMaxCostUsd, resolveModelPricing, validateModelPricing } from './cost.mjs';
+import { DEFAULT_SEATBELT_BIN } from './sandbox-seatbelt.mjs';
 
 export const SECRET_PATTERNS = [
   // PEM private keys: whole block first, then an unterminated header (e.g. cut off by output truncation).
@@ -116,7 +117,7 @@ export class ConfigError extends Error {
 export const USER_CONFIG_PROVIDERS = new Set(['mock', 'replay', 'openai', 'anthropic', 'venice']);
 export const PERMISSION_MODES = new Set(['default', 'acceptEdits', 'plan', 'bypass']);
 export const OUTPUT_FORMATS = new Set(['text', 'json', 'stream-json']);
-const SANDBOXES = new Set(['local', 'docker']);
+const SANDBOXES = new Set(['local', 'seatbelt', 'docker']);
 const RTK_MODES = new Set(['auto', 'on', 'off']);
 
 export const USER_CONFIG_KEYS = new Set([
@@ -560,6 +561,23 @@ export class Config {
     // (e.g. jj repo metadata) would otherwise dirty the worktree the agent is inspecting.
     // Forward non-secret VCS author identity (JJ_USER / JJ_EMAIL) when present in env or repo/user
     // config so jj commits created inside the confined HOME remain pushable.
+    const sandbox = options.sandbox ?? env.JJH_SANDBOX ?? userConfig.sandbox ?? 'local';
+    if (!SANDBOXES.has(sandbox)) {
+      throw new ConfigError(`sandbox must be one of: ${[...SANDBOXES].join(', ')}; got "${sandbox}"`);
+    }
+    const seatbeltBin = options.seatbeltBin ?? DEFAULT_SEATBELT_BIN;
+    const platform = options.platform ?? process.platform;
+    if (sandbox === 'seatbelt' && !options.lenientJjBin) {
+      if (platform !== 'darwin') {
+        throw new ConfigError(
+          `--sandbox seatbelt requires macOS (darwin), got "${platform}"; use --sandbox docker or --sandbox local`,
+          'SEATBELT_UNSUPPORTED',
+        );
+      }
+      if (!existsSync(seatbeltBin)) {
+        throw new ConfigError(`macOS sandbox-exec not found at ${seatbeltBin}`, 'SEATBELT_NOT_FOUND');
+      }
+    }
     const jjIdentity = resolveVcsIdentity(workspaceRoot, env);
     const workspaceKey = createHash('sha256').update(resolve(workspaceRoot)).digest('hex').slice(0, 12);
     const childEnv = {
@@ -606,7 +624,8 @@ export class Config {
       goal: options.goal ?? null,
       pinned: Boolean(options.pinned),
       pinnedFiles: options.pinnedFiles ?? [],
-      sandbox: options.sandbox ?? env.JJH_SANDBOX ?? userConfig.sandbox ?? 'local',
+      sandbox,
+      seatbeltBin,
       rtk: parseRtkMode(options.rtk ?? env.JJH_RTK ?? userConfig.rtk),
       permissionMode: options.permissionMode ?? userConfig.permissionMode ?? 'default',
       outputFormat: options.outputFormat ?? userConfig.outputFormat ?? 'text',

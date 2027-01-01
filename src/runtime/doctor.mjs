@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createMcpManager } from './mcp-client.mjs';
 import { loadCustomCommands } from './commands.mjs';
 import { listMemorySources } from './memory.mjs';
+import { DEFAULT_SEATBELT_BIN } from './sandbox-seatbelt.mjs';
 import { USER_HOOK_EVENTS } from './user-hooks.mjs';
 
 export const MIN_NODE_MAJOR = 24;
@@ -50,6 +51,26 @@ export function checkDocker(config, run) {
     return needed ? fail('docker', `${detail} (--sandbox docker is selected)`) : warn('docker', `${detail} (only needed for --sandbox docker)`);
   }
   return ok('docker', `server ${res.stdout.trim()}`);
+}
+
+export function checkSeatbelt(config, run, { platform = process.platform } = {}) {
+  const needed = config.sandbox === 'seatbelt';
+  if (platform !== 'darwin') {
+    return needed
+      ? fail('seatbelt', `--sandbox seatbelt requires macOS (darwin), got "${platform}"`)
+      : skip('seatbelt', `macOS only (host is ${platform})`);
+  }
+  const bin = config.seatbeltBin ?? DEFAULT_SEATBELT_BIN;
+  const res = run(bin, ['-p', '(version 1)(allow default)(deny network*)', '/usr/bin/true'], {
+    env: config.childEnv,
+    timeoutMs: 5000,
+  });
+  if (res.error || res.status !== 0) {
+    const why = res.error?.code === 'ENOENT' ? 'not found' : (res.stderr || res.error?.message || `exit ${res.status}`).trim();
+    const detail = `${bin}: ${why}`;
+    return needed ? fail('seatbelt', `${detail} (--sandbox seatbelt is selected)`) : warn('seatbelt', `${detail} (only needed for --sandbox seatbelt)`);
+  }
+  return ok('seatbelt', `${bin} available for --sandbox seatbelt`);
 }
 
 export function checkSessionDir(config, access = accessSync, exists = existsSync) {
@@ -158,12 +179,13 @@ export function checkMemory(config) {
 }
 
 /** Run every check. `ok` is false when any check failed; warnings and skips do not fail the run. */
-export async function runDoctor(config, { online = false, run = defaultRun, fetchImpl, nodeVersion } = {}) {
+export async function runDoctor(config, { online = false, run = defaultRun, fetchImpl, nodeVersion, platform = process.platform } = {}) {
   const checks = [
     checkNode(nodeVersion),
     checkJj(config, run),
     checkWorkspace(config),
     checkDocker(config, run),
+    checkSeatbelt(config, run, { platform }),
     checkSessionDir(config),
     checkModel(config),
     await checkApiKey(config, { online, fetchImpl }),

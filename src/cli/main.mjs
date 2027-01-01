@@ -88,7 +88,7 @@ const CLI_OPTIONS = [
   { name: 'image', kind: 'multi', arg: '<file>', group: 'core', commands: SESSION_TURN_COMMANDS, help: 'Attach an image to the first turn (png/jpeg/webp/gif, repeatable)' },
   { name: 'auto-write', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Auto-approve workspace writes only' },
   { name: 'auto-exec', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Auto-approve allowlisted process calls only' },
-  { name: 'sandbox', kind: 'value', arg: 'local|docker', values: ['local', 'docker'], group: 'advanced', commands: [...TURN_COMMANDS, 'doctor'], help: 'Process seam backend (default local)' },
+  { name: 'sandbox', kind: 'value', arg: 'local|seatbelt|docker', values: ['local', 'seatbelt', 'docker'], group: 'advanced', commands: [...TURN_COMMANDS, 'doctor'], help: 'Process seam backend (default local; seatbelt uses macOS sandbox-exec)' },
   { name: 'docker-image', kind: 'value', arg: '<img>', group: 'advanced', commands: TURN_COMMANDS, help: 'Docker image for --sandbox docker' },
   { name: 'docker-bin', kind: 'value', arg: '<path>', group: 'advanced', commands: [...TURN_COMMANDS, 'doctor'], help: 'Docker binary (default docker)' },
   { name: 'exec-allowlist', kind: 'value', arg: 'a,b,c', group: 'advanced', commands: TURN_COMMANDS, help: 'Extra allowed commands (added to jj, git, node, rg, ls, cat, blood, blood-dev)' },
