@@ -7,6 +7,12 @@ import {
 } from '../session/derive.mjs';
 import { hashValue } from '../session/canonical.mjs';
 import { omitAttachmentPayloads } from './attachments.mjs';
+import {
+  buildSummaryRequest,
+  collectFileOps,
+  computeFileLists,
+  formatFileOperations,
+} from './compaction-format.mjs';
 
 export const CLEARED_TOOL_RESULT = '[Old tool result content cleared]';
 
@@ -193,11 +199,17 @@ export class CompactionSubsystem {
       return { compacted: false, reason: 'nothing_droppable' };
     }
 
+    const summaryRequest = buildSummaryRequest({ messages: dropped, previousSummary: this.runningSummary });
+    const fileOps = collectFileOps({ messages, events: this.session.events ?? [] });
+    const { readFiles, modifiedFiles } = computeFileLists(fileOps);
     const summarizeRequest = {
       kind: 'summarize',
       messages: dropped,
       previousSummary: this.runningSummary,
-      requestHash: hashValue({ kind: 'summarize', previousSummary: this.runningSummary, messages: dropped }),
+      system: summaryRequest.system,
+      prompt: summaryRequest.prompt,
+      summaryFormat: summaryRequest.kind,
+      requestHash: hashValue({ kind: 'summarize', version: 2, prompt: summaryRequest.prompt }),
     };
     let summary;
     if (typeof this.llm?.summarize === 'function') {
@@ -208,9 +220,10 @@ export class CompactionSubsystem {
     }
     this.runningSummary = summary;
 
+    const filesBlock = formatFileOperations(readFiles, modifiedFiles);
     const summaryMessage = {
       role: 'user',
-      content: `<compaction_summary>\n${summary}\n</compaction_summary>`,
+      content: `<compaction_summary>\n${summary}${filesBlock}\n</compaction_summary>`,
     };
     const system = messages[0]?.role === 'system' ? [messages[0]] : [];
     const finalPost = [...system, summaryMessage, ...retained.map((r) => r.m)];
@@ -227,6 +240,11 @@ export class CompactionSubsystem {
       retainedCount: retained.length,
       pinnedRetained: retained.filter((r) => isPinnedMessage(r.m)).length,
       recentTurnsKept: Math.min(recentTurns, segments.length),
+      summaryFormat: summaryRequest.kind,
+      serializedChars: summaryRequest.serializedChars,
+      toolResultsTruncated: summaryRequest.toolResultsTruncated,
+      readFiles,
+      modifiedFiles,
       preMessagesHash: payloadFingerprint(messages),
       postMessagesHash: payloadFingerprint(finalPost),
       postMessages: finalPost,

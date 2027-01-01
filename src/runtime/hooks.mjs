@@ -295,6 +295,7 @@ export function createHooks({
         estimatedTokens: estimateTokens(messages),
         cacheBreakpoints: CACHE_BREAKPOINTS,
       });
+      const resolveModel = () => llm?.currentModel?.() ?? config.model;
       return {
         messages,
         tools: stepTools,
@@ -302,6 +303,8 @@ export function createHooks({
         requestHash,
         toolsHash,
         requestEvent,
+        model: resolveModel(),
+        resolveModel,
       };
     },
 

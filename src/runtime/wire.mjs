@@ -27,6 +27,7 @@ import { createToolRegistry } from '../tools/registry.mjs';
 import { createBuiltinTools } from '../tools/builtin.mjs';
 import { createLoop } from '../loop/loop.mjs';
 import { RetryingLlmAdapter } from '../llm/retry.mjs';
+import { FallbackLlmAdapter } from '../llm/fallback.mjs';
 import { MockLlmAdapter } from '../llm/adapters/mock.mjs';
 import { OpenAiCompatibleAdapter } from '../llm/adapters/openai.mjs';
 import { AnthropicMessagesAdapter } from '../llm/adapters/anthropic.mjs';
@@ -285,50 +286,70 @@ export function createRuntime(options = {}) {
   }
 
   // Provider adapter (D2 LLM seam) + E1 retry wrapper (retries live in the seam, not the loop).
-  let inner;
-  if (config.provider === 'replay') {
-    const fixture = options.fixture ?? loadFixture(options.fixturePath);
-    inner = new ReplayLlmAdapter({
-      fixture,
-      promptTemplateVersion: options.promptTemplateVersion ?? PROMPT_TEMPLATE_VERSION,
-      toolsHash,
-      assertExhausted: options.assertFixtureExhausted ?? false,
-    });
-  } else if (config.provider === 'openai' || config.provider === 'venice') {
-    inner = new OpenAiCompatibleAdapter({
-      baseUrl: config.baseUrl,
-      apiKey: config.apiKey,
-      model: options.model ?? config.model,
-      fetchImpl: options.fetchImpl,
-    });
-  } else if (config.provider === 'anthropic') {
-    inner = new AnthropicMessagesAdapter({
-      baseUrl: config.baseUrl,
-      apiKey: config.apiKey,
-      model: options.model ?? config.model,
-      fetchImpl: options.fetchImpl,
-    });
-  } else if (config.provider === 'mock') {
-    inner = new MockLlmAdapter({ script: options.script ?? [{ kind: 'stream', text: 'ok' }] });
-  } else {
+  const primaryModel = options.model ?? config.model;
+  const makeRawAdapter = (targetModel) => {
+    if (config.provider === 'replay') {
+      const fixture = options.fixture ?? loadFixture(options.fixturePath);
+      return new ReplayLlmAdapter({
+        fixture,
+        promptTemplateVersion: options.promptTemplateVersion ?? PROMPT_TEMPLATE_VERSION,
+        toolsHash,
+        assertExhausted: options.assertFixtureExhausted ?? false,
+      });
+    }
+    if (config.provider === 'openai' || config.provider === 'venice') {
+      return new OpenAiCompatibleAdapter({
+        baseUrl: config.baseUrl,
+        apiKey: config.apiKey,
+        model: targetModel,
+        fetchImpl: options.fetchImpl,
+      });
+    }
+    if (config.provider === 'anthropic') {
+      return new AnthropicMessagesAdapter({
+        baseUrl: config.baseUrl,
+        apiKey: config.apiKey,
+        model: targetModel,
+        fetchImpl: options.fetchImpl,
+      });
+    }
+    if (config.provider === 'mock') {
+      return new MockLlmAdapter({ script: options.script ?? [{ kind: 'stream', text: 'ok' }] });
+    }
     throw new Error(`unknown provider: ${config.provider}`);
-  }
-
+  };
   // Live delta observers (the TUI) tap the raw adapter stream before RetryingLlmAdapter
   // buffers text_delta events for retry safety, without deltas entering the session log.
-  if (typeof options.onStreamDelta === 'function') {
-    inner = observingStream(inner, options.onStreamDelta);
-  }
+  const wrapRaw = (raw) =>
+    typeof options.onStreamDelta === 'function' ? observingStream(raw, options.onStreamDelta) : raw;
+  const makeRetrying = (raw) =>
+    new RetryingLlmAdapter({
+      inner: raw,
+      maxAttempts: options.maxAttempts ?? 3,
+      baseDelayMs: options.baseDelayMs ?? 200,
+      maxDelayMs: options.maxDelayMs ?? 2000,
+      sleep: options.sleep,
+      random: options.random,
+      onRetry: (info) => session.append('llm/retry', info),
+    });
 
-  const retrying = new RetryingLlmAdapter({
-    inner,
-    maxAttempts: options.maxAttempts ?? 3,
-    baseDelayMs: options.baseDelayMs ?? 200,
-    maxDelayMs: options.maxDelayMs ?? 2000,
-    sleep: options.sleep,
-    random: options.random,
-    onRetry: (info) => session.append('llm/retry', info),
-  });
+  const isLiveProvider = config.provider === 'openai' || config.provider === 'venice' || config.provider === 'anthropic';
+  let inner = wrapRaw(makeRawAdapter(primaryModel));
+  let retrying;
+  if (isLiveProvider && config.fallbackModels.length > 0) {
+    // C3: each model keeps its own retry budget; FallbackLlmAdapter switches on the next request
+    // after a model-specific failure and stays on the model that answered.
+    const targets = [{ model: primaryModel, inner: makeRetrying(inner) }];
+    for (const fallbackModel of config.fallbackModels) {
+      targets.push({ model: fallbackModel, inner: makeRetrying(wrapRaw(makeRawAdapter(fallbackModel))) });
+    }
+    retrying = new FallbackLlmAdapter({
+      targets,
+      onFallback: (info) => session.append('llm/fallback', info),
+    });
+  } else {
+    retrying = makeRetrying(inner);
+  }
 
   let recorder = null;
   let llm = retrying;
@@ -338,7 +359,7 @@ export function createRuntime(options = {}) {
       redactor: (v) => redactor.redact(v),
       header: {
         promptTemplateVersion: PROMPT_TEMPLATE_VERSION,
-        model: options.model ?? config.model,
+        model: primaryModel,
         toolsHash,
         prompt: options.prompt,
         goal: config.goal,

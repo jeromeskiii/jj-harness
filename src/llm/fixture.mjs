@@ -31,6 +31,10 @@ export class RecordingLlmAdapter {
     this.exchanges = [];
   }
 
+  currentModel() {
+    return this.header?.model ?? null;
+  }
+
   async *stream(request) {
     const events = [];
     for await (const raw of this.inner.stream(request)) {

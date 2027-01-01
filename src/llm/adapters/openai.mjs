@@ -221,10 +221,19 @@ export class OpenAiCompatibleAdapter {
   }
 
   async summarize(request) {
-    const prompt = `Summarize the following conversation for a coding agent. Keep concrete file paths, decisions, tool outcomes and unresolved tasks. Be concise.\n\n${JSON.stringify(request.messages)}`;
+    // The compaction subsystem builds a structured transcript prompt; fall back to the legacy
+    // JSON transcript for callers that predate the prompt contract.
+    const prompt =
+      typeof request.prompt === 'string' && request.prompt
+        ? request.prompt
+        : `Summarize the following conversation for a coding agent. Keep concrete file paths, decisions, tool outcomes and unresolved tasks. Be concise.\n\n${JSON.stringify(request.messages)}`;
+    const system =
+      typeof request.system === 'string' && request.system
+        ? request.system
+        : 'You summarize agent session histories into a compact running summary.';
     return this._complete(
       [
-        { role: 'system', content: 'You summarize agent session histories into a compact running summary.' },
+        { role: 'system', content: system },
         { role: 'user', content: prompt },
       ],
       { signal: request.signal },

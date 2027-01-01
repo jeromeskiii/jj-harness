@@ -1,5 +1,6 @@
 // D3: Minimal Turn/Step loop (~250 lines). No feature flags. Behavior variance goes through hooks.
 import { collectStream } from './collect.mjs';
+import { runToolBatch } from './tool-batch.mjs';
 
 export function createLoop({ session, llm, tools, hooks, config, fs, process: proc }) {
   async function runTurn({ text, attachments, signal }) {
@@ -58,7 +59,7 @@ export function createLoop({ session, llm, tools, hooks, config, fs, process: pr
           tools: prepared.tools,
           payloadHash: prepared.payloadHash,
           requestHash: prepared.requestHash,
-          model: config.model,
+          model: prepared.model ?? config.model,
           signal,
           cacheBreakpoints: prepared.requestEvent?.data?.cacheBreakpoints,
         });
@@ -102,7 +103,7 @@ export function createLoop({ session, llm, tools, hooks, config, fs, process: pr
         session.append('cache/usage', {
           turn,
           step,
-          model: config.model,
+          model: prepared.resolveModel?.() ?? prepared.model ?? config.model,
           inputTokens: u.inputTokens ?? 0,
           outputTokens: u.outputTokens ?? 0,
           cacheReadTokens: u.cacheReadTokens ?? 0,
@@ -114,157 +115,19 @@ export function createLoop({ session, llm, tools, hooks, config, fs, process: pr
 
       // A truncated (max_tokens) reply is not a successful completion; never execute its tool calls.
       if (stream.toolCalls.length > 0 && stream.finishReason !== 'length') {
-        for (const call of stream.toolCalls) {
-          const toolCallId = call.id;
-          session.append('tool/call', {
-            turn,
-            step,
-            toolCallId,
-            name: call.name,
-            argsRaw: call.argsRaw,
-          });
-          const toolDef = tools.getDef(call.name);
-          let args = {};
-          let argsValid = false;
-          let validationErrors = [];
-
-          if (toolDef) {
-            let parseError = null;
-            try {
-              args = call.argsRaw && call.argsRaw.trim() ? JSON.parse(call.argsRaw) : {};
-            } catch (err) {
-              parseError = err.message;
-            }
-            if (parseError) {
-              validationErrors = [{ path: '$', message: `invalid JSON args: ${parseError}` }];
-            } else {
-              const check = tools.validateArgs(call.name, args);
-              argsValid = check.ok;
-              validationErrors = check.errors;
-            }
-
-            if (!argsValid) {
-              // E1 repair: one repair round-trip, then surface as a typed tool error.
-              let repairInfo = { attempt: 1, accepted: false };
-              let repairedRaw;
-              try {
-                repairedRaw = await llm.repairToolArgs({
-                  toolName: call.name,
-                  schema: tools.schemaOf(call.name),
-                  rawArgs: call.argsRaw,
-                  errors: validationErrors,
-                  signal,
-                });
-              } catch (err) {
-                repairInfo.error = err?.message ?? String(err);
-              }
-              if (typeof repairedRaw === 'string') {
-                try {
-                  const candidate = JSON.parse(repairedRaw);
-                  const recheck = tools.validateArgs(call.name, candidate);
-                  if (recheck.ok) {
-                    args = candidate;
-                    argsValid = true;
-                    validationErrors = [];
-                    repairInfo = { attempt: 1, rawArgs: repairedRaw, accepted: true };
-                  } else {
-                    repairInfo = { attempt: 1, rawArgs: repairedRaw, accepted: false, errors: recheck.errors };
-                  }
-                } catch (err) {
-                  repairInfo = {
-                    attempt: 1,
-                    rawArgs: repairedRaw,
-                    accepted: false,
-                    errors: [{ path: '$', message: `invalid JSON: ${err.message}` }],
-                  };
-                }
-              }
-              session.append('tool/repair', {
-                toolCallId,
-                tool: call.name,
-                originalErrors: validationErrors,
-                ...repairInfo,
-              });
-            }
-          }
-
-          let resultObj;
-          let ok = false;
-          let ui;
-          let denied = false;
-          if (!toolDef) {
-            resultObj = { ok: false, error: { code: 'TOOL_NOT_FOUND', message: `unknown tool: ${call.name}` } };
-          } else if (!argsValid) {
-            resultObj = {
-              ok: false,
-              error: { code: 'TOOL_SCHEMA_INVALID', message: `invalid arguments for ${call.name}`, details: validationErrors },
-            };
-          } else {
-            let gate;
-            try {
-              gate = await hooks.beforeTool({
-                session,
-                call,
-                toolCallId,
-                toolDef,
-                args,
-                signal,
-              });
-            } catch (err) {
-              gate = {
-                allowed: false,
-                error: {
-                  code: 'PERMISSION_CHECK_FAILED',
-                  message: `permission check threw (deny by default): ${err?.message ?? String(err)}`,
-                },
-              };
-              session.append('permission/error', { tool: call.name, message: err?.message ?? String(err) });
-            }
-            if (!gate.allowed) {
-              resultObj = { ok: false, error: gate.error ?? { code: 'PERMISSION_DENIED', message: 'denied' } };
-              denied = true;
-            } else {
-              const exec = await tools.execute(call.name, args, {
-                fs,
-                process: proc,
-                config,
-                session,
-                signal,
-                toolCallId,
-                call,
-                pathScope: gate.pathScope,
-              });
-              resultObj = exec.result;
-              ok = exec.ok;
-              ui = tools.renderUi(call.name, exec.result);
-            }
-          }
-
-          const after = await hooks.afterTool({
-            session,
-            call,
-            toolCallId,
-            toolDef,
-            args,
-            result: resultObj,
-            ok,
-            ui,
-            denied,
-            signal,
-          });
-          session.append('tool/result', {
-            turn,
-            step,
-            toolCallId,
-            name: call.name,
-            content: after.content,
-            isError: !ok,
-            denied,
-            aborted: Boolean(resultObj?.aborted),
-            meta: after.meta,
-            ui: after.ui,
-          });
-        }
+        await runToolBatch({
+          session,
+          llm,
+          tools,
+          hooks,
+          config,
+          fs,
+          process: proc,
+          turn,
+          step,
+          toolCalls: stream.toolCalls,
+          signal,
+        });
         session.append('step/end', { turn, step });
         if (signal?.aborted) {
           stopReason = (await stopFromHook()).reason ?? 'aborted';

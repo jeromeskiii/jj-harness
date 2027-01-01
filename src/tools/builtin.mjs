@@ -1,4 +1,5 @@
 // D2: Tools call seams only (ctx.fs / ctx.process); never providers or fs directly.
+import { normalize } from 'node:path';
 import { ToolError, TOOL_CODES } from './registry.mjs';
 import {
   bookmarkArgv,
@@ -61,6 +62,11 @@ async function probeSingleRevision(ctx, revset, label = 'revset') {
   return { ok: true, changeId: matched[0] };
 }
 
+// Same-file writes/edits in one parallel batch serialize on this key (pi's file mutation queue).
+function fileMutationKey(args) {
+  return normalize(String(args?.path ?? ''));
+}
+
 const IGNORE_WORKING_COPY_DOC =
   'ignoreWorkingCopy skips the working-copy snapshot: no snapshot churn, but @ may be stale. Use it only for revisions that do not depend on uncommitted edits.';
 
@@ -103,6 +109,7 @@ export function createBuiltinTools({ subagents = null } = {}) {
       tier: 'write',
       scope: (args) => args.path,
       mutates: true,
+      concurrencyKey: fileMutationKey,
       async execute(args, ctx) {
         return ctx.fs.write(args.path, args.content, { signal: ctx.signal, scope: ctx.pathScope });
       },
@@ -126,6 +133,7 @@ export function createBuiltinTools({ subagents = null } = {}) {
       tier: 'write',
       scope: (args) => args.path,
       mutates: true,
+      concurrencyKey: fileMutationKey,
       async execute(args, ctx) {
         return ctx.fs.edit(args.path, {
           oldText: args.oldText,
@@ -362,6 +370,7 @@ export function createBuiltinTools({ subagents = null } = {}) {
       tier: 'process',
       command: (args, config) => describeArgv(args, { config }),
       mutates: true,
+      executionMode: 'sequential',
       async execute(args, ctx) {
         if (args.revset) {
           // `jj describe` applies one message to every revision a revset matches: require exactly one.
@@ -397,6 +406,7 @@ export function createBuiltinTools({ subagents = null } = {}) {
       tier: 'process',
       command: (args, config) => [jjOk({ config }), '--no-pager', '--color=never', 'new', '-m', args.message],
       mutates: true,
+      executionMode: 'sequential',
       async execute(args, ctx) {
         const out = await ctx.process.exec({
           argv: [jjOk(ctx), '--no-pager', '--color=never', 'new', '-m', args.message],
@@ -428,6 +438,7 @@ export function createBuiltinTools({ subagents = null } = {}) {
         return undoArgv(resolveUndo(args, ctx), ctx);
       },
       mutates: true,
+      executionMode: 'sequential',
       async execute(args, ctx) {
         if (args.opId !== undefined && !/^[a-zA-Z0-9]+$/.test(args.opId)) {
           throw new ToolError(TOOL_CODES.INVALID_ARGS, `invalid jj operation id: ${args.opId}`);
@@ -470,6 +481,7 @@ export function createBuiltinTools({ subagents = null } = {}) {
       command: (args, config) => bookmarkArgv(args, { config }),
       validate: (args) => validateBookmarkArgs(args),
       mutates: true,
+      executionMode: 'sequential',
       async execute(args, ctx) {
         assertToolArgsValid(validateBookmarkArgs(args));
         let targetChangeId = null;
@@ -522,6 +534,7 @@ export function createBuiltinTools({ subagents = null } = {}) {
       command: (args, config) => squashArgv(args, { config }),
       validate: (args) => validateSquashArgs(args),
       mutates: true,
+      executionMode: 'sequential',
       async execute(args, ctx) {
         assertToolArgsValid(validateSquashArgs(args));
         if (args.into) {
@@ -590,6 +603,7 @@ export function createBuiltinTools({ subagents = null } = {}) {
       command: (args, config) => rebaseArgv(args, { config }),
       validate: (args) => validateRebaseArgs(args),
       mutates: true,
+      executionMode: 'sequential',
       async execute(args, ctx) {
         assertToolArgsValid(validateRebaseArgs(args));
         const destCheck = await probeSingleRevision(ctx, args.destination, 'destination');
@@ -638,6 +652,7 @@ export function createBuiltinTools({ subagents = null } = {}) {
       command: (args, config) => gitPushArgv(args, { config }),
       validate: (args) => validateGitPushArgs(args),
       mutates: true,
+      executionMode: 'sequential',
       async execute(args, ctx) {
         assertToolArgsValid(validateGitPushArgs(args));
         const out = await ctx.process.exec({ argv: gitPushArgv(args, ctx), cwd: '.', signal: ctx.signal });
@@ -712,6 +727,7 @@ export function createBuiltinTools({ subagents = null } = {}) {
       ),
       tier: 'process',
       mutates: true,
+      executionMode: 'sequential',
       async execute(args, ctx) {
         if (!subagents?.run) {
           throw new ToolError(TOOL_CODES.EXECUTION_FAILED, 'subagents are unavailable in this runtime');

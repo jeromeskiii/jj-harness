@@ -67,6 +67,7 @@ const CLI_OPTIONS = [
   { name: 'fork-session', kind: 'boolean', group: 'core', commands: SESSION_TURN_COMMANDS, help: 'Continue from --resume/--continue in a new linked session log' },
   { name: 'provider', kind: 'value', arg: 'mock|replay|openai|anthropic|venice', values: ['mock', 'replay', 'openai', 'anthropic', 'venice'], group: 'core', commands: PROVIDER_COMMANDS, help: 'Required for run/chat/tui (or set JJH_PROVIDER / jjh config set provider)' },
   { name: 'model', kind: 'value', arg: '<id>', group: 'core', commands: PROVIDER_COMMANDS, help: 'Model id (or JJH_MODEL). Anthropic has no default' },
+  { name: 'fallback-model', kind: 'multi', arg: '<id>', group: 'advanced', commands: PROVIDER_COMMANDS, help: 'Fallback model tried when the primary model fails (repeatable/comma-separated; or JJH_FALLBACK_MODELS)' },
   { name: 'workspace', kind: 'value', arg: '<dir>', group: 'core', commands: [...TURN_COMMANDS, 'scrub', 'sessions', 'doctor', 'smoke', 'memory'], help: 'Confined workspace root (default cwd)' },
   { name: 'output-format', kind: 'value', arg: 'text|json|stream-json', values: ['text', 'json', 'stream-json'], group: 'core', commands: ['run', 'replay', 'config'], help: 'Output format for run/-p (default text; --json aliases stream-json)' },
   { name: 'permission-mode', kind: 'value', arg: 'default|acceptEdits|plan|bypass', values: ['default', 'acceptEdits', 'plan', 'bypass'], group: 'core', commands: TURN_COMMANDS, help: 'Permission mode: default, acceptEdits, plan (read-only), or bypass' },
@@ -104,6 +105,7 @@ const CLI_OPTIONS = [
   { name: 'compaction-margin', kind: 'value', arg: '<n>', group: 'advanced', commands: TURN_COMMANDS, help: 'Compaction margin (tokens)' },
   { name: 'recent-turns', kind: 'value', arg: '<n>', group: 'advanced', commands: TURN_COMMANDS, help: 'Recent turns kept verbatim by compaction' },
   { name: 'tool-result-max-bytes', kind: 'value', arg: '<n>', group: 'advanced', commands: TURN_COMMANDS, help: 'Cap on one tool result before spill' },
+  { name: 'tool-concurrency', kind: 'value', arg: '<n>', group: 'advanced', commands: TURN_COMMANDS, help: 'Max tool calls run concurrently per step (1 = sequential; default 4)' },
   { name: 'max-steps', kind: 'value', arg: '<n>', group: 'advanced', commands: [...TURN_COMMANDS, 'smoke'], help: 'Step cap per turn' },
   { name: 'max-cost', kind: 'value', arg: '<usd>', group: 'core', commands: TURN_COMMANDS, help: 'Session spend cap in USD (or JJH_MAX_COST); stops across turns and subagents' },
   { name: 'max-continuations', kind: 'value', arg: '<n>', group: 'advanced', commands: TURN_COMMANDS, help: 'Continuation cap after a truncated or incomplete turn' },
@@ -143,7 +145,7 @@ const BOOLEAN = new Set(CLI_OPTIONS.filter((opt) => opt.kind === 'boolean').map(
 // `--grant` was accepted but never read by the CLI (grants are session events), so it is now unknown.
 const MULTI = new Set(CLI_OPTIONS.filter((opt) => opt.kind === 'multi').map((opt) => opt.name));
 const VALUE = new Set(CLI_OPTIONS.filter((opt) => opt.kind === 'value').map((opt) => opt.name));
-const EMPTY_UNSAFE = ['verify-argv', 'verifyArgv', 'exec-allowlist', 'script', 'allowed-tools', 'disallowed-tools'];
+const EMPTY_UNSAFE = ['verify-argv', 'verifyArgv', 'exec-allowlist', 'script', 'allowed-tools', 'disallowed-tools', 'fallback-model'];
 const PROVIDERS = new Set(['mock', 'replay', 'openai', 'anthropic', 'venice']);
 const LIVE_SMOKE_PROVIDERS = new Set(['openai', 'anthropic', 'venice']);
 
@@ -766,6 +768,7 @@ function buildRuntimeOptions(opts, extra = {}) {
     fixturePath: opts.fixture,
     recordFixturePath: opts.record,
     model: opts.model,
+    fallbackModels: opts['fallback-model'],
     apiKey: opts['api-key'],
     baseUrl: opts['base-url'],
     headroomUrl: opts['headroom-url'],
@@ -775,6 +778,7 @@ function buildRuntimeOptions(opts, extra = {}) {
     compactionMargin: num(opts['compaction-margin'], undefined),
     recentTurns: num(opts['recent-turns'], undefined),
     toolResultMaxBytes: num(opts['tool-result-max-bytes'], undefined),
+    toolConcurrency: num(opts['tool-concurrency'], undefined),
     maxSteps: num(opts['max-steps'], undefined),
     maxCostUsd: opts['max-cost'] !== undefined ? opts['max-cost'] : undefined,
     maxContinuations: num(opts['max-continuations'], undefined),

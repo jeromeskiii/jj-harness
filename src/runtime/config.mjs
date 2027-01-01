@@ -132,6 +132,7 @@ export const USER_CONFIG_KEYS = new Set([
   'rtk',
   'maxCostUsd',
   'modelPricing',
+  'fallbackModels',
   'mcpServers',
   'hooks',
 ]);
@@ -227,6 +228,23 @@ function loadWorkspaceHooks(workspaceRoot) {
   return validateUserHooks(parsed.hooks ?? parsed, (msg) => new ConfigError(msg));
 }
 
+// Fallback model chain: comma-separated string (config/env) or an array of model ids (CLI/config).
+export function validateFallbackModels(value, makeError = (msg) => new ConfigError(msg)) {
+  let entries;
+  if (typeof value === 'string') entries = value.split(',');
+  else if (Array.isArray(value)) entries = value.flatMap((v) => (typeof v === 'string' ? v.split(',') : [v]));
+  else throw makeError('fallbackModels must be a comma-separated string or an array of model ids');
+  const out = [];
+  for (const raw of entries) {
+    if (typeof raw !== 'string') throw makeError('fallbackModels entries must be non-empty strings');
+    const id = raw.trim();
+    if (!id) continue;
+    if (!out.includes(id)) out.push(id);
+  }
+  if (out.length === 0) throw makeError('fallbackModels requires at least one non-empty model id');
+  return out;
+}
+
 export function validateUserConfigEntry(key, value) {
   if (SECRET_CONFIG_KEYS.has(key)) {
     throw new ConfigError(
@@ -239,6 +257,7 @@ export function validateUserConfigEntry(key, value) {
   if (key === 'mcpServers') return validateMcpServers(value);
   if (key === 'hooks') return validateUserHooks(value, (msg) => new ConfigError(msg));
   if (key === 'modelPricing') return validateModelPricing(value, (msg) => new ConfigError(msg));
+  if (key === 'fallbackModels') return validateFallbackModels(value, (msg) => new ConfigError(msg));
   if (key === 'maxCostUsd') {
     const parsed = parseMaxCostUsd(value, (msg) => new ConfigError(msg));
     if (parsed === null) throw new ConfigError('config key "maxCostUsd" must be a positive USD number');
@@ -483,6 +502,12 @@ export class Config {
           ? env.VENICE_BASE_URL ?? 'https://api.venice.ai/api/v1'
           : env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1');
     const model = options.model ?? env.JJH_MODEL ?? userConfig.model ?? (anthropic ? null : venice ? 'deepseek-v4-1-flash-1017-uncensored' : 'gpt-4o-mini');
+    // Fallback models are tried in order when the primary model fails (live providers only).
+    const rawFallback = options.fallbackModels ?? env.JJH_FALLBACK_MODELS ?? userConfig.fallbackModels;
+    const fallbackModels =
+      rawFallback === undefined || rawFallback === null || rawFallback === ''
+        ? []
+        : validateFallbackModels(rawFallback, (msg) => new ConfigError(msg)).filter((m) => m !== model);
     // Anthropic has no default: a guessed ID can be wrong or retired, so createRuntime requires an explicit one.
     const modelPricing = {
       ...(userConfig.modelPricing ?? {}),
@@ -500,6 +525,16 @@ export class Config {
         `--max-cost requires known pricing for model "${model}"; set modelPricing in config or use a priced model`,
         'COST_PRICING_UNKNOWN',
       );
+    }
+    if (maxCostUsd !== null && !options.lenientPricing && !options.lenientJjBin) {
+      for (const fallbackModel of fallbackModels) {
+        if (!resolveModelPricing(fallbackModel, modelPricing)) {
+          throw new ConfigError(
+            `--max-cost requires known pricing for fallback model "${fallbackModel}"; set modelPricing in config or use a priced model`,
+            'COST_PRICING_UNKNOWN',
+          );
+        }
+      }
     }
     const jjBin = resolveJjBin(env, options.jjBin, { lenient: Boolean(options.lenientJjBin) });
     const allowlistExtra = options.execAllowlist
@@ -578,6 +613,13 @@ export class Config {
         throw new ConfigError(`macOS sandbox-exec not found at ${seatbeltBin}`, 'SEATBELT_NOT_FOUND');
       }
     }
+    const rawToolConcurrency = options.toolConcurrency ?? env.JJH_TOOL_CONCURRENCY ?? 4;
+    const toolConcurrency = Number(rawToolConcurrency);
+    if (!Number.isInteger(toolConcurrency) || toolConcurrency < 1 || toolConcurrency > 16) {
+      throw new ConfigError(
+        `--tool-concurrency / JJH_TOOL_CONCURRENCY must be an integer between 1 and 16 (1 = sequential); got "${rawToolConcurrency}"`,
+      );
+    }
     const jjIdentity = resolveVcsIdentity(workspaceRoot, env);
     const workspaceKey = createHash('sha256').update(resolve(workspaceRoot)).digest('hex').slice(0, 12);
     const childEnv = {
@@ -613,9 +655,11 @@ export class Config {
       compactionMargin: options.compactionMargin ?? 8192,
       recentTurns: options.recentTurns ?? 2,
       toolResultMaxBytes: options.toolResultMaxBytes ?? 4096,
+      toolConcurrency,
       maxSteps: options.maxSteps ?? 16,
       maxCostUsd,
       modelPricing,
+      fallbackModels,
       maxContinuations: options.maxContinuations ?? 2,
       verifyArgv,
       jjSnapshot: Boolean(options.jjSnapshot || options.rollbackOnVerifyFail),

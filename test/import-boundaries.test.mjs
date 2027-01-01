@@ -62,8 +62,12 @@ test('D2: only Config/Secrets reads process.env; loop stays minimal', () => {
   const lines = loopSrc.split('\n').length;
   assert.ok(lines <= 310, `loop should stay ~200-300 lines, got ${lines}`);
   assert.ok(!/featureEnabled|FEATURE_FLAG/.test(loopSrc));
-  // four hooks only: beforeStep, beforeTool, afterTool, beforeStop
+  // four hooks only: beforeStep, beforeTool, afterTool, beforeStop (called from the loop module)
+  const loopModule = readdirSync(join(SRC, 'loop'))
+    .filter((name) => name.endsWith('.mjs'))
+    .map((name) => readFileSync(join(SRC, 'loop', name), 'utf8'))
+    .join('\n');
   for (const hook of ['beforeStep', 'beforeTool', 'afterTool', 'beforeStop']) {
-    assert.ok(loopSrc.includes(`hooks.${hook}`), `loop must call ${hook}`);
+    assert.ok(loopModule.includes(`hooks.${hook}`), `loop module must call ${hook}`);
   }
 });
