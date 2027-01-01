@@ -40,6 +40,7 @@ const ZSH_FILE_OPTIONS = new Set([
   'record',
   'resume',
   'pin',
+  'image',
   'instructions',
   'skill-policy',
   'retention',

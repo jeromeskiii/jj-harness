@@ -1,7 +1,33 @@
 // Live LLM seam adapter: OpenAI-compatible streaming chat completions (zero deps, Node fetch).
 import { LlmError, LLM_CODES } from '../errors.mjs';
 
-function toOpenAiMessages(messages) {
+function omittedImageNote(attachment) {
+  const mime = attachment?.mime ?? 'image';
+  const digest = attachment?.sha256 ? ` sha256:${attachment.sha256}` : '';
+  return `[image omitted ${mime}${digest}]`;
+}
+
+function userContentWithImages(message) {
+  const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+  if (attachments.length === 0) return message.content;
+  const parts = [];
+  const notes = [];
+  if (message.content) parts.push({ type: 'text', text: message.content });
+  for (const attachment of attachments) {
+    if (attachment?.omitted || typeof attachment?.data !== 'string' || !attachment.data) {
+      notes.push(omittedImageNote(attachment));
+      continue;
+    }
+    parts.push({
+      type: 'image_url',
+      image_url: { url: `data:${attachment.mime};base64,${attachment.data}` },
+    });
+  }
+  if (notes.length > 0) parts.unshift({ type: 'text', text: notes.join('\n') });
+  return parts.length > 0 ? parts : (message.content ?? '');
+}
+
+export function toOpenAiMessages(messages) {
   return messages.map((m) => {
     if (m.role === 'assistant') {
       const out = { role: 'assistant', content: m.content || null };
@@ -17,6 +43,7 @@ function toOpenAiMessages(messages) {
     if (m.role === 'tool') {
       return { role: 'tool', tool_call_id: m.toolCallId, content: m.content };
     }
+    if (m.role === 'user') return { role: 'user', content: userContentWithImages(m) };
     return { role: m.role, content: m.content };
   });
 }
@@ -34,6 +61,13 @@ function mapStatus(status, bodyText) {
   if (status >= 500) return new LlmError(LLM_CODES.SERVER, `server error (${status})`, { status });
   if (/context_length|maximum context|too many tokens|context window/i.test(bodyText)) {
     return new LlmError(LLM_CODES.CONTEXT_OVERFLOW, `context overflow (${status})`, { status });
+  }
+  if (status === 400 && /image|vision|multimodal|does not support/i.test(bodyText)) {
+    return new LlmError(
+      LLM_CODES.INVALID_REQUEST,
+      `this model does not accept image input (${status}): ${bodyText.slice(0, 200)}`,
+      { status },
+    );
   }
   return new LlmError(LLM_CODES.INVALID_REQUEST, `request failed (${status}): ${bodyText.slice(0, 200)}`, { status });
 }
