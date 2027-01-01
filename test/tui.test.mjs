@@ -21,6 +21,7 @@ import {
   ingestEvent,
   parseKeys,
   renderBody,
+  renderMascot,
   renderScreen,
   runTui,
   sanitizeTerminalText,
@@ -956,4 +957,36 @@ test('tui sessionInfo handles Windows backslash paths cleanly', async () => {
   assert.match(output.text(), /my-jj-repo/);
   input.send('\x03');
   assert.equal(await running, 0);
+});
+
+test('tui mascot renders 12 half-block rows on empty welcome screen and clears once messages arrive', () => {
+  const sprite = renderMascot();
+  assert.equal(sprite.length, 12);
+  for (const row of sprite) {
+    assert.equal(displayWidth(plain(row)), 24);
+    assert.ok(row.includes('▀') || row.includes('▄'));
+  }
+
+  const emptyView = createView();
+  const wide = renderScreen({
+    view: emptyView,
+    width: 90,
+    height: 24,
+    providerLabel: 'venice:deepseek-v4-1-flash-1017-uncensored',
+    sessionLabel: 'jj-harness · session 12345678',
+  });
+  const widePlain = wide.lines.map(plain);
+  assert.ok(widePlain.some((l) => l.includes('jj-harness')), 'welcome title shown on tall empty frame');
+  assert.ok(widePlain.some((l) => l.includes('▀')), 'mascot sprite shown on tall empty frame');
+  for (const line of widePlain) assert.ok(displayWidth(line) <= 90, `line overflow: ${line}`);
+
+  // Narrow or short viewports omit the welcome splash so frames stay uncluttered.
+  const tight = renderScreen({ view: emptyView, width: 90, height: 12 });
+  assert.equal(tight.lines.map(plain).some((l) => l.includes('▀')), false);
+
+  // Once a message arrives, the transcript replaces the welcome splash.
+  ingestEvent(emptyView, { type: 'user/input', data: { text: 'hello' } });
+  const active = renderScreen({ view: emptyView, width: 90, height: 24 });
+  assert.equal(active.lines.map(plain).some((l) => l.includes('▀')), false);
+  assert.ok(active.lines.map(plain).some((l) => l.includes('hello')));
 });

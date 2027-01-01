@@ -9,6 +9,7 @@
     "url": "git+https://github.com/jeromeskiii/jj-harness.git"
   },
   "files": [
+    "assets/logo.png",
     "dist/",
     "fixtures/",
     "Dockerfile",
