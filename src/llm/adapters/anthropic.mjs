@@ -57,6 +57,31 @@ function assistantContent(message) {
   return blocks.length > 0 ? blocks : [{ type: 'text', text: '' }];
 }
 
+function omittedImageNote(attachment) {
+  const mime = attachment?.mime ?? 'image';
+  const digest = attachment?.sha256 ? ` sha256:${attachment.sha256}` : '';
+  return `[image omitted ${mime}${digest}]`;
+}
+
+function userBlocksWithImages(message) {
+  const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+  const blocks = [];
+  const notes = [];
+  if (message.content) blocks.push({ type: 'text', text: message.content });
+  for (const attachment of attachments) {
+    if (attachment?.omitted || typeof attachment?.data !== 'string' || !attachment.data) {
+      notes.push(omittedImageNote(attachment));
+      continue;
+    }
+    blocks.push({
+      type: 'image',
+      source: { type: 'base64', media_type: attachment.mime, data: attachment.data },
+    });
+  }
+  if (notes.length > 0) blocks.unshift({ type: 'text', text: notes.join('\n') });
+  return blocks.length > 0 ? blocks : [{ type: 'text', text: message.content ?? '' }];
+}
+
 export function toAnthropicMessages(messages) {
   let system = '';
   const out = [];
@@ -89,7 +114,7 @@ export function toAnthropicMessages(messages) {
       out.push({ role: 'assistant', content: assistantContent(m) });
       continue;
     }
-    pushUserBlocks([{ type: 'text', text: m.content ?? '' }]);
+    pushUserBlocks(userBlocksWithImages(m));
   }
   return { system, messages: out };
 }
@@ -112,6 +137,13 @@ function mapStatus(status, bodyText) {
   }
   if (/prompt is too long|context window|too many tokens|context_length/i.test(bodyText)) {
     return new LlmError(LLM_CODES.CONTEXT_OVERFLOW, `context overflow (${status})`, { status });
+  }
+  if (status === 400 && /image|vision|multimodal|does not support/i.test(bodyText)) {
+    return new LlmError(
+      LLM_CODES.INVALID_REQUEST,
+      `this model does not accept image input (${status}): ${bodyText.slice(0, 200)}`,
+      { status },
+    );
   }
   return new LlmError(LLM_CODES.INVALID_REQUEST, `request failed (${status}): ${bodyText.slice(0, 200)}`, { status });
 }

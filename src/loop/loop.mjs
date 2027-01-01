@@ -2,11 +2,11 @@
 import { collectStream } from './collect.mjs';
 
 export function createLoop({ session, llm, tools, hooks, config, fs, process: proc }) {
-  async function runTurn({ text, signal }) {
+  async function runTurn({ text, attachments, signal }) {
     const priorTurns = session.find('turn/begin');
     const turn = (priorTurns[priorTurns.length - 1]?.data?.turn ?? 0) + 1;
     session.append('turn/begin', { turn });
-    session.append('user/input', { text });
+    session.append('user/input', attachments?.length ? { text, attachments } : { text });
 
     let step = 0;
     let stopReason = 'completed';

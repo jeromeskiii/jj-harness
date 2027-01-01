@@ -47,9 +47,24 @@ export function deriveV1(entries) {
       case 'system':
         messages.push({ role: 'system', content: data.text ?? '' });
         break;
-      case 'user/input':
-        messages.push({ role: 'user', content: data.text ?? '' });
+      case 'user/input': {
+        const message = { role: 'user', content: data.text ?? '' };
+        if (Array.isArray(data.attachments) && data.attachments.length > 0) {
+          message.attachments = data.attachments.map((a) => {
+            const item = {
+              mime: a.mime,
+              sha256: a.sha256,
+              bytes: a.bytes,
+            };
+            if (a.name) item.name = a.name;
+            if (a.omitted) item.omitted = true;
+            else if (typeof a.data === 'string') item.data = a.data;
+            return item;
+          });
+        }
+        messages.push(message);
         break;
+      }
       case 'context/delta':
         messages.push({ role: 'user', content: `<context_delta>\n${data.text ?? ''}\n</context_delta>` });
         break;

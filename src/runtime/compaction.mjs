@@ -6,8 +6,17 @@ import {
   estimateTokens,
 } from '../session/derive.mjs';
 import { hashValue } from '../session/canonical.mjs';
+import { omitAttachmentPayloads } from './attachments.mjs';
 
 export const CLEARED_TOOL_RESULT = '[Old tool result content cleared]';
+
+function stripImagePayloads(message) {
+  if (message?.role !== 'user' || !Array.isArray(message.attachments) || message.attachments.length === 0) {
+    return message;
+  }
+  if (message.attachments.every((a) => a?.omitted || typeof a?.data !== 'string')) return message;
+  return { ...message, attachments: omitAttachmentPayloads(message.attachments) };
+}
 
 function isPinnedMessage(m) {
   return (
@@ -119,7 +128,12 @@ export class CompactionSubsystem {
     const elidedCallIds = [];
     const postMessages = messages.map((m, i) => {
       if (i === 0 && m.role === 'system') return m;
-      if (m.role !== 'tool' || keep.has(i) || m.content === CLEARED_TOOL_RESULT) return m;
+      if (keep.has(i)) return m;
+      if (m.role === 'user' && Array.isArray(m.attachments) && m.attachments.some((a) => typeof a?.data === 'string' && a.data)) {
+        elidedCount++;
+        return stripImagePayloads(m);
+      }
+      if (m.role !== 'tool' || m.content === CLEARED_TOOL_RESULT) return m;
       elidedCount++;
       if (m.toolCallId !== undefined) elidedCallIds.push(m.toolCallId);
       return { ...m, content: CLEARED_TOOL_RESULT };
@@ -171,7 +185,7 @@ export class CompactionSubsystem {
     messages.forEach((m, i) => {
       if (i === 0 && m.role === 'system') return;
       if (keep.has(i)) retained.push({ i, m });
-      else dropped.push(m);
+      else dropped.push(stripImagePayloads(m));
     });
 
     if (dropped.length === 0) {

@@ -23,6 +23,7 @@ node src/cli/main.mjs -r                                  # interactive session 
 node src/cli/main.mjs -r <id-prefix> --fork-session       # branch from any historical session
 node src/cli/main.mjs -p "Status" --output-format json    # single JSON object (vs --json / stream-json)
 node src/cli/main.mjs -p "Plan refactor" --permission-mode plan   # read-only mode (default|acceptEdits|plan|bypass)
+node src/cli/main.mjs -p "What is wrong in this screenshot?" --image ./shot.png
 node src/cli/main.mjs -p "Check repo" --allowed-tools fs_read,jj_status --disallowed-tools process_exec
 node src/cli/main.mjs -h                                  # concise core help (-h --all for every flag; <cmd> -h per subcommand)
 eval "$(node src/cli/main.mjs completion zsh)"            # shell completions: zsh | bash | fish
@@ -100,7 +101,8 @@ A built-in, zero-dependency full-screen terminal UI (raw ANSI on the alternate s
 - **Session checklist (`todo_write`)**: multi-step plans written with `todo_write` persist in the event-sourced session log (`todo/update`, carried across `--resume` and `-c`/`--fork-session`) and render as a live pinned checklist panel (`☑ plan`) above the composer. Automatically collapses to a 1-line summary when an approval/autocomplete popup opens or terminal height is tight; press `Ctrl+T` to toggle or run `/todos [clear|toggle]`.
 - Editing keys: Enter send/queue, Shift+Enter / Alt+Enter / `\`+Enter newline (multiline composer), bracketed paste, Left/Right/Home/End, Backspace/Delete, Ctrl+U/K/W; Up/Down completion / composer lines / history; PgUp/PgDn & mouse wheel scroll; Ctrl+O toggle tool output; Ctrl+R toggle thinking; Ctrl+T toggle checklist.
 - Ctrl+C aborts the running turn (or exits when idle), Ctrl+D exits. The session is sealed and validated on exit, same as `chat`.
-- Commands: `/help`, `/todos [clear|toggle]`, `/status`, `/diff`, `/undo`, `/land [bookmark] [--remote <r>] [-m <msg>] [--dry-run]`, `/commands`, `/model [id]`, `/compact`, `/expand`, `/thinking [on|off]`, `/mcp`, `/session`, `/clear`, `/exit` (plus any custom `.jjh/commands/*.md` or `~/.jjh/commands/*.md`).
+- Commands: `/help`, `/attach <file>`, `/todos [clear|toggle]`, `/status`, `/diff`, `/undo`, `/land [bookmark] [--remote <r>] [-m <msg>] [--dry-run]`, `/commands`, `/model [id]`, `/compact`, `/expand`, `/thinking [on|off]`, `/mcp`, `/session`, `/clear`, `/exit` (plus any custom `.jjh/commands/*.md` or `~/.jjh/commands/*.md`).
+- **Image input**: `--image <file>` (repeatable), `/attach <file>`, or paste/drop a lone png/jpeg/webp/gif path. Attachments are stored on `user/input` and sent as multimodal content. Use a vision-capable model; Venice reports `supportsVision` on models such as the default `deepseek-v4-1-flash-1017-uncensored` and `qwen3-vl-235b-a22b`. A text-only model fails with a clear image-input error.
 - Live token streaming comes from the runtime `onStreamDelta` observer; deltas are never written to the session log, so sessions stay deterministic and replayable.
 
 ## Layout — one codebase, six modules (D5)

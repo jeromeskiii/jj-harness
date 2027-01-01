@@ -17,6 +17,12 @@ import {
 } from '../runtime/config.mjs';
 import { approvalPreview } from './approval-preview.mjs';
 import { toolFilterMatches } from '../runtime/mcp-client.mjs';
+import {
+  AttachmentError,
+  formatAttachmentLabel,
+  loadImageAttachments,
+  tryLoadLoneImagePath,
+} from '../runtime/attachments.mjs';
 
 export const EXIT = { OK: 0, RUN_ERROR: 1, USAGE: 2, ABORTED: 130 };
 
@@ -69,6 +75,7 @@ const CLI_OPTIONS = [
   { name: 'session', kind: 'value', arg: '<file>', group: 'advanced', commands: [...TURN_COMMANDS, 'validate', 'scrub'], help: 'Session log path (.jsonl)' },
   { name: 'record', kind: 'value', arg: '<file>', group: 'advanced', commands: SESSION_TURN_COMMANDS, help: 'Record LLM exchanges into a replay fixture' },
   { name: 'prompt', kind: 'value', arg: '<text>', group: 'advanced', commands: ['run', 'tui', 'replay'], help: 'Prompt text when it is not passed as a positional argument' },
+  { name: 'image', kind: 'multi', arg: '<file>', group: 'core', commands: SESSION_TURN_COMMANDS, help: 'Attach an image to the first turn (png/jpeg/webp/gif, repeatable)' },
   { name: 'auto-write', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Auto-approve workspace writes only' },
   { name: 'auto-exec', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Auto-approve allowlisted process calls only' },
   { name: 'sandbox', kind: 'value', arg: 'local|docker', values: ['local', 'docker'], group: 'advanced', commands: [...TURN_COMMANDS, 'doctor'], help: 'Process seam backend (default local)' },
@@ -695,6 +702,19 @@ function parseToolFilter(raw, flagName) {
   return out;
 }
 
+function loadCliImages(opts) {
+  const raw = opts.image ?? [];
+  if (raw.some((entry) => entry === true || entry === '')) {
+    throw new CliError('--image requires a file path');
+  }
+  try {
+    return loadImageAttachments(raw);
+  } catch (err) {
+    if (err instanceof AttachmentError) throw new CliError(err.message);
+    throw err;
+  }
+}
+
 function buildRuntimeOptions(opts, extra = {}) {
   if (opts['rollback-scope'] !== undefined && !['turn', 'mutation'].includes(opts['rollback-scope'])) {
     throw new CliError(`--rollback-scope must be "turn" or "mutation"; got ${opts['rollback-scope']}`);
@@ -810,7 +830,10 @@ async function runCommand(opts, io, extra = {}) {
     : (basePrompt || stdinText || undefined);
   // Forward CLI io so approval prompts can detect TTY without throwing (FIND-1).
   const { options, prompt } = buildRuntimeOptions(opts, { ...extra, io, continuation, prompt: combinedPrompt });
-  if (!prompt && options.provider !== 'replay') throw new CliError('missing prompt (usage: jjh -p "prompt" or jjh run "prompt")');
+  const attachments = loadCliImages(opts);
+  if (!prompt && attachments.length === 0 && options.provider !== 'replay') {
+    throw new CliError('missing prompt (usage: jjh -p "prompt" or jjh run "prompt")');
+  }
   const requiredTools = [...new Set(opts['require-tool'] ?? [])];
   if (requiredTools.length) {
     const [{ createToolRegistry }, { createBuiltinTools }] = await Promise.all([
@@ -883,7 +906,7 @@ async function runCommand(opts, io, extra = {}) {
   }
   let result;
   try {
-    result = await runtime.run({ text: effectivePrompt, signal: controller.signal });
+    result = await runtime.run({ text: effectivePrompt ?? '', attachments, signal: controller.signal });
   } catch (err) {
     if (jsonOutput) {
       writeLine(io, JSON.stringify({ type: 'error', code: err.code ?? 'RUNTIME_ERROR', message: redactText(opts, err.message) }));
@@ -1219,7 +1242,7 @@ async function completionCommand(opts, io) {
   return EXIT.OK;
 }
 
-const CHAT_HELP = `chat commands: /help  /todos [clear]  /land [bookmark] [--remote <r>] [-m <msg>] [--dry-run]  /commands  /mcp  /session  /exit  /quit`;
+const CHAT_HELP = `chat commands: /help  /attach <file>  /todos [clear]  /land [bookmark] [--remote <r>] [-m <msg>] [--dry-run]  /commands  /mcp  /session  /exit  /quit`;
 
 function isChatExit(line) {
   const cmd = line.trim().toLowerCase();
@@ -1239,6 +1262,7 @@ async function chatCommand(opts, io) {
   const proc = io.process ?? process;
   let activeController = null;
   let runtime;
+  let pendingImages = [];
   try {
     const { options } = buildRuntimeOptions(
       { ...opts, 'no-seal': true },
@@ -1249,6 +1273,7 @@ async function chatCommand(opts, io) {
       },
     );
     options.seal = false;
+    pendingImages = loadCliImages(opts);
     options.approvalPrompt = makeApprovalPrompt({
       yes: opts.yes ?? false,
       autoWrite: opts['auto-write'] ?? false,
@@ -1293,11 +1318,39 @@ async function chatCommand(opts, io) {
     prompt();
     for await (const line of rl) {
       const text = String(line ?? '').trim();
-      if (!text) {
+      if (!text && pendingImages.length === 0) {
         prompt();
         continue;
       }
       if (isChatExit(text)) break;
+      if (text === '/attach' || text.startsWith('/attach ')) {
+        const imagePath = text.slice('/attach'.length).trim();
+        if (!imagePath) {
+          io.stderr.write('error: /attach requires a file path\n');
+        } else {
+          try {
+            const [attachment] = loadImageAttachments([imagePath]);
+            if (pendingImages.length >= 4) throw new AttachmentError('IMAGE_LIMIT', 'at most 4 images per turn');
+            pendingImages.push(attachment);
+            if (!json) io.stderr.write(`attached ${formatAttachmentLabel(attachment)}\n`);
+          } catch (err) {
+            io.stderr.write(`error: ${err.message}\n`);
+          }
+        }
+        prompt();
+        continue;
+      }
+      const loneImage = text ? tryLoadLoneImagePath(text) : null;
+      if (loneImage) {
+        if (pendingImages.length >= 4) {
+          io.stderr.write('error: at most 4 images per turn\n');
+        } else {
+          pendingImages.push(loneImage);
+          if (!json) io.stderr.write(`attached ${formatAttachmentLabel(loneImage)}\n`);
+        }
+        prompt();
+        continue;
+      }
       if (text === '/help') {
         if (!json) io.stderr.write(`${CHAT_HELP}\n`);
         prompt();
@@ -1444,7 +1497,9 @@ async function chatCommand(opts, io) {
         activeController = new AbortController();
         let result;
         try {
-          result = await runtime.run({ text: turnText, seal: false, signal: activeController.signal });
+          const attachments = pendingImages;
+          pendingImages = [];
+          result = await runtime.run({ text: turnText, attachments, seal: false, signal: activeController.signal });
         } finally {
           activeController = null;
         }
@@ -1518,6 +1573,7 @@ async function tuiCommand(opts, io, extra = {}) {
     },
   );
   options.seal = false;
+  options.initialAttachments = loadCliImages(opts);
   const { runTui } = await import('./tui.mjs');
   return await runTui({ options, opts, io });
 }

@@ -548,8 +548,8 @@ export function createRuntime(options = {}) {
   }
 
   let sealed = false;
-  async function run({ text, signal, seal = options.seal ?? true } = {}) {
-    const result = await loop.runTurn({ text, signal });
+  async function run({ text, attachments, signal, seal = options.seal ?? true } = {}) {
+    const result = await loop.runTurn({ text, attachments, signal });
     if (options.assertFixtureExhausted && typeof inner.assertDrained === 'function') {
       inner.assertDrained();
     }

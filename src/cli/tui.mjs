@@ -9,6 +9,12 @@ import { formatTodoLines, formatTodoSummary, summarizeTodos } from '../session/t
 import { approvalPreview } from './approval-preview.mjs';
 import { runLand } from './land.mjs';
 import { resolveCustomCommand } from '../runtime/commands.mjs';
+import {
+  AttachmentError,
+  formatAttachmentLabel,
+  loadImageAttachments,
+  tryLoadLoneImagePath,
+} from '../runtime/attachments.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
@@ -36,12 +42,13 @@ const FAILED_STOP_REASONS = new Set([
 ]);
 
 const HELP_LINES = [
-  'commands: /help  /todos [clear|toggle]  /status  /diff  /undo  /land [bookmark]  /commands  /model [id]  /compact  /expand  /thinking  /mcp  /session  /clear  /exit',
+  'commands: /help  /attach <file>  /todos [clear|toggle]  /status  /diff  /undo  /land [bookmark]  /commands  /model [id]  /compact  /expand  /thinking  /mcp  /session  /clear  /exit',
   'keys: Enter send/queue  ·  Shift/Alt+Enter newline  ·  Tab complete (@file, /cmds)  ·  Ctrl+O toggle tools  ·  Ctrl+R toggle thinking  ·  Ctrl+T toggle todos  ·  PgUp/PgDn/Wheel scroll  ·  Up/Down history  ·  Ctrl+C abort/exit  ·  Ctrl+D exit',
 ];
 
 export const SLASH_COMMANDS = [
   { name: '/help', desc: 'show commands and keys' },
+  { name: '/attach', desc: 'attach an image to the next prompt' },
   { name: '/todos', desc: 'show, toggle, or clear checklist' },
   { name: '/status', desc: 'jj status' },
   { name: '/diff', desc: 'jj diff [args]' },
@@ -593,9 +600,12 @@ function errorPreview(data) {
 export function ingestEvent(view, event) {
   const data = event?.data ?? {};
   switch (event?.type) {
-    case 'user/input':
-      view.blocks.push({ role: 'user', text: String(data.text ?? '') });
+    case 'user/input': {
+      const labels = (data.attachments ?? []).map((a) => formatAttachmentLabel(a));
+      const text = [String(data.text ?? ''), ...labels].filter(Boolean).join('\n');
+      view.blocks.push({ role: 'user', text });
       break;
+    }
     case 'turn/begin':
       view.turn = data.turn ?? view.turn;
       view.step = 0;
@@ -718,7 +728,8 @@ export function ingestEvent(view, event) {
             !msg.content.startsWith('<pinned_file') &&
             !msg.content.startsWith('<context_delta')
           ) {
-            view.blocks.push({ role: 'user', text: msg.content });
+            const labels = (msg.attachments ?? []).map((a) => formatAttachmentLabel(a));
+            view.blocks.push({ role: 'user', text: [msg.content, ...labels].filter(Boolean).join('\n') });
           } else if (msg.role === 'assistant' && msg.content) {
             view.blocks.push({ role: 'assistant', text: String(msg.content) });
           }
@@ -1318,6 +1329,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
   let finished = false;
   let finalized = false;
   const queue = [];
+  let pendingImages = [...(options.initialAttachments ?? [])];
   let completionIndex = 0;
   let completionDismissed = false;
   let filesCache = null;
@@ -1559,6 +1571,20 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     const rest = parts.slice(1);
     if (name === '/help') {
       for (const line of HELP_LINES) view.blocks.push({ role: 'info', text: line });
+    } else if (name === '/attach') {
+      const imagePath = rest.join(' ').trim();
+      if (!imagePath) {
+        view.blocks.push({ role: 'error', text: '/attach requires a file path' });
+      } else {
+        try {
+          const [attachment] = loadImageAttachments([imagePath]);
+          if (pendingImages.length >= 4) throw new AttachmentError('IMAGE_LIMIT', 'at most 4 images per turn');
+          pendingImages.push(attachment);
+          view.blocks.push({ role: 'info', text: `attached ${formatAttachmentLabel(attachment)}` });
+        } catch (err) {
+          view.blocks.push({ role: 'error', text: `/attach failed: ${err?.message ?? err}` });
+        }
+      }
     } else if (name === '/session') {
       view.blocks.push({ role: 'info', text: runtime.session.path });
     } else if (name === '/clear') {
@@ -1700,7 +1726,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     const text = raw.trim();
     if (finished) return;
     if (view.running) {
-      if (!text) {
+      if (!text && pendingImages.length === 0) {
         render();
         return;
       }
@@ -1716,7 +1742,20 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
       render();
       return;
     }
-    if (!text) {
+    const loneImage = text ? tryLoadLoneImagePath(text) : null;
+    if (loneImage) {
+      if (pendingImages.length >= 4) {
+        view.blocks.push({ role: 'error', text: 'at most 4 images per turn' });
+      } else {
+        pendingImages.push(loneImage);
+        view.blocks.push({ role: 'info', text: `attached ${formatAttachmentLabel(loneImage)}` });
+      }
+      input.text = '';
+      input.cursor = 0;
+      render();
+      return;
+    }
+    if (!text && pendingImages.length === 0) {
       render();
       return;
     }
@@ -1760,7 +1799,9 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     render();
     const runPromise = (async () => {
       try {
-        const result = await runtime.run({ text: promptText, signal: controller.signal, seal: false });
+        const attachments = pendingImages;
+        pendingImages = [];
+        const result = await runtime.run({ text: promptText, attachments, signal: controller.signal, seal: false });
         lastOk = classicClassify(result);
       } catch (err) {
         if (!finished) {
@@ -1919,6 +1960,17 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
       return;
     }
     if (key.key === 'paste') {
+      const pastedImage = tryLoadLoneImagePath(key.text);
+      if (pastedImage) {
+        if (pendingImages.length >= 4) {
+          view.blocks.push({ role: 'error', text: 'at most 4 images per turn' });
+        } else {
+          pendingImages.push(pastedImage);
+          view.blocks.push({ role: 'info', text: `attached ${formatAttachmentLabel(pastedImage)}` });
+        }
+        render();
+        return;
+      }
       insertText(key.text);
       render();
       return;
