@@ -959,11 +959,11 @@ test('tui sessionInfo handles Windows backslash paths cleanly', async () => {
   assert.equal(await running, 0);
 });
 
-test('tui mascot renders 12 half-block rows on empty welcome screen and clears once messages arrive', () => {
+test('tui mascot renders 16 half-block rows on empty welcome screen and clears once messages arrive', () => {
   const sprite = renderMascot();
-  assert.equal(sprite.length, 12);
+  assert.equal(sprite.length, 16);
   for (const row of sprite) {
-    assert.equal(displayWidth(plain(row)), 24);
+    assert.equal(displayWidth(plain(row)), 44);
     assert.ok(row.includes('▀') || row.includes('▄'));
   }
 
