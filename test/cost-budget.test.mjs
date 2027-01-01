@@ -54,10 +54,39 @@ test('cost unit: pricing prefix matching, custom overrides, parsing, and formatt
   assert.equal(estimateCostUsd('claude-sonnet-4-20250514', { input: 1_000_000, output: 0 }), 3);
   assert.equal(estimateCostUsd('unknown-local-model', { input: 1000, output: 1000 }), null);
 
-  const custom = validateModelPricing('{"my-venice-model":{"input":0.5,"output":2.0},"gpt-4o":{"input":1,"output":4}}');
+  // Venice default models & cached-token discounts (inputTokens includes cached portions).
+  assert.equal(
+    estimateCostUsd('deepseek-v4-1-flash-1017-uncensored', {
+      inputTokens: 1_000_000,
+      cacheReadTokens: 800_000,
+      outputTokens: 100_000,
+    }),
+    // 200k * 0.165 + 800k * 0.004125 + 100k * 0.66 = 0.033 + 0.0033 + 0.066 = 0.1023
+    0.1023,
+  );
+  assert.equal(
+    estimateCostUsd('claude-sonnet-4', {
+      inputTokens: 1_000_000,
+      cacheReadTokens: 500_000,
+      cacheWriteTokens: 100_000,
+      outputTokens: 0,
+    }),
+    // 400k * 3 + 500k * 0.3 + 100k * 3.75 = 1.2 + 0.15 + 0.375 = 1.725
+    1.725,
+  );
+  assert.equal(estimateCostUsd('qwen3-vl-235b-a22b', { input: 1_000_000, output: 0 }), 0.21);
+
+  const custom = validateModelPricing(
+    '{"my-venice-model":{"input":0.5,"cacheRead":0.05,"output":2.0},"gpt-4o":{"input":1,"output":4}}',
+  );
   assert.equal(resolveModelPricing('my-venice-model-v2', custom)?.input, 0.5);
   assert.equal(estimateCostUsd('my-venice-model-v2', { input: 1_000_000, output: 500_000 }, custom), 1.5);
+  assert.equal(
+    estimateCostUsd('my-venice-model-v2', { input: 1_000_000, cacheRead: 500_000, output: 0 }, custom),
+    0.275,
+  );
   assert.equal(estimateCostUsd('gpt-4o', { input: 1_000_000, output: 0 }, custom), 1);
+  assert.throws(() => validateModelPricing('{"a":{"input":1,"cacheRead":-0.1,"output":1}}'), /cacheRead/);
 
   assert.equal(parseMaxCostUsd('$0.25'), 0.25);
   assert.equal(parseMaxCostUsd('1.5'), 1.5);
