@@ -687,3 +687,24 @@ export class Config {
     };
   }
 }
+
+// UI environment seam: the only place terminal/theme variables are read (D2). Callers hand the plain
+// object to src/cli/ui, which stays free of process access. Pass `env` in tests.
+export function readUiEnv(env = process.env) {
+  const pick = (key) => (env[key] === undefined ? undefined : String(env[key]));
+  return {
+    theme: pick('CLI_THEME'),
+    themeAlt: pick('CLI_THEME_ALT'),
+    noColor: pick('NO_COLOR'),
+    forceColor: pick('FORCE_COLOR'),
+    colorterm: pick('COLORTERM'),
+    term: pick('TERM'),
+    termProgram: pick('TERM_PROGRAM'),
+    wtSession: pick('WT_SESSION'),
+    lang: pick('LC_ALL') || pick('LC_CTYPE') || pick('LANG'),
+    ascii: pick('CLI_ASCII'),
+    nerdFont: pick('CLI_NERD_FONT'),
+    reduceMotion: pick('CLI_REDUCE_MOTION') ?? pick('REDUCE_MOTION'),
+    home: pick('HOME'),
+  };
+}

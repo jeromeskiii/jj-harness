@@ -1,0 +1,55 @@
+# nexora: dark navy / neon dev-dashboard. Thin rounded borders, terminal-window cards, commit-graph timeline.
+# Every token needs { truecolor, ansi256, ansi16 }. Components read only these names.
+[meta]
+name = "nexora"
+description = "Dark navy / neon dev-dashboard"
+
+[tokens]
+bg              = { truecolor = "#0B1220", ansi256 = 233, ansi16 = 0 }
+surface         = { truecolor = "#111B2E", ansi256 = 234, ansi16 = 0 }
+surface_alt     = { truecolor = "#16233A", ansi256 = 235, ansi16 = 0 }
+border          = { truecolor = "#2A3A55", ansi256 = 237, ansi16 = 4 }
+border_focus    = { truecolor = "#38BDF8", ansi256 = 75, ansi16 = 14 }
+
+text            = { truecolor = "#E6EDF7", ansi256 = 255, ansi16 = 15 }
+text_muted      = { truecolor = "#8FA3BF", ansi256 = 109, ansi16 = 8 }
+text_inverse    = { truecolor = "#0B1220", ansi256 = 233, ansi16 = 0 }
+
+accent          = { truecolor = "#38BDF8", ansi256 = 75, ansi16 = 14 }
+accent_alt      = { truecolor = "#22D3EE", ansi256 = 45, ansi16 = 14 }
+
+good            = { truecolor = "#22C55E", ansi256 = 41, ansi16 = 10 }
+bad             = { truecolor = "#EF4444", ansi256 = 203, ansi16 = 9 }
+warn            = { truecolor = "#F59E0B", ansi256 = 214, ansi16 = 11 }
+info            = { truecolor = "#38BDF8", ansi256 = 75, ansi16 = 14 }
+pending         = { truecolor = "#8FA3BF", ansi256 = 109, ansi16 = 8 }
+
+cmd             = { truecolor = "#E6EDF7", ansi256 = 255, ansi16 = 15, bold = true }
+subcmd          = { truecolor = "#38BDF8", ansi256 = 75, ansi16 = 14 }
+arg_good        = { truecolor = "#22C55E", ansi256 = 41, ansi16 = 10 }
+arg_bad         = { truecolor = "#EF4444", ansi256 = 203, ansi16 = 9 }
+arg_placeholder = { truecolor = "#F59E0B", ansi256 = 214, ansi16 = 11, italic = true }
+
+badge_bg        = { truecolor = "#16233A", ansi256 = 235, ansi16 = 0 }
+badge_fg        = { truecolor = "#38BDF8", ansi256 = 75, ansi16 = 14 }
+
+dot_red         = { truecolor = "#FF5F56", ansi256 = 203, ansi16 = 9 }
+dot_yellow      = { truecolor = "#FFBD2E", ansi256 = 214, ansi16 = 11 }
+dot_green       = { truecolor = "#27C93F", ansi256 = 41, ansi16 = 10 }
+
+[style]
+border = "rounded"
+card = "outline"
+banner = "outline"
+gauge = "thin"
+gauge_readout = "percent"
+callout = "box"
+callout_label = "KEY IDEA"
+timeline = "dots"
+step_numeral = "pill"
+status = "bar"
+separator = "rule"
+glow = true
+window_chrome_bg = "surface_alt"
+window_body_bg = "surface"
+status_bg = "surface_alt"

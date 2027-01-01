@@ -1,0 +1,57 @@
+# phoenix: retro-futurist industrial spec-sheet. Flat colour blocks on pure black, heavy display type.
+# Every token needs { truecolor, ansi256, ansi16 }. Components read only these names.
+[meta]
+name = "phoenix"
+description = "Retro-futurist industrial spec-sheet"
+
+[tokens]
+bg              = { truecolor = "#000000", ansi256 = 16, ansi16 = 0 }
+surface         = { truecolor = "#211E1B", ansi256 = 234, ansi16 = 0 }
+surface_alt     = { truecolor = "#302A25", ansi256 = 235, ansi16 = 0 }
+border          = { truecolor = "#5E7359", ansi256 = 241, ansi16 = 2 }
+border_focus    = { truecolor = "#E8A45C", ansi256 = 179, ansi16 = 11 }
+
+text            = { truecolor = "#EFE8D8", ansi256 = 254, ansi16 = 15 }
+text_muted      = { truecolor = "#9A9A9A", ansi256 = 247, ansi16 = 8 }
+text_inverse    = { truecolor = "#111111", ansi256 = 233, ansi16 = 0 }
+
+accent          = { truecolor = "#E8A45C", ansi256 = 179, ansi16 = 11 }
+accent_alt      = { truecolor = "#3FA9F5", ansi256 = 75, ansi16 = 14 }
+
+good            = { truecolor = "#8FA58A", ansi256 = 108, ansi16 = 10 }
+bad             = { truecolor = "#F06258", ansi256 = 167, ansi16 = 9 }
+warn            = { truecolor = "#D9B64A", ansi256 = 179, ansi16 = 11 }
+info            = { truecolor = "#3FA9F5", ansi256 = 75, ansi16 = 14 }
+pending         = { truecolor = "#9A9A9A", ansi256 = 247, ansi16 = 8 }
+
+cmd             = { truecolor = "#EFE8D8", ansi256 = 254, ansi16 = 15, bold = true }
+subcmd          = { truecolor = "#8FA58A", ansi256 = 108, ansi16 = 10 }
+arg_good        = { truecolor = "#8FA58A", ansi256 = 108, ansi16 = 10 }
+arg_bad         = { truecolor = "#F06258", ansi256 = 167, ansi16 = 9 }
+arg_placeholder = { truecolor = "#E8A45C", ansi256 = 179, ansi16 = 11, italic = true }
+
+badge_bg        = { truecolor = "#D9B64A", ansi256 = 179, ansi16 = 11 }
+badge_fg        = { truecolor = "#111111", ansi256 = 233, ansi16 = 0 }
+
+dot_red         = { truecolor = "#F06258", ansi256 = 167, ansi16 = 9 }
+dot_yellow      = { truecolor = "#D9B64A", ansi256 = 179, ansi16 = 11 }
+dot_green       = { truecolor = "#8FA58A", ansi256 = 108, ansi16 = 10 }
+
+[style]
+border = "heavy"
+card = "filled"
+banner = "block"
+gauge = "block"
+gauge_readout = "bracket"
+gauge_letters = false
+callout = "box"
+callout_label = "TIP"
+timeline = "squares"
+step_numeral = "big"
+status = "bar"
+separator = "rule"
+title_case = "upper"
+glow = false
+window_chrome_bg = "bg"
+window_body_bg = "bg"
+status_bg = "accent"

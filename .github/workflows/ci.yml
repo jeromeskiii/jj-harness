@@ -31,6 +31,8 @@ jobs:
           JJH_DOCKER_TEST: '1'
           JJH_DOCKER_JJ_IMAGE: jj-harness-sandbox:ci
         run: npm test
+      - name: Theme contrast
+        run: npm run check:contrast
       - name: Lint imports
         run: npm run lint:imports
       - name: Build hardened dist
@@ -56,6 +58,8 @@ jobs:
         run: scripts/install-jj.sh
       - name: Test suite
         run: npm test
+      - name: Theme contrast
+        run: npm run check:contrast
       - name: Lint imports
         run: npm run lint:imports
       - name: Build hardened dist

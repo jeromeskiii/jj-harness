@@ -9,9 +9,11 @@
     "url": "git+https://github.com/jeromeskiii/jj-harness.git"
   },
   "files": [
-    "assets/logo.png",
+    "assets/",
     "dist/",
     "fixtures/",
+    "themes/",
+    "docs/cli-design-system.md",
     "Dockerfile",
     "README.md",
     "LICENSE"
@@ -20,8 +22,9 @@
     "jjh": "./dist/cli/main.mjs"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test test/*.test.mjs && node scripts/check-theme-contrast.mjs",
     "lint:imports": "node test/import-boundaries.test.mjs",
+    "check:contrast": "node scripts/check-theme-contrast.mjs",
     "replay": "node src/cli/main.mjs replay --fixture fixtures/week1-hello.jsonl --yes --json",
     "smoke": "node src/cli/main.mjs smoke",
     "record:fixtures": "node scripts/record-fixtures.mjs",

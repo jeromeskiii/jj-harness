@@ -93,8 +93,31 @@ JJH_API_KEY=... node src/cli/main.mjs tui --provider openai --workspace . --yes
 | List / prune sessions | `node src/cli/main.mjs sessions list --older-than 30` · `sessions prune --apply` |
 | Live smoke (release gate) | `npm run smoke` |
 | Build release | `npm run build` |
+| Theme list / demo | `node src/cli/main.mjs theme list` · `node src/cli/main.mjs demo --theme phoenix` |
 
 **API key precedence:** an explicit `--api-key` wins, then the provider-specific env var (`VENICE_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY`), then the generic `JJH_API_KEY` fallback. You can keep multiple provider keys exported at once and switch `--provider` freely without `JJH_API_KEY` shadowing them. Run `jjh doctor --provider venice` (add `--online` to validate) to see which env var supplied the key.
+
+### CLI themes
+
+`jjh theme` and `jjh demo` share one component library. Components only name semantic tokens (`bg`, `accent`, `cmd`, …). Each token stores truecolor, ansi256, and ansi16 so the same screen degrades from 24-bit to 16-color to plain text.
+
+Two themes ship in `themes/`:
+
+- **nexora** — dark navy / neon dashboard, rounded terminal cards, commit-graph timeline
+- **phoenix** — warm charcoal surfaces, amber focus and labeled sample metrics
+
+Preview the current theme in your terminal with `jjh theme preview`. Use `jjh tui --theme phoenix` for an interactive session.
+
+```sh
+node src/cli/main.mjs theme list
+node src/cli/main.mjs theme set phoenix          # writes ~/.jjh/theme.toml
+node src/cli/main.mjs theme preview nexora
+node src/cli/main.mjs demo --theme phoenix
+CLI_THEME=auto CLI_THEME_ALT=1 node src/cli/main.mjs demo
+node src/cli/main.mjs theme export alacritty nexora
+```
+
+Override priority: `--theme` > `CLI_THEME` > `theme.toml` > `nexora`. `auto` selects nexora unless `CLI_THEME_ALT=1`. Drop a third `*.toml` that fills the token schema into `~/.jjh/themes/`. Details: [docs/cli-design-system.md](docs/cli-design-system.md). Body-text contrast is checked by `npm run check:contrast` (also part of `npm test`).
 
 ### `jjh tui`
 
@@ -129,6 +152,8 @@ src/runtime/   composition root + hooks: beforeStep (assembly/injection/compacti
                beforeTool (permission policy), afterTool (truncate/spill/redact/delimit/track mutations),
                beforeStop (continuation/verification/max steps); FS, Process, Docker sandbox, Config/Secrets
 src/cli/       D4 headless CLI with --json NDJSON streaming + strict exit codes; `chat` REPL and `tui` full-screen UI over the same event stream
+src/cli/ui/    Themeable CLI design system (tokens, components, demo). Themes live in themes/*.toml
+themes/        Bundled nexora + phoenix token files. A third theme is one new file that fills the schema
 fixtures/      K3 golden fixture (versioned against prompt template; secrets scrubbed at capture)
 scripts/       record-fixtures.mjs, smoke.mjs, build-dist.mjs, examples/
 .agents/skills/ project skills auto-indexed into context: Superpowers (25 skills) + Blood v0.0.25 + deterministic-guardrails + dev-disk-hygiene + gated-review-loop + caveman (7 skills) + chonkie + headroom (sources: PROVENANCE.md)
