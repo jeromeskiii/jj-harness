@@ -960,7 +960,7 @@ test('tui sessionInfo handles Windows backslash paths cleanly', async () => {
   assert.equal(await running, 0);
 });
 
-test('tui welcome screen shows text without mascot art and clears once messages arrive', () => {
+test('tui welcome screen shows the logo when it fits and clears once messages arrive', () => {
   const emptyView = createView();
   const wide = renderScreen({
     view: emptyView,
@@ -973,17 +973,17 @@ test('tui welcome screen shows text without mascot art and clears once messages 
   assert.ok(widePlain.some((l) => l.includes('jj-harness')), 'welcome title shown on tall empty frame');
   assert.ok(widePlain.some((l) => l.includes('session 12345678')), 'welcome session shown on tall empty frame');
   assert.ok(widePlain.some((l) => l.includes('Ctrl+C abort/exit')), 'welcome hints shown on tall empty frame');
-  assert.equal(widePlain.some((l) => /[▀▄]/.test(l)), false, 'welcome has no mascot art');
+  assert.ok(widePlain.some((l) => /[\u2801-\u28ff]/.test(l)), 'hand logo shown on tall wide frame');
   for (const line of widePlain) assert.ok(displayWidth(line) <= 90, `line overflow: ${line}`);
 
   // Short viewports omit the welcome splash so frames stay uncluttered.
   const tight = renderScreen({ view: emptyView, width: 90, height: 12 });
   assert.equal(tight.lines.map(plain).some((l) => l.includes('Ctrl+C abort/exit')), false);
 
-  // Welcome is text-only: it renders for narrow, colorless, ASCII terminals too.
+  // Narrow, colorless, ASCII terminals get the plain text welcome.
   const plainOnly = renderScreen({ view: emptyView, width: 40, height: 24, unicode: false, color: 'none' });
   assert.ok(plainOnly.lines.map(plain).some((l) => l.includes('jj-harness')), 'welcome title shown without color');
-  assert.equal(plainOnly.lines.map(plain).some((l) => /[▀▄]/.test(l)), false, 'no art in ASCII mode');
+  assert.equal(plainOnly.lines.map(plain).some((l) => /[▀▄\u2801-\u28ff]/.test(l)), false, 'no art in ASCII mode');
 
   // Once a message arrives, the transcript replaces the welcome splash.
   ingestEvent(emptyView, { type: 'user/input', data: { text: 'hello' } });

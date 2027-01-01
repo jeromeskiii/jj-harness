@@ -2,6 +2,8 @@ import { readUiEnv, resolveConfigPath } from '../runtime/config.mjs';
 import { context } from './ui/commands.mjs';
 import { getTheme } from './ui/theme.mjs';
 import { themedFrame } from './ui/frame.mjs';
+import { HAND_ART } from './ui/art.mjs';
+import { bigText } from './ui/font.mjs';
 import { graphemes, graphemeWidth } from './ui/ansi.mjs';
 // Full-screen terminal UI for jjh chat. Zero dependencies: raw ANSI on the alternate screen.
 // The view is a pure reducer over session events (`ingestEvent`), so rendering and keys can be tested
@@ -61,6 +63,20 @@ function renderWelcomeLines({ width, version, providerLabel, sessionLabel }) {
     paint(DIM, ' ' + truncate('Ctrl+C abort/exit', infoWidth)),
   ];
   return { lines };
+}
+
+// The logo needs room and Unicode; smaller terminals keep the plain welcome.
+function renderLogoLines({ width, version, providerLabel, sessionLabel }) {
+  const artWidth = HAND_ART[0].length;
+  const indent = ' '.repeat(Math.floor((width - artWidth) / 2));
+  const center = (text) => ' '.repeat(Math.max(0, Math.floor((width - displayWidth(text)) / 2))) + text;
+  return [
+    ...bigText('JUJUTSU').map((row) => paint(BOLD, center(row))),
+    ...HAND_ART.map((row) => indent + row),
+    paint(DIM, center(truncate(`jj-harness v${version}${providerLabel ? ` · ${providerLabel}` : ''}`, width))),
+    paint(DIM, center(truncate(sessionLabel, width))),
+    paint(DIM, center(truncate('Enter sends · /help · Ctrl+C abort/exit', width))),
+  ];
 }
 
 const FAILED_STOP_REASONS = new Set([
@@ -1220,15 +1236,13 @@ export function renderScreen({
   const bodyHeight = Math.max(0, bodyBottom - 1);
   const body = renderBody(view, W, unicode);
   if (body.length === 0 && bodyHeight >= 16 && !approvalHeight && !completionCount && !todoHeight) {
-    const welcome = renderWelcomeLines({
-      width: W,
-      version: cleanVersion,
-      providerLabel: cleanProvider,
-      sessionLabel: cleanSession,
-    });
-    const topPad = Math.max(0, Math.floor((bodyHeight - welcome.lines.length) / 2));
-    for (let i = 0; i < welcome.lines.length && 1 + topPad + i < H - 1; i++) {
-      lines[1 + topPad + i] = welcome.lines[i];
+    const info = { width: W, version: cleanVersion, providerLabel: cleanProvider, sessionLabel: cleanSession };
+    const welcome = unicode && W >= 48 && bodyHeight >= HAND_ART.length + 5
+      ? renderLogoLines(info)
+      : renderWelcomeLines(info).lines;
+    const topPad = Math.max(0, Math.floor((bodyHeight - welcome.length) / 2));
+    for (let i = 0; i < welcome.length && 1 + topPad + i < H - 1; i++) {
+      lines[1 + topPad + i] = welcome[i];
     }
   }
   if (!body.length && !lines.slice(1).some(Boolean) && !approvalHeight && !completionCount && !todoHeight) {

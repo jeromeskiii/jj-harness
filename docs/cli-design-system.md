@@ -53,8 +53,8 @@ Each port is generated from the active theme tokens.
 
 The TUI uses the selected theme for message roles, approvals, composer and status.
 Use `jjh tui --theme phoenix` to override the stored theme. The TUI follows the
-terminal dimensions. The welcome screen is plain text and appears on tall empty
-frames. NO_COLOR removes styling while cursor positioning remains active. CLI_REDUCE_MOTION=1 freezes
+terminal dimensions. The welcome screen appears on tall empty frames and shows
+the JUJUTSU hand logo when the terminal is large enough. NO_COLOR removes styling while cursor positioning remains active. CLI_REDUCE_MOTION=1 freezes
 spinner updates. The preview timeline uses + for good and x for bad. Its metrics
 are illustrative. Contrast checks use reference palettes for indexed colors,
 which can differ from a user's terminal settings.
@@ -71,7 +71,7 @@ which can differ from a user's terminal settings.
 - Unicode editing, wrapping, cursor placement and completion use grapheme
   clusters; completion replacement offsets are UTF-16 string offsets.
 - ASCII terminal chrome uses simple symbols without transliterating user text.
-  The welcome screen is text-only and independent of color and Unicode support.
+  Without Unicode, or on small terminals, the welcome screen is plain text.
 - The status footer prioritizes work state, abort shortcut and help at compact
   widths, adding context, costs and other metrics as space allows.
 - Minimum supported interactive viewport is 24 columns by 8 rows.
