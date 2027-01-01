@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.png" alt="jj-harness mascot" width="180" />
+  <img src="assets/logo.png" alt="jj-harness" width="320" />
 </p>
 
 <h1 align="center">jj-harness (<code>jjh</code>)</h1>
