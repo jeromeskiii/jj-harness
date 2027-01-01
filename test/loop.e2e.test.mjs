@@ -1298,6 +1298,7 @@ test('jj snapshot: retried after failure and re-scoped on each chat turn', { ski
       jjBin: JJ_BIN,
       execAllowlist: ['jj', 'node', process.execPath],
       provider: 'mock',
+      configPath: 'none',
       script: [
         {
           kind: 'stream',
@@ -1366,6 +1367,7 @@ test('abort path runs beforeStop rollback when rollbackOnVerifyFail is set', { s
       jjBin: JJ_BIN,
       execAllowlist: ['jj', 'node'],
       provider: 'mock',
+      configPath: 'none',
       script: [
         {
           kind: 'stream',
@@ -1437,6 +1439,7 @@ test('abort during jj snapshot capture finishes snapshot cleanly and rolls back 
       jjBin: JJ_BIN,
       execAllowlist: ['jj', 'node'],
       provider: 'mock',
+      configPath: 'none',
       script: [
         {
           kind: 'stream',

@@ -331,6 +331,7 @@ test('Week 4: Docker sandbox sits behind the Process seam; tools unchanged', asy
   const localRt = createRuntime({
     workspaceRoot: localWs,
     provider: 'mock',
+    configPath: 'none',
     script,
     sessionPath: join(localWs, 's.jsonl'),
     approvalPrompt: async () => 'allow_once',

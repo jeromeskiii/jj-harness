@@ -437,6 +437,7 @@ test('jj_git_push pushes to a real git remote when explicitly approved and class
       jjBin: JJ_BIN,
       execAllowlist: ['jj'],
       provider: 'mock',
+      configPath: 'none',
       sessionPath: join(sessionDir, 'push.jsonl'),
       approvalPrompt: async (req) => {
         seenReqs.push({ tool: req.tool, remoteMutating: req.remoteMutating, argv: req.argv });

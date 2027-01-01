@@ -1,24 +1,47 @@
 // Session cost estimation and spend-cap enforcement (parent + subagents + resumed sessions).
 
 export const MODEL_PRICING = {
-  'gpt-4o-mini': { input: 0.15, output: 0.6 },
-  'gpt-4o': { input: 2.5, output: 10 },
-  'gpt-4.1-nano': { input: 0.1, output: 0.4 },
-  'gpt-4.1-mini': { input: 0.4, output: 1.6 },
-  'gpt-4.1': { input: 2, output: 8 },
-  'gpt-5-mini': { input: 0.25, output: 2 },
-  'gpt-5': { input: 1.25, output: 10 },
-  'o3-mini': { input: 1.1, output: 4.4 },
-  'o4-mini': { input: 1.1, output: 4.4 },
-  o3: { input: 2, output: 8 },
-  'claude-3-5-haiku': { input: 0.8, output: 4 },
-  'claude-3-5-sonnet': { input: 3, output: 15 },
-  'claude-3-7-sonnet': { input: 3, output: 15 },
-  'claude-haiku-4': { input: 1, output: 5 },
-  'claude-sonnet-4': { input: 3, output: 15 },
-  'claude-opus-4': { input: 15, output: 75 },
-  'deepseek-chat': { input: 0.27, output: 1.1 },
-  'deepseek-reasoner': { input: 0.55, output: 2.19 },
+  // OpenAI
+  'gpt-4o-mini': { input: 0.15, cacheRead: 0.075, output: 0.6 },
+  'gpt-4o': { input: 2.5, cacheRead: 1.25, output: 10 },
+  'gpt-4.1-nano': { input: 0.1, cacheRead: 0.025, output: 0.4 },
+  'gpt-4.1-mini': { input: 0.4, cacheRead: 0.1, output: 1.6 },
+  'gpt-4.1': { input: 2, cacheRead: 0.5, output: 8 },
+  'gpt-5-mini': { input: 0.25, cacheRead: 0.025, output: 2 },
+  'gpt-5': { input: 1.25, cacheRead: 0.125, output: 10 },
+  'o3-mini': { input: 1.1, cacheRead: 0.55, output: 4.4 },
+  'o4-mini': { input: 1.1, cacheRead: 0.275, output: 4.4 },
+  o3: { input: 2, cacheRead: 0.5, output: 8 },
+  // Anthropic
+  'claude-3-5-haiku': { input: 0.8, cacheRead: 0.08, cacheWrite: 1, output: 4 },
+  'claude-3-5-sonnet': { input: 3, cacheRead: 0.3, cacheWrite: 3.75, output: 15 },
+  'claude-3-7-sonnet': { input: 3, cacheRead: 0.3, cacheWrite: 3.75, output: 15 },
+  'claude-haiku-4': { input: 1, cacheRead: 0.1, cacheWrite: 1.25, output: 5 },
+  'claude-sonnet-4': { input: 3, cacheRead: 0.3, cacheWrite: 3.75, output: 15 },
+  'claude-opus-4': { input: 15, cacheRead: 1.5, cacheWrite: 18.75, output: 75 },
+  'claude-opus-4-5': { input: 5, cacheRead: 0.5, cacheWrite: 6.25, output: 25 },
+  'claude-opus-4-6': { input: 5, cacheRead: 0.5, cacheWrite: 6.25, output: 25 },
+  'claude-opus-4-7': { input: 5, cacheRead: 0.5, cacheWrite: 6.25, output: 25 },
+  'claude-opus-4-8': { input: 5, cacheRead: 0.5, cacheWrite: 6.25, output: 25 },
+  'claude-haiku-5-5': { input: 0.1, cacheRead: 0.01, cacheWrite: 0.125, output: 0.5 },
+  'claude-sonnet-5': { input: 2, cacheRead: 0.2, cacheWrite: 2.5, output: 10 },
+  'claude-opus-5': { input: 5, cacheRead: 0.5, cacheWrite: 6.25, output: 25 },
+  // DeepSeek / Venice defaults
+  'deepseek-chat': { input: 0.27, cacheRead: 0.07, output: 1.1 },
+  'deepseek-reasoner': { input: 0.55, cacheRead: 0.14, output: 2.19 },
+  'deepseek-v4-flash': { input: 0.138, cacheRead: 0.028, output: 0.275 },
+  'deepseek-v4-flash-0731': { input: 0.13, cacheRead: 0.028, output: 0.26 },
+  'deepseek-v4-1-flash-1214': { input: 0.15, cacheRead: 0.0075, output: 0.6 },
+  'deepseek-v4-1-flash-1214-unrestricted': { input: 0.075, cacheRead: 0.00375, output: 0.3 },
+  'deepseek-v4-1-flash-uncensored': { input: 0.165, cacheRead: 0.004125, output: 0.66 },
+  'deepseek-v4-1-flash-1017-uncensored': { input: 0.165, cacheRead: 0.004125, output: 0.66 },
+  'e2ee-deepseek-v4-1-flash-1017': { input: 0.3, cacheRead: 0.006, output: 1.2 },
+  'e2ee-deepseek-v4-1-flash-1017-abliterated': { input: 0.1875, cacheRead: 0.00375, output: 0.75 },
+  'qwen3-vl-235b-a22b': { input: 0.21, cacheRead: 0.1, output: 1.9 },
+  'e2ee-qwen3-vl-30b-a3b-p': { input: 0.25, output: 0.9 },
+  'openai-gpt-4o-mini': { input: 0.15, cacheRead: 0.075, output: 0.6 },
+  'openai-gpt-4o': { input: 2.5, cacheRead: 1.25, output: 10 },
+  'openai-gpt-oss-120b': { input: 0.07, output: 0.3 },
 };
 
 function roundUsd(value) {
@@ -62,7 +85,22 @@ export function validateModelPricing(value, makeError = (msg) => new Error(msg))
     if (!Number.isFinite(input) || input < 0 || !Number.isFinite(output) || output < 0) {
       throw makeError(`modelPricing["${rawKey}"] input and output must be finite non-negative numbers (USD per 1M tokens)`);
     }
-    out[key] = { input, output };
+    const entry = { input, output };
+    if (rawRate.cacheRead !== undefined) {
+      const cacheRead = Number(rawRate.cacheRead);
+      if (!Number.isFinite(cacheRead) || cacheRead < 0) {
+        throw makeError(`modelPricing["${rawKey}"].cacheRead must be a finite non-negative number (USD per 1M tokens)`);
+      }
+      entry.cacheRead = cacheRead;
+    }
+    if (rawRate.cacheWrite !== undefined) {
+      const cacheWrite = Number(rawRate.cacheWrite);
+      if (!Number.isFinite(cacheWrite) || cacheWrite < 0) {
+        throw makeError(`modelPricing["${rawKey}"].cacheWrite must be a finite non-negative number (USD per 1M tokens)`);
+      }
+      entry.cacheWrite = cacheWrite;
+    }
+    out[key] = entry;
   }
   return out;
 }
@@ -92,13 +130,25 @@ export function resolveModelPricing(model, customPricing = null) {
 }
 
 // Returns estimated cost in USD for a priced model, or null when pricing is unknown.
+// `input`/`inputTokens` represents total input tokens (including cached portions), matching both
+// OpenAI/Venice and Anthropic adapter normalization.
 export function estimateCostUsd(model, usage, customPricing = null) {
   if (!usage) return null;
   const price = resolveModelPricing(model, customPricing);
   if (!price) return null;
-  const input = Math.max(0, Number(usage.input ?? usage.inputTokens ?? 0) || 0);
+  const totalInput = Math.max(0, Number(usage.input ?? usage.inputTokens ?? 0) || 0);
   const output = Math.max(0, Number(usage.output ?? usage.outputTokens ?? 0) || 0);
-  return roundUsd((input * price.input + output * price.output) / 1_000_000);
+  const rawCacheRead = Math.max(0, Number(usage.cacheRead ?? usage.cacheReadTokens ?? 0) || 0);
+  const rawCacheWrite = Math.max(0, Number(usage.cacheWrite ?? usage.cacheWriteTokens ?? 0) || 0);
+  const cacheRead = Math.min(rawCacheRead, totalInput);
+  const cacheWrite = Math.min(rawCacheWrite, Math.max(0, totalInput - cacheRead));
+  const uncachedInput = Math.max(0, totalInput - cacheRead - cacheWrite);
+  const cacheReadRate = price.cacheRead ?? price.input;
+  const cacheWriteRate = price.cacheWrite ?? price.input;
+  return roundUsd(
+    (uncachedInput * price.input + cacheRead * cacheReadRate + cacheWrite * cacheWriteRate + output * price.output) /
+      1_000_000,
+  );
 }
 
 // Computes cumulative spend from a session's event stream (including recorded subagent spend).
@@ -121,7 +171,7 @@ export function sessionCostSummary(entries, { defaultModel = null, customPricing
       tokens.output += output;
       tokens.cacheRead += cacheRead;
       tokens.cacheWrite += cacheWrite;
-      const stepCost = estimateCostUsd(d.model ?? defaultModel, { input, output }, customPricing);
+      const stepCost = estimateCostUsd(d.model ?? defaultModel, { input, output, cacheRead, cacheWrite }, customPricing);
       if (stepCost !== null) {
         spentUsd = roundUsd(spentUsd + stepCost);
         pricedSteps++;
@@ -199,7 +249,11 @@ export function createCostBudget({
     tokens.output += out;
     tokens.cacheRead += cr;
     tokens.cacheWrite += cw;
-    const stepCost = estimateCostUsd(model ?? defaultModel, { input: inp, output: out }, customPricing);
+    const stepCost = estimateCostUsd(
+      model ?? defaultModel,
+      { input: inp, output: out, cacheRead: cr, cacheWrite: cw },
+      customPricing,
+    );
     if (stepCost !== null) {
       spentUsd = roundUsd(spentUsd + stepCost);
       if (fromSubagent) subagentCostUsd = roundUsd(subagentCostUsd + stepCost);
