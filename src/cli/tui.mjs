@@ -39,37 +39,42 @@ const MAGENTA = '35';
 const CYAN = '36';
 const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
-// 16-bit jjh mascot sprite (20x20 pixels -> 10 half-block ANSI rows).
+// 16-bit jjh shinobi mascot sprite (24x24 pixels -> 12 half-block ANSI rows).
 const MASCOT_PALETTE = {
   '.': null,
-  K: '14;14;18',
-  W: '246;244;234',
-  S: '146;150;162',
-  L: '204;207;216',
-  D: '64;67;80',
-  O: '255;92;0',
+  K: '12;12;16',
+  W: '244;240;232',
+  S: '140;144;156',
+  L: '208;210;218',
+  D: '72;75;88',
+  C: '46;49;58',
+  O: '255;86;0',
 };
 const MASCOT_GRID = [
-  '.........KK.........',
-  '.......KKWWKK.......',
-  '.....KKWWWWSSK......',
-  '....KWWKWWWWSSK.....',
-  '...KWWWWWWWWWWSSK...',
-  '..KWWWKKKKKKKKWWWK..',
-  '..KWKSKKOKKKOKKSWK..',
-  '.KWKKSKKKKKKKKKSKWK.',
-  '.KWKKSKKOKKKOKKSKWK.',
-  '.KWKKSKOOKKOOKKSKWK.',
-  '..KKKSKKKKKKKKKSKK..',
-  '...KKWWWWWWWWWWKK...',
-  '...KWWWWKKWWWWWWKK..',
-  '....KWWWWWWWWWWKWWK.',
-  '...KKOOKWWWWKKOOKK..',
-  '..KDDKOOOKKOOOKDDK..',
-  '.KDDDDKKLLLLKKDDDDK.',
-  '.KDDDDKKLKLKKKDDDDK.',
-  '..KDDKOOOKKOOOKDDK..',
-  '...KKOOKKKKKKOOKK...',
+  '...........KK...........',
+  '.........KKWWKK.........',
+  '.......KKWWWWSSK........',
+  '.....KKWWWWWWWSSK.......',
+  '....KWWKWWWWWWWSSSK.....',
+  '...KWWKWWWWWWWWWWSSK....',
+  '...KWWWWKKKKKKKKWWWK....',
+  '..KWWKSKKKKKKKKKKSWWK...',
+  '..KWKSKKKOKKKOKKKKSWK...',
+  '.KWKKSKKKKKKKKKKKKSKWK..',
+  '.KWKKSKKKOKKKOKKKKSKWK..',
+  '.KWKKSKKKOKKKOKKKKSKWK..',
+  '..KKKSKKOOKKOOKKKKSKK...',
+  '...KKSKKKKKKKKKKKKSKK...',
+  '....KKWWWWWWWWWWWWKK....',
+  '....KWWWWWWKKWWWWWKWWK..',
+  '.....KWWWWWWWWWWWWKWWWK.',
+  '....KKOOKWWWWWWKKOOKKK..',
+  '...KDDKOSOKKKKOSOKDDKWK.',
+  '..KDDDKOOOKKKKOOOKDDDK..',
+  '..KCCCDKKLLLLLLKKDCCCK..',
+  '..KCCCDKKLKLLKLKKDCCCK..',
+  '...KCCKOOOKKKKOOOKCCK...',
+  '....KKOOKKCCCCKKOOKK....',
 ];
 
 export function renderMascot() {
@@ -100,8 +105,9 @@ function renderWelcomeLines({ width, version, providerLabel, sessionLabel }) {
   const sprite = renderMascot();
   const spriteWidth = MASCOT_GRID[0].length;
   const infoWidth = Math.max(10, width - spriteWidth - 6);
-  const orange = `${ESC}1;38;2;255;92;0m`;
+  const orange = `${ESC}1;38;2;255;86;0m`;
   const info = [
+    '',
     '',
     `${orange}jj-harness${RESET} ${paint(DIM, `v${version}`)}`,
     paint(DIM, truncate(providerLabel || 'confined Jujutsu coding harness', infoWidth)),
@@ -111,6 +117,7 @@ function renderWelcomeLines({ width, version, providerLabel, sessionLabel }) {
     paint(DIM, truncate('@file picker · / commands · /help', infoWidth)),
     paint(DIM, truncate('Ctrl+O tools · Ctrl+R thinking · Ctrl+T todos', infoWidth)),
     paint(DIM, truncate('Ctrl+C abort/exit', infoWidth)),
+    '',
     '',
   ];
   return sprite.map((art, i) => `  ${art}   ${info[i] ?? ''}`);
@@ -1299,7 +1306,7 @@ export function renderScreen({
   const bodyBottom = cursor - 1;
   const bodyHeight = Math.max(1, bodyBottom - 1);
   const body = renderBody(view, W);
-  if (body.length === 0 && bodyHeight >= 11 && W >= 56 && !approvalHeight && !completionCount && !todoHeight) {
+  if (body.length === 0 && bodyHeight >= 13 && W >= 60 && !approvalHeight && !completionCount && !todoHeight) {
     const welcome = renderWelcomeLines({
       width: W,
       version: cleanVersion,
