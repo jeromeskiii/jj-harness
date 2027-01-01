@@ -56,6 +56,10 @@ export class RetryingLlmAdapter {
     this.kind = inner.kind ?? 'wrapper';
   }
 
+  currentModel() {
+    return typeof this.inner?.currentModel === 'function' ? this.inner.currentModel() : null;
+  }
+
   async *stream(request) {
     let attempt = 0;
     for (;;) {
