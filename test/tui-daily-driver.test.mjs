@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { makeTempDir } from './tmp-helper.mjs';
@@ -425,4 +425,100 @@ test('config auto-detects a fast verify command from package.json / tsconfig', (
     sessionDir: ws,
   });
   assert.ok(Array.isArray(runtime.config.verifyArgv), 'runtime config carries the detected verifier');
+});
+
+test('compact live completion tracks selection through resize and grapheme editing', async () => {
+  const ws = makeTempDir('jjh-tui-compact-completion-');
+  for (let i = 0; i < 6; i++) writeFileSync(join(ws, `a${i}.txt`), 'fixture');
+  const sessionDir = makeTempDir('jjh-tui-compact-sess-');
+  const runtime = createRuntime({ provider:'mock', workspaceRoot:ws, sessionPath:join(sessionDir,'s.jsonl') });
+  const input = new FakeInput(), output = new FakeOutput(40, 8);
+  const current = () => plain(output.chunks.at(-1) ?? '');
+  const running = runTui({options:{provider:'mock',workspaceRoot:ws},io:{stdin:input,stdout:output,process:new EventEmitter(),env:{NO_COLOR:'1',CLI_ASCII:'1'}},runtime});
+  try {
+    await waitFor(()=>output.chunks.length>0,'first frame');
+    input.send('👩‍💻 @');
+    await waitFor(()=>current().includes('> @a0.txt'),'initial selection');
+    input.send('\x1b[B'.repeat(5));
+    await waitFor(()=>current().includes('> @a5.txt'),'last selection');
+    output.rows = 12;
+    output.emit('resize');
+    await waitFor(()=>current().includes('> @a5.txt'),'selected item on resize');
+    input.send('\t');
+    await waitFor(()=>current().includes('> 👩‍💻 a5.txt'),'selected completion applied');
+    input.send('\x15e\u0301\x7f');
+    assert.doesNotMatch(current(),/e\u0301|> e/);
+    input.send('/exit\r');
+    assert.equal(await running,0);
+  } finally { input.send('\x03'); }
+});
+
+test('compact live approval pages preview without consenting; deny still works', async () => {
+  const ws=makeTempDir('jjh-tui-compact-approval-');
+  const script=join(ws,'script.json'), session=join(ws,'s.jsonl');
+  writeFileSync(script,JSON.stringify([
+    {kind:'stream',toolCalls:[{id:'w1',name:'fs_write',argsRaw:JSON.stringify({path:'a-long-document-file.txt',content:'first preview line\nsecond preview line\nthird preview line'})}]},
+    {kind:'stream',text:'finished approval test'},
+  ]));
+  const input=new FakeInput(), output=new FakeOutput(30,8);
+  const current=()=>plain(output.chunks.at(-1)??'');
+  const running=main(['tui','--provider','mock','--script',script,'--workspace',ws,'--session',session],{stdin:input,stdout:output,stderr:{write(){}}});
+  try {
+    await waitFor(()=>output.chunks.length>0,'first frame');
+    input.send('preview\r');
+    await waitFor(()=>current().includes('[y] once')&&current().includes('[n] deny'),'approval choices');
+    const first=current();
+    input.send('v');
+    await waitFor(()=>current()!==first&&current().includes('[y] once'),'next preview page');
+    assert.match(current(),/\[n\] deny/);
+    assert.equal(existsSync(join(ws,'a-long-document-file.txt')),false);
+    input.send('n');
+    await waitFor(()=>output.text().includes('finished approval test'),'turn after denial');
+    assert.equal(existsSync(join(ws,'a-long-document-file.txt')),false);
+    input.send('/exit\r');
+    assert.equal(await running,0);
+  } finally { input.send('\x03'); }
+});
+
+test('tui keys: Enter completes, history is not trapped, line editing, Ctrl+C clears the draft', async () => {
+  const ws = makeTempDir('jjh-tui-keys-');
+  const runtime = createRuntime({ provider: 'mock', workspaceRoot: ws, sessionPath: join(ws, 's.jsonl') });
+  const sent = [];
+  runtime.run = async ({ text }) => {
+    sent.push(text);
+    return { ok: true, stopReason: 'completed' };
+  };
+  const input = new FakeInput();
+  const output = new FakeOutput(100, 28);
+  const running = runTui({ options: { provider: 'mock' }, opts: {}, io: { stdin: input, stdout: output }, runtime });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const tick = async (keys) => {
+    input.send(keys);
+    await settle();
+  };
+
+  await tick('/he');
+  await tick('\r'); // accepts "/help " without sending
+  await tick('\r');
+  await tick('first\r');
+  await tick('/session\r');
+  await tick('\x1b[A'); // recalls /session
+  await tick('\x1b[A'); // keeps walking back instead of moving inside a popup
+  await tick('\r');
+  assert.deepEqual(sent, ['first', 'first']);
+
+  await tick('one');
+  await tick('\x1b[13;2u');
+  await tick('two');
+  await tick('\x01X'); // Ctrl+A goes to the start of the current line only
+  await tick('\r');
+  assert.equal(sent.at(-1), 'one\nXtwo');
+
+  await tick('draft');
+  await tick('\x03'); // clears, does not exit
+  await tick('after\r');
+  assert.equal(sent.at(-1), 'after');
+
+  await tick('\x03');
+  assert.equal(await running, 0);
 });

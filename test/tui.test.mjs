@@ -21,7 +21,6 @@ import {
   ingestEvent,
   parseKeys,
   renderBody,
-  renderMascot,
   renderScreen,
   runTui,
   sanitizeTerminalText,
@@ -194,7 +193,7 @@ test('tui renderScreen: header, transcript, input cursor, approval bar and statu
   assert.match(screenText, /hello there/);
   assert.match(screenText, /approve write a\.txt \(fs_write\)/);
   assert.match(screenText, /❯ next/);
-  assert.match(screenText, /ready/);
+  assert.match(screenText, /Approval/);
   assert.equal(screen.cursorRow, 13);
   assert.equal(screen.cursorCol, 5);
 });
@@ -795,7 +794,7 @@ test('tui pure: wrapProse word-wraps, parseKeys handles paste/newline/mouse, cur
     ['newline', 'newline', 'wheel-up', 'wheel-down', 'toggle-tools'],
   );
 
-  // Cursor off-by-one: at W=24, available=22, 22 chars must scroll left by 1 so cursor fits at col 24 cleanly.
+  // Cursor off-by-one: at W=24, available=22, a cursor after 22 chars must wrap to the next row.
   const view = createView();
   const s = renderScreen({
     view,
@@ -803,8 +802,10 @@ test('tui pure: wrapProse word-wraps, parseKeys handles paste/newline/mouse, cur
     height: 10,
     input: { text: '1234567890123456789012', cursor: 22 },
   });
-  assert.equal(s.cursorCol, 24);
-  assert.equal(plain(s.lines[8]), '❯ 234567890123456789012');
+  assert.equal(s.cursorCol, 3);
+  assert.equal(s.cursorRow, 9);
+  assert.equal(plain(s.lines[7]), '❯ 1234567890123456789012');
+  assert.equal(plain(s.lines[8]), '  ');
 
   // Multiline composer renders continuation lines and adjusts cursorRow.
   const multi = renderScreen({
@@ -959,14 +960,7 @@ test('tui sessionInfo handles Windows backslash paths cleanly', async () => {
   assert.equal(await running, 0);
 });
 
-test('tui mascot renders 16 half-block rows on empty welcome screen and clears once messages arrive', () => {
-  const sprite = renderMascot();
-  assert.equal(sprite.length, 16);
-  for (const row of sprite) {
-    assert.equal(displayWidth(plain(row)), 44);
-    assert.ok(row.includes('▀') || row.includes('▄'));
-  }
-
+test('tui welcome screen shows text without mascot art and clears once messages arrive', () => {
   const emptyView = createView();
   const wide = renderScreen({
     view: emptyView,
@@ -977,16 +971,23 @@ test('tui mascot renders 16 half-block rows on empty welcome screen and clears o
   });
   const widePlain = wide.lines.map(plain);
   assert.ok(widePlain.some((l) => l.includes('jj-harness')), 'welcome title shown on tall empty frame');
-  assert.ok(widePlain.some((l) => l.includes('▀')), 'mascot sprite shown on tall empty frame');
+  assert.ok(widePlain.some((l) => l.includes('session 12345678')), 'welcome session shown on tall empty frame');
+  assert.ok(widePlain.some((l) => l.includes('Ctrl+C abort/exit')), 'welcome hints shown on tall empty frame');
+  assert.equal(widePlain.some((l) => /[▀▄]/.test(l)), false, 'welcome has no mascot art');
   for (const line of widePlain) assert.ok(displayWidth(line) <= 90, `line overflow: ${line}`);
 
-  // Narrow or short viewports omit the welcome splash so frames stay uncluttered.
+  // Short viewports omit the welcome splash so frames stay uncluttered.
   const tight = renderScreen({ view: emptyView, width: 90, height: 12 });
-  assert.equal(tight.lines.map(plain).some((l) => l.includes('▀')), false);
+  assert.equal(tight.lines.map(plain).some((l) => l.includes('Ctrl+C abort/exit')), false);
+
+  // Welcome is text-only: it renders for narrow, colorless, ASCII terminals too.
+  const plainOnly = renderScreen({ view: emptyView, width: 40, height: 24, unicode: false, color: 'none' });
+  assert.ok(plainOnly.lines.map(plain).some((l) => l.includes('jj-harness')), 'welcome title shown without color');
+  assert.equal(plainOnly.lines.map(plain).some((l) => /[▀▄]/.test(l)), false, 'no art in ASCII mode');
 
   // Once a message arrives, the transcript replaces the welcome splash.
   ingestEvent(emptyView, { type: 'user/input', data: { text: 'hello' } });
   const active = renderScreen({ view: emptyView, width: 90, height: 24 });
-  assert.equal(active.lines.map(plain).some((l) => l.includes('▀')), false);
+  assert.equal(active.lines.map(plain).some((l) => l.includes('Ctrl+C abort/exit')), false);
   assert.ok(active.lines.map(plain).some((l) => l.includes('hello')));
 });
