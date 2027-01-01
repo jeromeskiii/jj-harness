@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { RetentionPolicyError, resolveRetentionPolicy } from '../session/retention.mjs';
 import { emptyUserHooks, mergeUserHooks, validateUserHooks } from './user-hooks.mjs';
+import { parseMaxCostUsd, resolveModelPricing, validateModelPricing } from './cost.mjs';
 
 export const SECRET_PATTERNS = [
   // PEM private keys: whole block first, then an unterminated header (e.g. cut off by output truncation).
@@ -128,6 +129,8 @@ export const USER_CONFIG_KEYS = new Set([
   'outputFormat',
   'sessionDir',
   'rtk',
+  'maxCostUsd',
+  'modelPricing',
   'mcpServers',
   'hooks',
 ]);
@@ -234,6 +237,12 @@ export function validateUserConfigEntry(key, value) {
   }
   if (key === 'mcpServers') return validateMcpServers(value);
   if (key === 'hooks') return validateUserHooks(value, (msg) => new ConfigError(msg));
+  if (key === 'modelPricing') return validateModelPricing(value, (msg) => new ConfigError(msg));
+  if (key === 'maxCostUsd') {
+    const parsed = parseMaxCostUsd(value, (msg) => new ConfigError(msg));
+    if (parsed === null) throw new ConfigError('config key "maxCostUsd" must be a positive USD number');
+    return parsed;
+  }
   if (typeof value !== 'string' || !value.trim()) {
     throw new ConfigError(`config key "${key}" must be a non-empty string`);
   }
@@ -474,6 +483,23 @@ export class Config {
           : env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1');
     const model = options.model ?? env.JJH_MODEL ?? userConfig.model ?? (anthropic ? null : venice ? 'deepseek-v4-1-flash-1017-uncensored' : 'gpt-4o-mini');
     // Anthropic has no default: a guessed ID can be wrong or retired, so createRuntime requires an explicit one.
+    const modelPricing = {
+      ...(userConfig.modelPricing ?? {}),
+      ...(options.modelPricing ? validateModelPricing(options.modelPricing, (msg) => new ConfigError(msg)) : {}),
+    };
+    const rawMaxCost =
+      options.maxCostUsd !== undefined
+        ? options.maxCostUsd
+        : env.JJH_MAX_COST !== undefined && env.JJH_MAX_COST !== ''
+          ? env.JJH_MAX_COST
+          : userConfig.maxCostUsd;
+    const maxCostUsd = parseMaxCostUsd(rawMaxCost, (msg) => new ConfigError(msg));
+    if (maxCostUsd !== null && !options.lenientPricing && !options.lenientJjBin && model && !resolveModelPricing(model, modelPricing)) {
+      throw new ConfigError(
+        `--max-cost requires known pricing for model "${model}"; set modelPricing in config or use a priced model`,
+        'COST_PRICING_UNKNOWN',
+      );
+    }
     const jjBin = resolveJjBin(env, options.jjBin, { lenient: Boolean(options.lenientJjBin) });
     const allowlistExtra = options.execAllowlist
       ? [...options.execAllowlist]
@@ -570,6 +596,8 @@ export class Config {
       recentTurns: options.recentTurns ?? 2,
       toolResultMaxBytes: options.toolResultMaxBytes ?? 4096,
       maxSteps: options.maxSteps ?? 16,
+      maxCostUsd,
+      modelPricing,
       maxContinuations: options.maxContinuations ?? 2,
       verifyArgv,
       jjSnapshot: Boolean(options.jjSnapshot || options.rollbackOnVerifyFail),

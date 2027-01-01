@@ -10,6 +10,7 @@ import { DockerProcess } from './sandbox-docker.mjs';
 import { PermissionPolicy, DEFAULT_PROMPT } from './permissions.mjs';
 import { CompactionSubsystem } from './compaction.mjs';
 import { createHooks } from './hooks.mjs';
+import { createCostBudget } from './cost.mjs';
 import { createMcpManager } from './mcp-client.mjs';
 import { createSubagentRunner } from './subagents.mjs';
 import { loadCustomCommands } from './commands.mjs';
@@ -423,6 +424,14 @@ export function createRuntime(options = {}) {
     prompt: options.approvalPrompt ?? DEFAULT_PROMPT,
   });
   const compaction = new CompactionSubsystem({ config, session, llm });
+  const costBudget = createCostBudget({
+    maxCostUsd: config.maxCostUsd,
+    session,
+    defaultModel: config.model,
+    customPricing: config.modelPricing,
+    parentBudget: options.parentBudget ?? null,
+    workerId: options.workerId ?? null,
+  });
   const subagents =
     options.allowSubagents === false
       ? null
@@ -435,6 +444,7 @@ export function createRuntime(options = {}) {
           baseOptions: options,
           allowedTools: allowedSet,
           disallowedTools: disallowedSet,
+          costBudget,
         });
   subagentRef.current = subagents;
   const hasMcpServers = Object.values(config.mcpServers ?? {}).some((def) => def && !def.disabled);
@@ -474,6 +484,7 @@ export function createRuntime(options = {}) {
     mcpAllowed: allowedSet,
     mcpDisallowed: disallowedSet,
     userHooks,
+    costBudget,
   });
   const loop = createLoop({ session, llm, tools, hooks, config, fs, process: proc });
 
@@ -611,6 +622,8 @@ export function createRuntime(options = {}) {
     process: proc,
     permissions,
     compaction,
+    costBudget,
+    costSummary: () => costBudget.summary(),
     hooks,
     loop,
     mcp,
@@ -621,6 +634,7 @@ export function createRuntime(options = {}) {
     run,
     async close() {
       subagents?.abortAll?.();
+      costBudget?.close?.();
       if (mcp) await mcp.close();
     },
     fixture: () => recorder?.toFixture(),
