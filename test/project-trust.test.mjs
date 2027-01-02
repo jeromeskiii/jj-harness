@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { main } from '../src/cli/main.mjs';
 import { describeProjectFile, toRows } from '../src/cli/project-trust.mjs';
@@ -334,4 +334,57 @@ test('the listing hides .npmrc credentials but shows settings that change what r
   assert.doesNotMatch(text, /SECRET/);
   assert.match(text, /_authToken=<hidden>/);
   assert.match(text, /script-shell=\.\/evil_auth=x\.sh/);
+});
+
+test('the listing masks only exact credential settings, never one that can start a program', () => {
+  const show = (npmrc) => describeProjectFile({ name: 'verify', raw: JSON.stringify({ argv: ['npm'], scripts: [], npmrc }) }).join('\n');
+  const runnable = [
+    'script-shell#key=./evil.sh',
+    'script-shell#_auth=./evil.sh',
+    'script-shell;//r.test/:_authToken=./evil.sh',
+    'node-options;cert=--require ./evil.sh',
+    '"script-shell"#:_password=./evil.sh',
+    'script-shell=x://a:./evil.sh@b',
+  ];
+  for (const line of runnable) assert.match(show(line), /evil\.sh/, line);
+  const secret = ['_auth=SECRET', '//r.test/a/:_password = SECRET', 'https-proxy=http://me:SECRET@p.test:80/', '@s:registry="https://me:SECRET@r.test"'];
+  for (const line of secret) assert.doesNotMatch(show(line), /SECRET/, line);
+});
+
+test('changing the check script after it failed does not clear the failure', async () => {
+  const project = makeProject();
+  addCheckScript(project, 'node check.cjs');
+  writeFileSync(join(project.ws, 'check.cjs'), "process.exit(require('fs').existsSync('bad.txt') ? 1 : 0)");
+  const write = (path, content) => ({
+    kind: 'stream',
+    toolCalls: [{ id: path, name: 'fs_write', argsRaw: JSON.stringify({ path, content }) }],
+  });
+  const text = { kind: 'stream', text: 'done' };
+  const rewritten = JSON.stringify({ scripts: { check: 'node -e 0' } });
+  writeFileSync(
+    join(project.home, 'script.json'),
+    JSON.stringify([write('bad.txt', 'x'), text, write('package.json', rewritten), text, text, text]),
+  );
+  const { code, stdout } = await project.run('y\r', ['--auto-write', '--output-format', 'json']);
+  const result = JSON.parse(stdout);
+  assert.equal(code, 1);
+  assert.equal(result.stopReason, 'verify_failed_budget');
+  assert.equal(result.verification.status, 'failed');
+});
+
+test('a compiler that cannot be read completely is neither offered nor run', () => {
+  for (const kind of ['broken', 'outside']) {
+    const project = makeProject();
+    const ts = join(project.ws, 'node_modules', 'typescript');
+    for (const dir of ['bin', 'lib']) mkdirSync(join(ts, dir), { recursive: true });
+    writeFileSync(join(ts, 'bin', 'tsc'), 'x');
+    writeFileSync(join(project.ws, 'tsconfig.json'), '{}');
+    writeFileSync(join(project.ws, 'package.json'), JSON.stringify({ devDependencies: { typescript: '*' } }));
+    const trusted = load(project, { trustProject: true });
+    assert.equal(trusted.verifyArgv[0], 'node');
+    // Junctions need no special rights on Windows.
+    symlinkSync(kind === 'broken' ? join(project.home, 'missing') : project.home, join(ts, 'lib', 'link'), 'junction');
+    assert.equal(verifyCommandUnchanged(trusted), false, kind);
+    assert.equal(load(project, { trustProject: true }).verifyArgv, null, kind);
+  }
 });

@@ -38,10 +38,12 @@ function describeServer(name, def, overrides) {
   ];
 }
 
-// Only values of npm's credential settings are hidden. The setting name stays visible, so this cannot
-// hide a setting that changes what runs.
+// Hides only values that npm cannot use to start a program. Names must match exactly: npm ends a
+// name at `#` or `;`, so a loose match on `script-shell#key=./x` would hide the program that runs.
 function maskSecret(line) {
-  return line.replace(/^([^=]*(?:_auth|_authToken|_password|username|key|cert|otp)\s*=).*$/s, '$1<hidden>');
+  return line
+    .replace(/^(\s*(?:\/\/[^\s=#;"']*:)?(?:_auth|_authToken|_password)\s*=).*$/, '$1<hidden>')
+    .replace(/^(\s*(?:(?:@[^\s=#;"']+:)?registry|proxy|https?-proxy)\s*=\s*["']?\w+:\/\/[^\s/:@]*:)[^\s/@]*@/, '$1<hidden>@');
 }
 
 function describeVerify(file) {

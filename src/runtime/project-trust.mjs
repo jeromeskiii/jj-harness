@@ -19,19 +19,33 @@ function canonicalPath(path) {
   }
 }
 
-function hashTree(hash, path, label, seen) {
-  const real = canonicalPath(path);
+// Throws on anything it cannot read, and on links that leave `root`, so a digest is never partial.
+function hashTree(hash, path, label, root, seen) {
+  const real = realpathSync(path);
+  if (!isInsideDir(real, root)) throw new Error(`${label} links outside its package`);
+  hash.update(`${label}\0${relative(root, real)}\0`);
   if (seen.has(real)) return;
   seen.add(real);
-  if (statSync(path).isDirectory()) {
-    for (const name of readdirSync(path).sort()) hashTree(hash, join(path, name), `${label}/${name}`, seen);
-  } else if (!/\.(?:d\.[cm]?ts|md|map)$/.test(path)) {
-    hash.update(`${label}\0${contentDigest(readFileSync(path))}\0`);
+  if (statSync(real).isDirectory()) {
+    for (const name of readdirSync(real).sort()) hashTree(hash, join(real, name), `${label}/${name}`, root, seen);
+  } else if (!/\.(?:d\.[cm]?ts|md|map)$/.test(real)) {
+    hash.update(`${contentDigest(readFileSync(real))}\0`);
+  }
+}
+
+function listNativeCompilers(scope) {
+  try {
+    return readdirSync(scope).filter((name) => /^(?:typescript|native)/.test(name)).sort();
+  } catch (err) {
+    // Only native builds have these packages.
+    if (err.code === 'ENOENT') return [];
+    throw err;
   }
 }
 
 /**
- * Digest of every file the project's TypeScript compiler can load, or null when it is absent.
+ * Digest of every file the project's TypeScript compiler can load, or null when it is absent or
+ * cannot be read completely. Callers must treat null as "do not run", never as a matching value.
  * `bin/tsc` is only a launcher, and newer versions start a native program from a sibling
  * `@typescript/` package, so hashing the launcher alone would miss a replaced compiler.
  */
@@ -40,15 +54,12 @@ export function compilerDigest(workspaceRoot) {
   const seen = new Set();
   try {
     const main = realpathSync(join(workspaceRoot, 'node_modules', 'typescript'));
-    hashTree(hash, main, 'typescript', seen);
+    hashTree(hash, main, 'typescript', main, seen);
     for (const scope of new Set([join(dirname(main), '@typescript'), join(workspaceRoot, 'node_modules', '@typescript')])) {
-      let names = [];
-      try {
-        names = readdirSync(scope).filter((name) => /^(?:typescript|native)/.test(name)).sort();
-      } catch {
-        // Only native builds have these packages.
+      for (const name of listNativeCompilers(scope)) {
+        const root = realpathSync(join(scope, name));
+        hashTree(hash, root, `@typescript/${name}`, root, seen);
       }
-      for (const name of names) hashTree(hash, join(scope, name), `@typescript/${name}`, seen);
     }
   } catch {
     return null;

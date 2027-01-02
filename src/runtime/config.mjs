@@ -252,10 +252,12 @@ function readOptional(path) {
 }
 
 // Everything in the repository that decides what the detected check command executes. `npm run`
-// also runs pre/post scripts, and `.npmrc` can replace the shell that runs them.
+// also runs pre/post scripts, and `.npmrc` can replace the shell that runs them. Returns null when
+// that cannot be determined, and then the check must not run.
 function describeVerifyCommand(workspaceRoot, argv) {
   if (argv[1] !== 'run') {
-    return JSON.stringify({ argv, compiler: compilerDigest(workspaceRoot) });
+    const compiler = compilerDigest(workspaceRoot);
+    return compiler && JSON.stringify({ argv, compiler });
   }
   let scripts = {};
   try {
@@ -283,7 +285,8 @@ function createVerifyApproval(item) {
 // The approved command can be edited after approval (including by the model), so re-read it.
 export function verifyCommandUnchanged({ workspaceRoot, verifyApproval }) {
   if (!verifyApproval) return true;
-  return verifyApproval.digests.includes(contentDigest(describeVerifyCommand(workspaceRoot, verifyApproval.argv)));
+  const described = describeVerifyCommand(workspaceRoot, verifyApproval.argv);
+  return described !== null && verifyApproval.digests.includes(contentDigest(described));
 }
 
 // True when a command given by the model runs the approved check under another spelling.
@@ -296,13 +299,14 @@ export function runsApprovedCheck(argv, approval) {
 
 function detectedVerifyItem(workspaceRoot) {
   const argv = detectVerifyArgv(workspaceRoot);
-  if (!argv) return [];
+  const raw = argv && describeVerifyCommand(workspaceRoot, argv);
+  if (!raw) return [];
   return [
     {
       name: 'verify',
       label: 'automatic check after edits',
       path: join(workspaceRoot, argv[1] === 'run' ? 'package.json' : argv[1]),
-      raw: describeVerifyCommand(workspaceRoot, argv),
+      raw,
     },
   ];
 }
