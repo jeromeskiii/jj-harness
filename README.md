@@ -180,6 +180,16 @@ Extend `jjh` per project (or globally in `~/.jjh/`) without modifying source cod
   - **Confined & argv-only**: hooks take an `argv` array (never a shell), run with `childEnv` (no LLM API keys, confined `HOME`), enforce timeouts, redact output, and record replay-safe `hook/run` events.
   - `pre-tool` hooks block by default (`blocking: true`) on non-zero exit (`HOOK_BLOCKED`); `post-tool` hooks run formatters/linters and can feed output back (`injectOutput: true`); `on-stop` hooks can run notifications or gate completion (`blocking: true`).
   - Disable all user hooks at any time with `--no-hooks` or `JJH_HOOKS=off` (and hooks are disabled inside ephemeral subagents).
+  - Project hooks need your approval first; see [Project trust](#project-trust).
+
+## Project trust
+
+`.jjh/hooks.json` and `.jjh/mcp.json` arrive with a cloned repository and start programs on your computer, so `jjh` ignores each file until you trust it.
+
+- **In a terminal**, `jjh` lists the commands and asks before it starts. The default answer is no. Your approval is saved in `trust.json` beside your user config (`~/.jjh/trust.json`) for that directory and that exact file content, so a changed file asks again. With `--config none`, approval lasts for one run.
+- **Without a terminal** (pipes, CI), the files are skipped with a note on stderr. Pass `--trust-project` to use them for that run. `--yes` and `--permission-mode bypass` do not grant trust.
+- To revoke trust, delete the directory's entry from `trust.json`. `jjh doctor` lists the files that are being ignored.
+- **Limits:** approval covers the two files, not the scripts they call. If a trusted hook runs `scripts/check.mjs`, later changes to that script do not ask again. Hooks and servers in your own user config are always used. Trust also does not cover automatic verification, which can run a project's `typecheck` or `check` npm script after an edit; set `JJH_AUTO_VERIFY=off` to disable it.
 
 ## Jujutsu shipping tools & `/land`
 
@@ -205,7 +215,7 @@ The built-in `task` tool spawns one or more parallel subagent workers in ephemer
 
 `jjh` connects to external stdio MCP servers (JSON-RPC 2.0 over newline-delimited stdio, zero runtime dependencies) and exposes their tools alongside the built-in tools as `mcp__<server>__<tool>`.
 
-Configure servers globally in `~/.jjh/config.json` (or via `jjh config set mcpServers '<json>'`) or per-workspace in `<workspace>/.jjh/mcp.json` (workspace entries override global entries with the same name):
+Configure servers globally in `~/.jjh/config.json` (or via `jjh config set mcpServers '<json>'`) or per-workspace in `<workspace>/.jjh/mcp.json` (workspace entries override global entries with the same name, once you [trust the project](#project-trust)):
 
 ```json
 {

@@ -132,6 +132,7 @@ const CLI_OPTIONS = [
   { name: 'skip-repair', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Skip crash-safe tool pairing repair on resume' },
   { name: 'no-seal', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Leave the session unsealed so it can be resumed' },
   { name: 'no-hooks', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Disable user lifecycle hooks (pre-tool, post-tool, on-stop)' },
+  { name: 'trust-project', kind: 'boolean', group: 'advanced', commands: [...TURN_COMMANDS, 'doctor'], help: 'Use .jjh/mcp.json and .jjh/hooks.json for this run without asking (they start programs)' },
   { name: 'online', kind: 'boolean', group: 'advanced', commands: ['doctor'], help: 'doctor: validate the API key against the provider' },
   { name: 'out', kind: 'value', arg: '<file>', group: 'advanced', commands: ['scrub'], help: 'scrub: write the scrubbed session here' },
   { name: 'now', kind: 'value', arg: '<iso>', group: 'advanced', commands: ['scrub', 'sessions', 'memory'], help: 'Override the current time for scrub/sessions/memory' },
@@ -833,6 +834,8 @@ function buildRuntimeOptions(opts, extra = {}) {
     skipRepair: opts['skip-repair'],
     seal: !opts['no-seal'],
     hooksEnabled: opts['no-hooks'] ? false : undefined,
+    trustProject: Boolean(opts['trust-project']),
+    approvedProjectFiles: opts.approvedProjectFiles,
     prompt,
     initialPrompt: extra.initialPrompt,
     approvalPrompt: makeApprovalPrompt({
@@ -1269,7 +1272,7 @@ function configCommand(opts, io) {
 async function doctorCommand(opts, io) {
   const { runDoctor } = await import('../runtime/doctor.mjs');
   const provider = opts.provider ?? resolveDefaultProvider({ configPath: opts.config }) ?? undefined;
-  const config = Config.load({ configPath: opts.config, lenientJjBin: true, workspaceRoot: opts.workspace, provider, model: opts.model, apiKey: opts['api-key'], baseUrl: opts['base-url'], headroomUrl: opts['headroom-url'], jjBin: opts['jj-bin'], sandbox: opts.sandbox, dockerBin: opts['docker-bin'], sessionDir: opts['session-dir'], memory: opts.memory });
+  const config = Config.load({ configPath: opts.config, lenientJjBin: true, workspaceRoot: opts.workspace, provider, model: opts.model, apiKey: opts['api-key'], baseUrl: opts['base-url'], headroomUrl: opts['headroom-url'], jjBin: opts['jj-bin'], sandbox: opts.sandbox, dockerBin: opts['docker-bin'], sessionDir: opts['session-dir'], memory: opts.memory, trustProject: Boolean(opts['trust-project']) });
   const report = await runDoctor(config, { online: Boolean(opts.online) });
   if (opts.json) writeLine(io, JSON.stringify(report));
   else {
@@ -1898,6 +1901,12 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
         throw new CliError('tui needs an interactive terminal (stdin and stdout TTYs); pass -p/--print for headless runs or use jjh chat for pipes');
       }
       assertProvider(opts);
+    }
+    if (TURN_COMMANDS.includes(command)) {
+      const { requestProjectTrust } = await import('./project-trust.mjs');
+      const trust = await requestProjectTrust(opts, io);
+      if (trust.aborted) return EXIT.ABORTED;
+      opts.approvedProjectFiles = trust.approved;
     }
     switch (command) {
       case 'version':

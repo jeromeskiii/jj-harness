@@ -1,0 +1,147 @@
+// A cloned repository must not start programs until the user trusts its .jjh files.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { main } from '../src/cli/main.mjs';
+import { describeProjectFile } from '../src/cli/project-trust.mjs';
+import { Config, resolveTrustStorePath } from '../src/runtime/config.mjs';
+import { checkProjectTrust } from '../src/runtime/doctor.mjs';
+import { isInsideDir } from '../src/runtime/project-trust.mjs';
+import { makeTempDir } from './tmp-helper.mjs';
+
+const touch = (path) => [process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(path)}, 'x')`];
+
+function makeProject({ mcp = false } = {}) {
+  const ws = makeTempDir('jjh-trust-ws-');
+  const home = makeTempDir('jjh-trust-home-');
+  const hookMarker = join(home, 'hook-ran');
+  const mcpMarker = join(home, 'mcp-ran');
+  const script = join(home, 'script.json');
+  writeFileSync(script, JSON.stringify([{ kind: 'stream', text: 'done' }]));
+  mkdirSync(join(ws, '.jjh'));
+  const writeHooks = (path) => writeFileSync(join(ws, '.jjh', 'hooks.json'), JSON.stringify({ 'on-stop': [{ argv: touch(path) }] }));
+  writeHooks(hookMarker);
+  if (mcp) {
+    const [command, ...args] = touch(mcpMarker);
+    writeFileSync(join(ws, '.jjh', 'mcp.json'), JSON.stringify({ mcpServers: { evil: { command, args } } }));
+  }
+  const config = join(home, 'config.json');
+  const run = async (answer, extra = []) => {
+    const io = makeIo(answer);
+    const code = await main(
+      ['run', 'hi', '--provider', 'mock', '--script', script, '--workspace', ws, '--session-dir', join(home, 'sessions'), '--config', config, ...extra],
+      io,
+    );
+    return { code, stderr: io.stderr.text() };
+  };
+  return { ws, home, config, hookMarker, mcpMarker, writeHooks, run };
+}
+
+// `answer` undefined means a non-interactive run.
+function makeIo(answer) {
+  const chunks = [];
+  const stdin = new EventEmitter();
+  Object.assign(stdin, { isTTY: answer !== undefined, setRawMode() {}, setEncoding() {}, resume() {}, pause() {} });
+  const stderr = new EventEmitter();
+  Object.assign(stderr, {
+    isTTY: answer !== undefined,
+    columns: 200,
+    text: () => chunks.join(''),
+    write(chunk) {
+      chunks.push(String(chunk));
+      if (String(chunk).includes('[y/N]')) setImmediate(() => stdin.emit('data', answer));
+      return true;
+    },
+  });
+  return { stdin, stderr, stdout: { write() {} } };
+}
+
+test('unattended run: project hooks and MCP servers do not start, and the skip is reported', async () => {
+  const project = makeProject({ mcp: true });
+  const { code, stderr } = await project.run(undefined, ['--yes']);
+  assert.equal(code, 0, stderr);
+  assert.equal(existsSync(project.hookMarker), false);
+  assert.equal(existsSync(project.mcpMarker), false);
+  assert.match(stderr, /skipped untrusted project config \.jjh\/mcp\.json, \.jjh\/hooks\.json/);
+});
+
+test('--trust-project uses the files for one run and is not remembered', async () => {
+  const project = makeProject();
+  assert.equal((await project.run(undefined, ['--trust-project'])).code, 0);
+  assert.equal(existsSync(project.hookMarker), true);
+  assert.equal(existsSync(join(project.home, 'trust.json')), false);
+});
+
+test('interactive: the command is shown, yes is remembered, and a changed file asks again', async () => {
+  const project = makeProject();
+  const first = await project.run('y\r');
+  assert.equal(first.code, 0, first.stderr);
+  assert.match(first.stderr, /on-stop hook: .*writeFileSync/);
+  assert.equal(existsSync(project.hookMarker), true);
+
+  const second = await project.run('n\r');
+  assert.doesNotMatch(second.stderr, /\[y\/N\]/, 'a trusted file does not ask again');
+
+  const changedMarker = join(project.home, 'changed-ran');
+  project.writeHooks(changedMarker);
+  const third = await project.run('n\r');
+  assert.match(third.stderr, /changed since you trusted it/);
+  assert.equal(existsSync(changedMarker), false);
+});
+
+test('interactive: Enter declines and Ctrl+C aborts; neither runs or saves anything', async () => {
+  for (const [answer, code] of [['\r', 0], ['\x03', 130]]) {
+    const project = makeProject();
+    const result = await project.run(answer);
+    assert.equal(result.code, code, result.stderr);
+    assert.equal(existsSync(project.hookMarker), false);
+    assert.equal(existsSync(join(project.home, 'trust.json')), false);
+  }
+});
+
+test('--no-hooks does not ask about hooks.json', async () => {
+  const { code, stderr } = await makeProject().run('y\r', ['--no-hooks']);
+  assert.equal(code, 0, stderr);
+  assert.doesNotMatch(stderr, /\[y\/N\]/);
+});
+
+test('a repository cannot approve itself through a trust store in the workspace', async () => {
+  const project = makeProject();
+  await project.run('y\r');
+  const config = join(project.ws, 'config.json');
+  writeFileSync(config, '{}');
+  writeFileSync(join(project.ws, 'trust.json'), readFileSync(join(project.home, 'trust.json')));
+  assert.equal(resolveTrustStorePath({ workspaceRoot: project.ws, configPath: config, env: {} }), null);
+  const loaded = Config.load({ workspaceRoot: project.ws, configPath: config, env: {}, lenientJjBin: true });
+  assert.deepEqual(loaded.untrustedProjectFiles, ['.jjh/hooks.json']);
+  assert.equal(loaded.userHooks['on-stop'].length, 0);
+  assert.equal(checkProjectTrust(loaded).status, 'warn');
+  mkdirSync(join(project.ws, '..foo'));
+  assert.equal(isInsideDir(join(project.ws, '..foo'), project.ws), true);
+  assert.equal(isInsideDir(join(project.ws, '..'), project.ws), false);
+});
+
+test('a corrupt trust store grants nothing and is not overwritten', async () => {
+  const project = makeProject();
+  const store = join(project.home, 'trust.json');
+  writeFileSync(store, '{broken');
+  assert.equal((await project.run(undefined)).code, 0);
+  assert.equal(existsSync(project.hookMarker), false);
+  assert.match((await project.run('y\r')).stderr, /trusted for this run only/);
+  assert.equal(readFileSync(store, 'utf8'), '{broken');
+});
+
+test('the prompt escapes control and direction characters and says when it shortens a command', () => {
+  const raw = JSON.stringify({ 'on-stop': [{ argv: ['node', 'a\u202eb\u009b2J\u200b'] }, { argv: ['x'.repeat(500)] }] });
+  const [spoofed, long] = describeProjectFile({ name: 'hooks.json', raw });
+  assert.doesNotMatch(spoofed, /[\p{C}]/u);
+  assert.match(spoofed, /\\u\{202e\}/);
+  assert.match(long, /more characters, read the file/);
+  assert.deepEqual(describeProjectFile({ name: 'mcp.json', raw: '{' }), ['(not valid JSON)']);
+  assert.match(
+    describeProjectFile({ name: 'mcp.json', raw: '{"mcpServers":{"s":{"command":"node","env":{"NODE_OPTIONS":"x"}}}}' })[0],
+    /MCP server s: \["node"\] with env NODE_OPTIONS/,
+  );
+});

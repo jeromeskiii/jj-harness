@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { RetentionPolicyError, resolveRetentionPolicy } from '../session/retention.mjs';
 import { emptyUserHooks, mergeUserHooks, validateUserHooks } from './user-hooks.mjs';
+import { inspectProjectFiles, isInsideDir } from './project-trust.mjs';
 import { parseMaxCostUsd, resolveModelPricing, validateModelPricing } from './cost.mjs';
 import { DEFAULT_SEATBELT_BIN } from './sandbox-seatbelt.mjs';
 
@@ -194,38 +195,57 @@ export function validateMcpServers(value) {
   return out;
 }
 
-// Project-local MCP servers from `<workspace>/.jjh/mcp.json` (Claude-style `{ mcpServers: {...} }`).
-function loadWorkspaceMcpServers(workspaceRoot) {
-  if (!workspaceRoot) return {};
-  const path = join(workspaceRoot, '.jjh', 'mcp.json');
-  if (!existsSync(path)) return {};
+// Project-local config. Only content that passed the trust check reaches these parsers.
+function parseProjectFile(file, label) {
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync(path, 'utf8'));
+    parsed = JSON.parse(file.raw);
   } catch (err) {
-    throw new ConfigError(`invalid MCP config JSON at ${path}: ${err.message}`);
+    throw new ConfigError(`invalid ${label} config JSON at ${file.path}: ${err.message}`);
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new ConfigError(`MCP config at ${path} must be a JSON object`);
+    throw new ConfigError(`${label} config at ${file.path} must be a JSON object`);
   }
+  return parsed;
+}
+
+// Project-local MCP servers from `<workspace>/.jjh/mcp.json` (Claude-style `{ mcpServers: {...} }`).
+function parseWorkspaceMcpServers(file) {
+  if (!file) return {};
+  const parsed = parseProjectFile(file, 'MCP');
   return validateMcpServers(parsed.mcpServers ?? parsed);
 }
 
 // Project-local lifecycle hooks from `<workspace>/.jjh/hooks.json`.
-function loadWorkspaceHooks(workspaceRoot) {
-  if (!workspaceRoot) return emptyUserHooks();
-  const path = join(workspaceRoot, '.jjh', 'hooks.json');
-  if (!existsSync(path)) return emptyUserHooks();
-  let parsed;
-  try {
-    parsed = JSON.parse(readFileSync(path, 'utf8'));
-  } catch (err) {
-    throw new ConfigError(`invalid hooks config JSON at ${path}: ${err.message}`);
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new ConfigError(`hooks config at ${path} must be a JSON object`);
-  }
+function parseWorkspaceHooks(file) {
+  if (!file) return emptyUserHooks();
+  const parsed = parseProjectFile(file, 'hooks');
   return validateUserHooks(parsed.hooks ?? parsed, (msg) => new ConfigError(msg));
+}
+
+function resolveHooksEnabled(hooksEnabled, env) {
+  const raw = hooksEnabled ?? env.JJH_HOOKS;
+  return !(raw === false || /^(off|0|false|no)$/i.test(String(raw ?? '')));
+}
+
+// Approvals live beside the user config. A custom config path inside the workspace gets no store:
+// the repository could ship a trust.json there and approve itself.
+export function resolveTrustStorePath({ workspaceRoot = process.cwd(), configPath, env } = {}) {
+  const path = resolveConfigPath({ configPath, env });
+  if (!path) return null;
+  const dir = dirname(resolve(path));
+  const custom = configPath !== undefined || (env ?? process.env).JJH_CONFIG !== undefined;
+  return custom && isInsideDir(dir, workspaceRoot) ? null : join(dir, 'trust.json');
+}
+
+export function inspectProjectTrust({ workspaceRoot = process.cwd(), configPath, env, trustProject, approvedProjectFiles, hooksEnabled } = {}) {
+  return inspectProjectFiles({
+    workspaceRoot,
+    storePath: resolveTrustStorePath({ workspaceRoot, configPath, env }),
+    trustAll: trustProject === true,
+    approved: approvedProjectFiles,
+    ignore: resolveHooksEnabled(hooksEnabled, env ?? process.env) ? [] : ['hooks.json'],
+  });
 }
 
 // Fallback model chain: comma-separated string (config/env) or an array of model ids (CLI/config).
@@ -431,16 +451,17 @@ export class Config {
     const env = options.env ?? process.env;
     const userConfig = loadUserConfig({ configPath: options.configPath, env: options.env });
     const workspaceRoot = options.workspaceRoot ?? process.cwd();
+    const projectFiles = inspectProjectTrust({ ...options, workspaceRoot });
+    const trustedFile = (name) => projectFiles.find((file) => file.name === name && file.trusted);
     const mcpServers = {
       ...(userConfig.mcpServers ?? {}),
-      ...loadWorkspaceMcpServers(workspaceRoot),
+      ...parseWorkspaceMcpServers(trustedFile('mcp.json')),
       ...(options.mcpServers ? validateMcpServers(options.mcpServers) : {}),
     };
-    const rawHooksEnabled = options.hooksEnabled ?? env.JJH_HOOKS;
-    const hooksEnabled = !(rawHooksEnabled === false || /^(off|0|false|no)$/i.test(String(rawHooksEnabled ?? '')));
+    const hooksEnabled = resolveHooksEnabled(options.hooksEnabled, env);
     const userHooks = hooksEnabled
       ? mergeUserHooks(
-          mergeUserHooks(userConfig.hooks ?? emptyUserHooks(), loadWorkspaceHooks(workspaceRoot)),
+          mergeUserHooks(userConfig.hooks ?? emptyUserHooks(), parseWorkspaceHooks(trustedFile('hooks.json'))),
           options.userHooks ? validateUserHooks(options.userHooks, (msg) => new ConfigError(msg)) : emptyUserHooks(),
         )
       : emptyUserHooks();
@@ -694,6 +715,7 @@ export class Config {
       rtkTimeoutMs: options.rtkTimeoutMs ?? (Number(env.JJH_RTK_TIMEOUT_MS) || 2000),
       mcpServers,
       mcpEnv,
+      untrustedProjectFiles: projectFiles.filter((file) => !file.trusted).map((file) => `.jjh/${file.name}`),
       hooksEnabled,
       userHooks,
       userCommandsDir,
