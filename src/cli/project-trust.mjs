@@ -38,12 +38,18 @@ function describeServer(name, def, overrides) {
   ];
 }
 
+// Only values of npm's credential settings are hidden. The setting name stays visible, so this cannot
+// hide a setting that changes what runs.
+function maskSecret(line) {
+  return line.replace(/^([^=]*(?:_auth|_authToken|_password|username|key|cert|otp)\s*=).*$/s, '$1<hidden>');
+}
+
 function describeVerify(file) {
   const { argv, scripts, npmrc } = JSON.parse(file.raw);
   return [
     `after an edit: ${quoted(argv)}`,
     ...(scripts ?? []).map(([key, command]) => `  script ${quoted(key)}=${quoted(command)}`),
-    ...(npmrc ? [`  .npmrc=${quoted(npmrc)}`] : []),
+    ...(npmrc ?? '').split(/[\r\n]+/).filter((line) => line.trim()).map((line) => `  .npmrc ${quoted(maskSecret(line))}`),
     ...(scripts ? [] : ["  uses this project's own copy of TypeScript"]),
   ];
 }
@@ -53,16 +59,17 @@ function describeVerify(file) {
 export function describeProjectFile(file, { userServers = {} } = {}) {
   let lines;
   try {
-    lines =
-      file.name === 'verify'
-        ? describeVerify(file)
-        : file.name === 'mcp.json'
-        ? Object.entries(parseWorkspaceMcpServers(file)).flatMap(([name, def]) =>
-            describeServer(name, def, Object.hasOwn(userServers, name)),
-          )
-        : Object.entries(parseWorkspaceHooks(file)).flatMap(([event, hooks]) =>
-            hooks.filter((hook) => !hook.disabled).flatMap((hook) => describeHook(event, hook)),
-          );
+    if (file.name === 'verify') {
+      lines = describeVerify(file);
+    } else if (file.name === 'mcp.json') {
+      lines = Object.entries(parseWorkspaceMcpServers(file)).flatMap(([name, def]) =>
+        describeServer(name, def, Object.hasOwn(userServers, name)),
+      );
+    } else {
+      lines = Object.entries(parseWorkspaceHooks(file)).flatMap(([event, hooks]) =>
+        hooks.filter((hook) => !hook.disabled).flatMap((hook) => describeHook(event, hook)),
+      );
+    }
   } catch (err) {
     return [`(invalid file, jjh will refuse to load it: ${visible(err.message)})`];
   }

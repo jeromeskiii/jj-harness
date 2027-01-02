@@ -784,6 +784,9 @@ export function ingestEvent(view, event) {
           }))
         : [];
       break;
+    case 'verify/result':
+      if (data.skipped) view.blocks.push({ role: 'error', text: `note: ${data.error?.message}` });
+      break;
     case 'hook/run': {
       const label = `hook ${data.name ?? 'unnamed'} (${data.event ?? 'hook'})`;
       if (data.ok) {

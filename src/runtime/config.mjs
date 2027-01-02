@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { RetentionPolicyError, resolveRetentionPolicy } from '../session/retention.mjs';
 import { emptyUserHooks, mergeUserHooks, validateUserHooks } from './user-hooks.mjs';
-import { contentDigest, inspectProjectFiles, isInsideDir } from './project-trust.mjs';
+import { compilerDigest, contentDigest, inspectProjectFiles, isInsideDir } from './project-trust.mjs';
 import { parseMaxCostUsd, resolveModelPricing, validateModelPricing } from './cost.mjs';
 import { DEFAULT_SEATBELT_BIN } from './sandbox-seatbelt.mjs';
 
@@ -255,7 +255,7 @@ function readOptional(path) {
 // also runs pre/post scripts, and `.npmrc` can replace the shell that runs them.
 function describeVerifyCommand(workspaceRoot, argv) {
   if (argv[1] !== 'run') {
-    return JSON.stringify({ argv, compiler: readOptional(join(workspaceRoot, argv[1])) });
+    return JSON.stringify({ argv, compiler: compilerDigest(workspaceRoot) });
   }
   let scripts = {};
   try {
@@ -271,9 +271,27 @@ function describeVerifyCommand(workspaceRoot, argv) {
   });
 }
 
+// What later runs are compared with. A missing `.npmrc` is accepted too: it is often untracked, so
+// subagent checkouts lack it, and without it npm only falls back to its defaults.
+function createVerifyApproval(item) {
+  const described = JSON.parse(item.raw);
+  const digests = [item.digest];
+  if (described.npmrc) digests.push(contentDigest(JSON.stringify({ ...described, npmrc: null })));
+  return { argv: described.argv, digests };
+}
+
 // The approved command can be edited after approval (including by the model), so re-read it.
-export function verifyCommandUnchanged({ workspaceRoot, verifyArgv, verifyDigest }) {
-  return !verifyDigest || contentDigest(describeVerifyCommand(workspaceRoot, verifyArgv)) === verifyDigest;
+export function verifyCommandUnchanged({ workspaceRoot, verifyApproval }) {
+  if (!verifyApproval) return true;
+  return verifyApproval.digests.includes(contentDigest(describeVerifyCommand(workspaceRoot, verifyApproval.argv)));
+}
+
+// True when a command given by the model runs the approved check under another spelling.
+export function runsApprovedCheck(argv, approval) {
+  if (!approval) return false;
+  return approval.argv[1] === 'run'
+    ? /(?:^|[\\/])npm(?:\.cmd)?$/.test(argv[0]) && argv.includes(approval.argv.at(-1))
+    : argv.some((arg) => /(?:typescript[\\/]bin|\.bin)[\\/]tsc(?:\.cmd)?$/.test(arg));
 }
 
 function detectedVerifyItem(workspaceRoot) {
@@ -663,8 +681,8 @@ export class Config {
     // Add its argv[0] so the (model-facing) allowlist does not silently veto the verifier — which
     // would fail every verify and, with rollback enabled, could roll back otherwise-good edits.
     const detected = options.verifyArgv ? undefined : trustedFile('verify');
-    const verifyArgv = options.verifyArgv ?? (detected ? JSON.parse(detected.raw).argv : null);
-    const verifyDigest = options.verifyDigest ?? detected?.digest ?? null;
+    const verifyApproval = options.verifyApproval ?? (detected ? createVerifyApproval(detected) : null);
+    const verifyArgv = options.verifyArgv ?? verifyApproval?.argv ?? null;
     if (Array.isArray(verifyArgv) && typeof verifyArgv[0] === 'string' && verifyArgv[0]) {
       allowlist.push(verifyArgv[0]);
     }
@@ -763,7 +781,7 @@ export class Config {
       fallbackModels,
       maxContinuations: options.maxContinuations ?? 2,
       verifyArgv,
-      verifyDigest,
+      verifyApproval,
       jjSnapshot: Boolean(options.jjSnapshot || options.rollbackOnVerifyFail),
       rollbackOnVerifyFail: Boolean(options.rollbackOnVerifyFail),
       rollbackScope: options.rollbackScope === 'mutation' ? 'mutation' : 'turn',

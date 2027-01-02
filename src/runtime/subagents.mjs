@@ -9,6 +9,7 @@ import { isCommandAllowed } from './process-local.mjs';
 import { formatUsd, resolveModelPricing } from './cost.mjs';
 import { validateReplay } from '../session/derive.mjs';
 import { jjBase, parseConflictHunks, readConflicts } from '../tools/jj.mjs';
+import { runsApprovedCheck } from './config.mjs';
 
 const READONLY_TOOLS = [
   'fs_read',
@@ -54,6 +55,7 @@ function latestVerification(events) {
         ok: Boolean(e.data.ok),
         exitCode: e.data.exitCode ?? null,
         timedOut: Boolean(e.data.timedOut),
+        ...(e.data.skipped ? { skipped: true, reason: e.data.error?.message } : {}),
       };
     }
   }
@@ -402,8 +404,8 @@ export function createSubagentRunner({
             parentBudget: costBudget,
             workerId,
             verifyArgv,
-            // A worker inherits the approved command only while its checkout still matches it.
-            verifyDigest: verifyArgv && String(verifyArgv) === String(config.verifyArgv) ? config.verifyDigest : undefined,
+            // The approved check runs in a worker only while the worker's checkout still matches it.
+            verifyApproval: verifyArgv && runsApprovedCheck(verifyArgv, config.verifyApproval) ? config.verifyApproval : undefined,
             autoVerify: false,
             jjSnapshot: task.mode === 'edit',
             rollbackOnVerifyFail: task.mode === 'edit' && Boolean(verifyArgv),
@@ -416,7 +418,7 @@ export function createSubagentRunner({
           const turn = await child.run({ text: task.prompt, signal: controller.signal, seal: true });
           const validation = validateReplay(child.session.entries());
           const verification = latestVerification(child.session.entries());
-          const verifyFailed = Boolean(verifyArgv && verification && !verification.ok);
+          const verifyFailed = Boolean(verifyArgv && verification && !verification.ok && !verification.skipped);
           const rolledBack = /rolled_back/.test(String(turn.stopReason ?? ''));
           const workerOk = Boolean(turn.ok && validation.ok && !verifyFailed && !rolledBack);
           const rawText = String(turn.text ?? '');

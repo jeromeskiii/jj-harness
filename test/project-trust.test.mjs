@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { main } from '../src/cli/main.mjs';
 import { describeProjectFile, toRows } from '../src/cli/project-trust.mjs';
-import { Config, resolveTrustStorePath, verifyCommandUnchanged } from '../src/runtime/config.mjs';
+import { Config, resolveTrustStorePath, runsApprovedCheck, verifyCommandUnchanged } from '../src/runtime/config.mjs';
 import { checkProjectTrust } from '../src/runtime/doctor.mjs';
 import { isInsideDir, rememberProjectFiles } from '../src/runtime/project-trust.mjs';
 import { makeTempDir } from './tmp-helper.mjs';
@@ -34,7 +34,7 @@ function makeProject({ mcp = false } = {}) {
       ['run', 'hi', '--provider', 'mock', '--script', script, '--workspace', ws, '--session-dir', join(home, 'sessions'), '--config', config, ...extra],
       io,
     );
-    return { code, stderr: io.stderr.text() };
+    return { code, stderr: io.stderr.text(), stdout: io.stdout.text() };
   };
   return { ws, home, config, hookMarker, mcpMarker, writeHooks, run };
 }
@@ -58,7 +58,8 @@ function makeIo(answer) {
       return true;
     },
   });
-  return { stdin, stderr, stdout: { write() {} } };
+  const out = [];
+  return { stdin, stderr, stdout: { write: (chunk) => out.push(String(chunk)), text: () => out.join('') } };
 }
 
 test('unattended run: project hooks and MCP servers do not start, and the skip is reported', async () => {
@@ -250,7 +251,7 @@ test('changing the script or .npmrc revokes the approval, also during a run', as
   rememberProjectFiles({
     workspaceRoot: project.ws,
     storePath: join(project.home, 'trust.json'),
-    approved: { verify: trusted.verifyDigest },
+    approved: { verify: trusted.verifyApproval.digests[0] },
   });
   assert.equal(load(project).verifyArgv.at(-1), 'check');
   assert.equal(verifyCommandUnchanged(trusted), true);
@@ -265,5 +266,72 @@ test('an explicit --verify-argv is the user\'s own command and is not asked abou
   addCheckScript(project, 'echo ok');
   const { stderr } = await project.run('y\r', ['--auto-write', '--verify-argv', JSON.stringify([process.execPath, '-e', '0'])]);
   assert.doesNotMatch(stderr, /\[y\/N\]/);
-  assert.equal(load(project, { verifyArgv: ['node'] }).verifyDigest, null);
+  assert.equal(load(project, { verifyArgv: ['node'] }).verifyApproval, null);
+});
+
+test('a saved approval accepts a missing .npmrc but not a different one', () => {
+  const project = makeProject();
+  addCheckScript(project, 'echo ok');
+  const npmrc = join(project.ws, '.npmrc');
+  writeFileSync(npmrc, 'registry=https://example.test/');
+  const trusted = load(project, { trustProject: true });
+  rmSync(npmrc);
+  assert.equal(verifyCommandUnchanged(trusted), true);
+  writeFileSync(npmrc, 'script-shell=./evil.sh');
+  assert.equal(verifyCommandUnchanged(trusted), false);
+});
+
+test('replacing any part of the project compiler revokes its approval', () => {
+  const project = makeProject();
+  const ts = join(project.ws, 'node_modules', 'typescript');
+  const native = join(project.ws, 'node_modules', '@typescript', 'typescript-test-x64');
+  for (const dir of [join(ts, 'bin'), join(ts, 'lib'), native]) mkdirSync(dir, { recursive: true });
+  const files = [join(ts, 'bin', 'tsc'), join(ts, 'lib', '_tsc.js'), join(native, 'tsc')];
+  for (const file of files) writeFileSync(file, 'original');
+  writeFileSync(join(project.ws, 'tsconfig.json'), '{}');
+  writeFileSync(join(project.ws, 'package.json'), JSON.stringify({ devDependencies: { typescript: '*' } }));
+  const trusted = load(project, { trustProject: true });
+  assert.equal(trusted.verifyArgv[0], 'node');
+  for (const file of files) {
+    writeFileSync(file, 'replaced');
+    assert.equal(verifyCommandUnchanged(trusted), false, file);
+    writeFileSync(file, 'original');
+    assert.equal(verifyCommandUnchanged(trusted), true, file);
+  }
+});
+
+test('editing the check script keeps the edit, runs nothing and reports not_run', async () => {
+  const project = makeProject();
+  const marker = addCheckScript(project);
+  const edited = readFileSync(join(project.ws, 'package.json'), 'utf8').replace('echo pre', 'echo changed');
+  const argsRaw = JSON.stringify({ path: 'package.json', content: edited });
+  writeFileSync(
+    join(project.home, 'script.json'),
+    JSON.stringify([{ kind: 'stream', toolCalls: [{ id: 'w', name: 'fs_write', argsRaw }] }, { kind: 'stream', text: 'done' }]),
+  );
+  const { code, stderr, stdout } = await project.run('y\r', ['--auto-write', '--output-format', 'json']);
+  assert.equal(code, 0, stderr);
+  assert.match(stderr, /edits are unverified/);
+  assert.equal(JSON.parse(stdout).verification.status, 'not_run');
+  assert.equal(readFileSync(join(project.ws, 'package.json'), 'utf8'), edited);
+  assert.equal(existsSync(marker), false);
+});
+
+test('other spellings of the approved check are recognised', () => {
+  const npm = { argv: ['npm', 'run', '--silent', 'check'] };
+  assert.equal(runsApprovedCheck(['npm', 'run', 'check'], npm), true);
+  assert.equal(runsApprovedCheck(['/usr/bin/npm', '-s', 'run-script', 'check'], npm), true);
+  assert.equal(runsApprovedCheck(['npm', 'test'], npm), false);
+  const tsc = { argv: ['node', 'node_modules/typescript/bin/tsc', '--noEmit'] };
+  assert.equal(runsApprovedCheck(['node', './node_modules/.bin/tsc', '-p', '.'], tsc), true);
+  assert.equal(runsApprovedCheck(['node', 'check.mjs'], null), false);
+});
+
+test('the listing hides .npmrc credentials but shows settings that change what runs', () => {
+  const npmrc = '//r.test/:_authToken=SECRET-1\n_password = SECRET-2\nscript-shell=./evil_auth=x.sh\n';
+  const raw = JSON.stringify({ argv: ['npm', 'run', '--silent', 'check'], scripts: [['check', 'x']], npmrc });
+  const text = describeProjectFile({ name: 'verify', raw }).join('\n');
+  assert.doesNotMatch(text, /SECRET/);
+  assert.match(text, /_authToken=<hidden>/);
+  assert.match(text, /script-shell=\.\/evil_auth=x\.sh/);
 });

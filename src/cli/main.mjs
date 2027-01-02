@@ -949,7 +949,10 @@ async function runCommand(opts, io, extra = {}) {
           ? 'failed' : 'passed';
       checks.set(d.name, { name: d.name, status, exitCode: command?.exitCode ?? null });
     } else if (event.type === 'verify/result' && d.phase !== 'rollback_probe') {
-      verification = { status: d.ok ? 'passed' : 'failed', exitCode: d.exitCode, attempt: d.attempt };
+      verification = d.skipped
+        ? { status: 'not_run', exitCode: null, reason: d.error?.message }
+        : { status: d.ok ? 'passed' : 'failed', exitCode: d.exitCode, attempt: d.attempt };
+      if (d.skipped) io.stderr?.write?.(`note: ${d.error?.message}\n`);
     } else if (event.type === 'jj/rollback') {
       rollback = { status: d.ok ? 'passed' : 'failed', exitCode: d.exitCode };
     }
@@ -1445,6 +1448,9 @@ async function chatCommand(opts, io) {
     throw err;
   }
   const json = Boolean(opts.json);
+  runtime.session.subscribe((event) => {
+    if (event.type === 'verify/result' && event.data.skipped) io.stderr.write(`note: ${event.data.error?.message}\n`);
+  });
   if (json) {
     runtime.session.subscribe((event) => {
       writeLine(io, JSON.stringify(boundEvent(event, { maxString: 512, maxArray: 16 })));

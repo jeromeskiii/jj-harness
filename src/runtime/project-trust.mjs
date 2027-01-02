@@ -2,7 +2,7 @@
 // the repository but start programs on the host, so each is ignored until the user has approved its
 // exact content.
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 const PROJECT_FILES = Object.freeze(['mcp.json', 'hooks.json']);
@@ -17,6 +17,43 @@ function canonicalPath(path) {
   } catch {
     return resolve(path);
   }
+}
+
+function hashTree(hash, path, label, seen) {
+  const real = canonicalPath(path);
+  if (seen.has(real)) return;
+  seen.add(real);
+  if (statSync(path).isDirectory()) {
+    for (const name of readdirSync(path).sort()) hashTree(hash, join(path, name), `${label}/${name}`, seen);
+  } else if (!/\.(?:d\.[cm]?ts|md|map)$/.test(path)) {
+    hash.update(`${label}\0${contentDigest(readFileSync(path))}\0`);
+  }
+}
+
+/**
+ * Digest of every file the project's TypeScript compiler can load, or null when it is absent.
+ * `bin/tsc` is only a launcher, and newer versions start a native program from a sibling
+ * `@typescript/` package, so hashing the launcher alone would miss a replaced compiler.
+ */
+export function compilerDigest(workspaceRoot) {
+  const hash = createHash('sha256');
+  const seen = new Set();
+  try {
+    const main = realpathSync(join(workspaceRoot, 'node_modules', 'typescript'));
+    hashTree(hash, main, 'typescript', seen);
+    for (const scope of new Set([join(dirname(main), '@typescript'), join(workspaceRoot, 'node_modules', '@typescript')])) {
+      let names = [];
+      try {
+        names = readdirSync(scope).filter((name) => /^(?:typescript|native)/.test(name)).sort();
+      } catch {
+        // Only native builds have these packages.
+      }
+      for (const name of names) hashTree(hash, join(scope, name), `@typescript/${name}`, seen);
+    }
+  } catch {
+    return null;
+  }
+  return hash.digest('hex');
 }
 
 export function isInsideDir(path, dir) {

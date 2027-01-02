@@ -192,7 +192,7 @@ Extend `jjh` per project (or globally in `~/.jjh/`) without modifying source cod
 - `task` subagents do not start project MCP servers, trusted or not.
 - A skipped `pre-tool` hook does not block anything and the run still exits 0. If CI depends on a guard hook, pass `--trust-project`.
 - **Limits:** approval covers the two files, not the scripts they call. If a trusted hook runs `scripts/check.mjs`, later changes to that script do not ask again. Hooks and servers in your own user config are always used. The automatic check is covered too (next point).
-- **Automatic check after edits.** A detected `typecheck` or `check` script, or the project's own TypeScript compiler, needs the same approval. Approval covers the script, its `pre`/`post` scripts and `.npmrc`, and `jjh` compares them again before every run. It does not cover programs the script calls, such as files in `node_modules`. Your own `--verify-argv` is not asked about; `JJH_AUTO_VERIFY=off` disables detection.
+- **Automatic check after edits.** A detected `typecheck` or `check` script, or the project's own TypeScript compiler, needs the same approval. Approval covers the script, its `pre`/`post` scripts and `.npmrc`, or all files of that compiler, and `jjh` compares them again before every run. If they changed, the check does not run, your edits are kept, and `jjh` says they are unverified; with `--rollback-on-verify-fail` nothing is rolled back in that case. Approval does not cover other programs the script calls, such as files in `node_modules`. Your own `--verify-argv` is not asked about; `JJH_AUTO_VERIFY=off` disables detection.
 
 ## Jujutsu shipping tools & `/land`
 

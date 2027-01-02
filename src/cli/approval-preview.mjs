@@ -50,7 +50,9 @@ export function approvalPreview(req, { maxLines = 6 } = {}) {
         const mode = item.mode ?? args.mode ?? 'edit';
         const name = item.name || `worker-${idx + 1}`;
         const summary = String(item.prompt ?? '').replace(/\s+/g, ' ').trim();
-        return { kind: 'cmd', text: `[${mode}] ${name}: ${summary}` };
+        const check = item.verifyArgv ?? args.verifyArgv;
+        const suffix = Array.isArray(check) ? ` (check: ${check.join(' ')})` : '';
+        return { kind: 'cmd', text: `[${mode}] ${name}: ${summary}${suffix}` };
       });
       if (args.merge === false) lines.push({ kind: 'meta', text: 'merge: false (keep worker commits unmerged)' });
       return capPreview(lines, cap);

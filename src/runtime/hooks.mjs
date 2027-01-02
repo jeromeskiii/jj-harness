@@ -14,6 +14,9 @@ import { createTask, PermissionError } from './skill-gateway.mjs';
 import { formatSpill } from './spill-format.mjs';
 import { verifyCommandUnchanged } from './config.mjs';
 
+const VERIFY_CHANGED_MESSAGE =
+  'the check command changed since it was approved, so it did not run and the edits are unverified; restart jjh to review it';
+
 function sanitizeId(id) {
   return String(id).replace(/[^A-Za-z0-9_.-]/g, '_');
 }
@@ -124,10 +127,12 @@ export function createHooks({
 
   async function runVerify({ signal, attempt, phase }) {
     let out = null;
+    let skipped = false;
     let error = null;
     try {
       if (!verifyCommandUnchanged(config)) {
-        error = { code: 'VERIFY_UNTRUSTED', message: 'check command changed since it was approved; not run (restart jjh to review it)' };
+        skipped = true;
+        error = { code: 'VERIFY_UNTRUSTED', message: VERIFY_CHANGED_MESSAGE };
       } else {
         out = await proc.exec({ argv: config.verifyArgv, cwd: '.', timeoutMs: 30000, signal });
       }
@@ -140,6 +145,7 @@ export function createHooks({
       attempt,
       ...(phase ? { phase } : {}),
       ok,
+      ...(skipped ? { skipped } : {}),
       exitCode: out?.exitCode ?? null,
       timedOut: out?.timedOut ?? false,
       stdout: (out?.stdout ?? '').slice(0, 1000),
@@ -594,6 +600,12 @@ export function createHooks({
         return { stop: true, reason };
       };
 
+      if (config.verifyArgv && mutatedSinceVerify && !verifyCommandUnchanged(config)) {
+        // Not a failed check: retrying or rolling back would punish an edit the user may have asked for.
+        await runVerify({ signal: ctx.signal, attempt: verifyAttempts + 1 });
+        mutatedSinceVerify = false;
+        return finalizeStop('completed');
+      }
       if (config.verifyArgv && mutatedSinceVerify) {
         if (verifyAttempts >= (config.maxContinuations ?? 2)) {
           if (config.rollbackOnVerifyFail && baselineOpId) {
