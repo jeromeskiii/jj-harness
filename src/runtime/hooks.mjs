@@ -12,6 +12,7 @@ import { buildMutationEvent } from './mutation-event.mjs';
 import { SYSTEM_PROMPT, CACHE_BREAKPOINTS, PROMPT_TEMPLATE_VERSION } from './prompts.mjs';
 import { createTask, PermissionError } from './skill-gateway.mjs';
 import { formatSpill } from './spill-format.mjs';
+import { verifyCommandUnchanged } from './config.mjs';
 
 function sanitizeId(id) {
   return String(id).replace(/[^A-Za-z0-9_.-]/g, '_');
@@ -125,7 +126,11 @@ export function createHooks({
     let out = null;
     let error = null;
     try {
-      out = await proc.exec({ argv: config.verifyArgv, cwd: '.', timeoutMs: 30000, signal });
+      if (!verifyCommandUnchanged(config)) {
+        error = { code: 'VERIFY_UNTRUSTED', message: 'check command changed since it was approved; not run (restart jjh to review it)' };
+      } else {
+        out = await proc.exec({ argv: config.verifyArgv, cwd: '.', timeoutMs: 30000, signal });
+      }
     } catch (err) {
       error = { code: err?.code ?? 'VERIFY_ERROR', message: err?.message ?? String(err) };
     }

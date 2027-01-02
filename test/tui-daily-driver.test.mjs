@@ -384,7 +384,7 @@ test('config auto-detects a fast verify command from package.json / tsconfig', (
     '--silent',
     'typecheck',
   ]);
-  const cfg = Config.load({ workspaceRoot: ws, configPath: 'none', env: { ...process.env, JJH_AUTO_VERIFY: '' } });
+  const cfg = Config.load({ workspaceRoot: ws, configPath: 'none', trustProject: true, env: { ...process.env, JJH_AUTO_VERIFY: '' } });
   assert.equal(cfg.verifyArgv[0], process.platform === 'win32' ? 'npm.cmd' : 'npm');
   assert.ok(cfg.allowlist.includes(cfg.verifyArgv[0]), 'detected verifier is allowlisted');
 
@@ -422,6 +422,7 @@ test('config auto-detects a fast verify command from package.json / tsconfig', (
     provider: 'mock',
     workspaceRoot: ws,
     sessionPath: join(ws, 'auto.jsonl'),
+    trustProject: true,
     sessionDir: ws,
   });
   assert.ok(Array.isArray(runtime.config.verifyArgv), 'runtime config carries the detected verifier');

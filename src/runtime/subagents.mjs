@@ -402,6 +402,8 @@ export function createSubagentRunner({
             parentBudget: costBudget,
             workerId,
             verifyArgv,
+            // A worker inherits the approved command only while its checkout still matches it.
+            verifyDigest: verifyArgv && String(verifyArgv) === String(config.verifyArgv) ? config.verifyDigest : undefined,
             autoVerify: false,
             jjSnapshot: task.mode === 'edit',
             rollbackOnVerifyFail: task.mode === 'edit' && Boolean(verifyArgv),

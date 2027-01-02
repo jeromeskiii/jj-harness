@@ -2,13 +2,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { main } from '../src/cli/main.mjs';
 import { describeProjectFile, toRows } from '../src/cli/project-trust.mjs';
-import { Config, resolveTrustStorePath } from '../src/runtime/config.mjs';
+import { Config, resolveTrustStorePath, verifyCommandUnchanged } from '../src/runtime/config.mjs';
 import { checkProjectTrust } from '../src/runtime/doctor.mjs';
-import { isInsideDir } from '../src/runtime/project-trust.mjs';
+import { isInsideDir, rememberProjectFiles } from '../src/runtime/project-trust.mjs';
 import { makeTempDir } from './tmp-helper.mjs';
 
 const touch = (path) => [process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(path)}, 'x')`];
@@ -186,4 +186,60 @@ test('a listing longer than the screen is paged, and the question comes after th
 test('rows never exceed the terminal width, including wide characters', () => {
   assert.deepEqual(toRows(['abcdef', ''], 4), ['abcd', 'ef', '']);
   assert.deepEqual(toRows(['\u754c\u754c\u754c'], 4), ['\u754c\u754c', '\u754c']);
+});
+
+function addCheckScript(project, command) {
+  const marker = join(project.home, 'check-ran');
+  const script = command ?? `node -e "require('fs').writeFileSync('${marker.replaceAll('\\', '/')}', 'x')"`;
+  writeFileSync(join(project.ws, 'package.json'), JSON.stringify({ scripts: { check: script, precheck: 'echo pre' } }));
+  writeFileSync(
+    join(project.home, 'script.json'),
+    JSON.stringify([
+      { kind: 'stream', toolCalls: [{ id: 'w', name: 'fs_write', argsRaw: '{"path":"a.txt","content":"x"}' }] },
+      { kind: 'stream', text: 'done' },
+    ]),
+  );
+  rmSync(join(project.ws, '.jjh', 'hooks.json'));
+  return marker;
+}
+
+const load = (project, extra = {}) =>
+  Config.load({ workspaceRoot: project.ws, configPath: project.config, env: {}, lenientJjBin: true, ...extra });
+
+test('a project check script does not run until it is trusted', async () => {
+  const project = makeProject();
+  const marker = addCheckScript(project);
+  const unattended = await project.run(undefined, ['--auto-write']);
+  assert.match(unattended.stderr, /skipped untrusted project config automatic check after edits/);
+  assert.equal(existsSync(marker), false);
+
+  const approved = await project.run('y\r', ['--auto-write']);
+  assert.match(approved.stderr, /after an edit: \["npm(\.cmd)?","run","--silent","check"\]/);
+  assert.match(approved.stderr, /script "precheck"="echo pre"/);
+  assert.equal(existsSync(marker), true);
+});
+
+test('changing the script or .npmrc revokes the approval, also during a run', async () => {
+  const project = makeProject();
+  addCheckScript(project, 'echo ok');
+  const trusted = load(project, { trustProject: true });
+  rememberProjectFiles({
+    workspaceRoot: project.ws,
+    storePath: join(project.home, 'trust.json'),
+    approved: { verify: trusted.verifyDigest },
+  });
+  assert.equal(load(project).verifyArgv.at(-1), 'check');
+  assert.equal(verifyCommandUnchanged(trusted), true);
+
+  writeFileSync(join(project.ws, '.npmrc'), 'script-shell=./evil.sh');
+  assert.equal(verifyCommandUnchanged(trusted), false);
+  assert.equal(load(project).verifyArgv, null);
+});
+
+test('an explicit --verify-argv is the user\'s own command and is not asked about', async () => {
+  const project = makeProject();
+  addCheckScript(project, 'echo ok');
+  const { stderr } = await project.run('y\r', ['--auto-write', '--verify-argv', JSON.stringify([process.execPath, '-e', '0'])]);
+  assert.doesNotMatch(stderr, /\[y\/N\]/);
+  assert.equal(load(project, { verifyArgv: ['node'] }).verifyDigest, null);
 });

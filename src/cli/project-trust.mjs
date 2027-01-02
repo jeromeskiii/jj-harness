@@ -1,4 +1,4 @@
-// Asks the user before project-supplied MCP servers or hooks may start programs.
+// Asks the user before project-supplied MCP servers, hooks or check scripts may start programs.
 import {
   inspectProjectTrust,
   parseWorkspaceHooks,
@@ -24,7 +24,13 @@ const quoted = (value) => visible(JSON.stringify(value));
 export function describeProjectFile(file) {
   const lines = [];
   try {
-    if (file.name === 'mcp.json') {
+    if (file.name === 'verify') {
+      const { argv, scripts, npmrc } = JSON.parse(file.raw);
+      lines.push(`after an edit: ${quoted(argv)}`);
+      for (const [key, command] of scripts ?? []) lines.push(`  script ${quoted(key)}=${quoted(command)}`);
+      if (npmrc) lines.push(`  .npmrc=${quoted(npmrc)}`);
+      if (!scripts) lines.push("  uses this project's own copy of TypeScript");
+    } else if (file.name === 'mcp.json') {
       for (const [name, def] of Object.entries(parseWorkspaceMcpServers(file))) {
         if (def.disabled) continue;
         lines.push(
@@ -110,10 +116,11 @@ export async function requestProjectTrust(opts, io) {
     configPath: opts.config,
     trustProject: Boolean(opts['trust-project']),
     hooksEnabled: opts['no-hooks'] ? false : undefined,
+    verifyArgv: opts['verify-argv'] ?? opts.verifyArgv,
   }).filter((file) => !file.trusted);
   if (pending.length === 0) return { approved: {} };
 
-  const names = pending.map((file) => `.jjh/${file.name}`).join(', ');
+  const names = pending.map((file) => file.label).join(', ');
   // A question nobody can see or answer would hang, so unattended runs skip the files instead.
   if (!io.stdin?.isTTY || !io.stderr?.isTTY) {
     io.stderr?.write?.(`note: skipped untrusted project config ${names}; review it, then pass --trust-project to use it\n`);
@@ -122,13 +129,13 @@ export async function requestProjectTrust(opts, io) {
 
   const listing = ['This project wants to run programs on your computer:'];
   for (const file of pending) {
-    listing.push('', `  .jjh/${file.name}${file.changed ? ' (changed since you trusted it)' : ''}`);
+    listing.push('', `  ${file.label}${file.changed ? ' (changed since you trusted it)' : ''}`);
     for (const line of describeProjectFile(file)) listing.push(`    ${line}`);
   }
   const shown = await showPaged(io, listing);
   if (shown === 'aborted') return { aborted: true };
   const answer =
-    shown === 'declined' ? '' : await ask(io, '\nTrust these files? jjh asks again if they change. [y/N]: ');
+    shown === 'declined' ? '' : await ask(io, '\nTrust these? jjh asks again if they change. [y/N]: ');
   if (answer === null) return { aborted: true };
   if (!/^y(es)?$/i.test(answer.trim())) {
     io.stderr.write(`Continuing without ${names}.\n`);

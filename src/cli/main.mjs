@@ -132,7 +132,7 @@ const CLI_OPTIONS = [
   { name: 'skip-repair', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Skip crash-safe tool pairing repair on resume' },
   { name: 'no-seal', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Leave the session unsealed so it can be resumed' },
   { name: 'no-hooks', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Disable user lifecycle hooks (pre-tool, post-tool, on-stop)' },
-  { name: 'trust-project', kind: 'boolean', group: 'advanced', commands: [...TURN_COMMANDS, 'doctor'], help: 'Use .jjh/mcp.json and .jjh/hooks.json for this run without asking (they start programs)' },
+  { name: 'trust-project', kind: 'boolean', group: 'advanced', commands: [...TURN_COMMANDS, 'doctor'], help: 'Use this project\'s .jjh/mcp.json, .jjh/hooks.json and detected check script without asking (they start programs)' },
   { name: 'online', kind: 'boolean', group: 'advanced', commands: ['doctor'], help: 'doctor: validate the API key against the provider' },
   { name: 'out', kind: 'value', arg: '<file>', group: 'advanced', commands: ['scrub'], help: 'scrub: write the scrubbed session here' },
   { name: 'now', kind: 'value', arg: '<iso>', group: 'advanced', commands: ['scrub', 'sessions', 'memory'], help: 'Override the current time for scrub/sessions/memory' },

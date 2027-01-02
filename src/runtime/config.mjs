@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { RetentionPolicyError, resolveRetentionPolicy } from '../session/retention.mjs';
 import { emptyUserHooks, mergeUserHooks, validateUserHooks } from './user-hooks.mjs';
-import { inspectProjectFiles, isInsideDir } from './project-trust.mjs';
+import { contentDigest, inspectProjectFiles, isInsideDir } from './project-trust.mjs';
 import { parseMaxCostUsd, resolveModelPricing, validateModelPricing } from './cost.mjs';
 import { DEFAULT_SEATBELT_BIN } from './sandbox-seatbelt.mjs';
 
@@ -238,8 +238,71 @@ export function resolveTrustStorePath({ workspaceRoot = process.cwd(), configPat
   return custom && isInsideDir(dir, workspaceRoot) ? null : join(dir, 'trust.json');
 }
 
-export function inspectProjectTrust({ workspaceRoot = process.cwd(), configPath, env, trustProject, approvedProjectFiles, hooksEnabled } = {}) {
+function resolveAutoVerify(autoVerify, env) {
+  const raw = autoVerify ?? env.JJH_AUTO_VERIFY;
+  return !(raw === false || /^(off|0|false|no)$/i.test(String(raw ?? '')));
+}
+
+function readOptional(path) {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+// Everything in the repository that decides what the detected check command executes. `npm run`
+// also runs pre/post scripts, and `.npmrc` can replace the shell that runs them.
+function describeVerifyCommand(workspaceRoot, argv) {
+  if (argv[1] !== 'run') {
+    return JSON.stringify({ argv, compiler: readOptional(join(workspaceRoot, argv[1])) });
+  }
+  let scripts = {};
+  try {
+    scripts = JSON.parse(readFileSync(join(workspaceRoot, 'package.json'), 'utf8')).scripts ?? {};
+  } catch {
+    // A missing or broken package.json yields no scripts, which never matches an approval.
+  }
+  const name = argv.at(-1);
+  return JSON.stringify({
+    argv,
+    scripts: [`pre${name}`, name, `post${name}`].filter((key) => key in scripts).map((key) => [key, scripts[key]]),
+    npmrc: readOptional(join(workspaceRoot, '.npmrc')),
+  });
+}
+
+// The approved command can be edited after approval (including by the model), so re-read it.
+export function verifyCommandUnchanged({ workspaceRoot, verifyArgv, verifyDigest }) {
+  return !verifyDigest || contentDigest(describeVerifyCommand(workspaceRoot, verifyArgv)) === verifyDigest;
+}
+
+function detectedVerifyItem(workspaceRoot) {
+  const argv = detectVerifyArgv(workspaceRoot);
+  if (!argv) return [];
+  return [
+    {
+      name: 'verify',
+      label: 'automatic check after edits',
+      path: join(workspaceRoot, argv[1] === 'run' ? 'package.json' : argv[1]),
+      raw: describeVerifyCommand(workspaceRoot, argv),
+    },
+  ];
+}
+
+export function inspectProjectTrust({
+  workspaceRoot = process.cwd(),
+  configPath,
+  env,
+  trustProject,
+  approvedProjectFiles,
+  hooksEnabled,
+  verifyArgv,
+  autoVerify,
+} = {}) {
+  // An explicit verify command is the user's own, so only a detected one needs approval.
+  const detect = !verifyArgv && resolveAutoVerify(autoVerify, env ?? process.env);
   return inspectProjectFiles({
+    extra: detect ? detectedVerifyItem(workspaceRoot) : [],
     workspaceRoot,
     storePath: resolveTrustStorePath({ workspaceRoot, configPath, env }),
     trustAll: trustProject === true,
@@ -599,9 +662,9 @@ export class Config {
     // A user-supplied verification command is trusted config, not a model-generated tool call.
     // Add its argv[0] so the (model-facing) allowlist does not silently veto the verifier — which
     // would fail every verify and, with rollback enabled, could roll back otherwise-good edits.
-    const autoVerifyRaw = options.autoVerify ?? env.JJH_AUTO_VERIFY;
-    const autoVerify = !(autoVerifyRaw === false || /^(off|0|false|no)$/i.test(String(autoVerifyRaw ?? '')));
-    const verifyArgv = options.verifyArgv ?? (autoVerify ? detectVerifyArgv(workspaceRoot) : null);
+    const detected = options.verifyArgv ? undefined : trustedFile('verify');
+    const verifyArgv = options.verifyArgv ?? (detected ? JSON.parse(detected.raw).argv : null);
+    const verifyDigest = options.verifyDigest ?? detected?.digest ?? null;
     if (Array.isArray(verifyArgv) && typeof verifyArgv[0] === 'string' && verifyArgv[0]) {
       allowlist.push(verifyArgv[0]);
     }
@@ -700,6 +763,7 @@ export class Config {
       fallbackModels,
       maxContinuations: options.maxContinuations ?? 2,
       verifyArgv,
+      verifyDigest,
       jjSnapshot: Boolean(options.jjSnapshot || options.rollbackOnVerifyFail),
       rollbackOnVerifyFail: Boolean(options.rollbackOnVerifyFail),
       rollbackScope: options.rollbackScope === 'mutation' ? 'mutation' : 'turn',
@@ -715,7 +779,7 @@ export class Config {
       rtkTimeoutMs: options.rtkTimeoutMs ?? (Number(env.JJH_RTK_TIMEOUT_MS) || 2000),
       mcpServers,
       mcpEnv,
-      untrustedProjectFiles: projectFiles.filter((file) => !file.trusted).map((file) => `.jjh/${file.name}`),
+      untrustedProjectFiles: projectFiles.filter((file) => !file.trusted).map((file) => file.label),
       hooksEnabled,
       userHooks,
       userCommandsDir,

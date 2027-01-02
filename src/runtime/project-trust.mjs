@@ -1,10 +1,15 @@
-// Project trust: `.jjh/mcp.json` and `.jjh/hooks.json` come with the repository but start programs
-// on the host, so each file is ignored until the user has approved its exact content.
+// Project trust: `.jjh/mcp.json`, `.jjh/hooks.json` and the auto-detected check command come with
+// the repository but start programs on the host, so each is ignored until the user has approved its
+// exact content.
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 const PROJECT_FILES = Object.freeze(['mcp.json', 'hooks.json']);
+
+export function contentDigest(raw) {
+  return createHash('sha256').update(raw).digest('hex');
+}
 
 function canonicalPath(path) {
   try {
@@ -35,14 +40,14 @@ function readStore(storePath) {
  * Read every project file once and decide whether it may be used. Callers must parse the returned
  * `raw` rather than read the path again, so the content that runs is the content that was approved.
  */
-export function inspectProjectFiles({ workspaceRoot, storePath = null, trustAll = false, approved = {}, ignore = [] }) {
+export function inspectProjectFiles({ workspaceRoot, storePath = null, trustAll = false, approved = {}, ignore = [], extra = [] }) {
   let remembered = {};
   try {
     if (storePath) remembered = readStore(storePath)[canonicalPath(workspaceRoot)] ?? {};
   } catch {
     // An unreadable store must not grant trust.
   }
-  const files = [];
+  const candidates = [];
   for (const name of PROJECT_FILES) {
     if (ignore.includes(name)) continue;
     const path = join(workspaceRoot, '.jjh', name);
@@ -53,17 +58,17 @@ export function inspectProjectFiles({ workspaceRoot, storePath = null, trustAll 
       if (err.code === 'ENOENT' || err.code === 'ENOTDIR') continue;
       throw err;
     }
-    const digest = createHash('sha256').update(raw).digest('hex');
-    files.push({
-      name,
-      path,
-      raw,
-      digest,
-      trusted: trustAll || approved[name] === digest || remembered[name] === digest,
-      changed: typeof remembered[name] === 'string' && remembered[name] !== digest,
-    });
+    candidates.push({ name, label: `.jjh/${name}`, path, raw });
   }
-  return files;
+  return [...candidates, ...extra].map((item) => {
+    const digest = contentDigest(item.raw);
+    return {
+      ...item,
+      digest,
+      trusted: trustAll || approved[item.name] === digest || remembered[item.name] === digest,
+      changed: typeof remembered[item.name] === 'string' && remembered[item.name] !== digest,
+    };
+  });
 }
 
 export function rememberProjectFiles({ workspaceRoot, storePath, approved }) {
