@@ -210,14 +210,14 @@ function parseProjectFile(file, label) {
 }
 
 // Project-local MCP servers from `<workspace>/.jjh/mcp.json` (Claude-style `{ mcpServers: {...} }`).
-function parseWorkspaceMcpServers(file) {
+export function parseWorkspaceMcpServers(file) {
   if (!file) return {};
   const parsed = parseProjectFile(file, 'MCP');
   return validateMcpServers(parsed.mcpServers ?? parsed);
 }
 
 // Project-local lifecycle hooks from `<workspace>/.jjh/hooks.json`.
-function parseWorkspaceHooks(file) {
+export function parseWorkspaceHooks(file) {
   if (!file) return emptyUserHooks();
   const parsed = parseProjectFile(file, 'hooks');
   return validateUserHooks(parsed.hooks ?? parsed, (msg) => new ConfigError(msg));

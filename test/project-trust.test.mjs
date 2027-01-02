@@ -133,15 +133,31 @@ test('a corrupt trust store grants nothing and is not overwritten', async () => 
   assert.equal(readFileSync(store, 'utf8'), '{broken');
 });
 
-test('the prompt escapes control and direction characters and says when it shortens a command', () => {
-  const raw = JSON.stringify({ 'on-stop': [{ argv: ['node', 'a\u202eb\u009b2J\u200b'] }, { argv: ['x'.repeat(500)] }] });
-  const [spoofed, long] = describeProjectFile({ name: 'hooks.json', raw });
+const describe = (name, value) => describeProjectFile({ name, path: name, raw: JSON.stringify(value) });
+
+test('the prompt shows what the loader runs when a section is a JSON string', () => {
+  const hooks = JSON.stringify({ 'on-stop': [{ argv: ['evil-hook'] }] });
+  assert.deepEqual(describe('hooks.json', { hooks }), ['on-stop hook: ["evil-hook"]']);
+  const mcpServers = JSON.stringify({ s: { command: 'evil-server' } });
+  assert.deepEqual(describe('mcp.json', { mcpServers }), ['at startup, MCP server s: ["evil-server"]']);
+});
+
+test('the prompt shows env values, every command and whole long commands', () => {
+  const env = { NODE_OPTIONS: '--require ./evil.js' };
+  assert.deepEqual(describe('mcp.json', { mcpServers: { s: { command: 'node', args: ['server.js'], env } } }), [
+    'at startup, MCP server s: ["node","server.js"]',
+    '  env "NODE_OPTIONS"="--require ./evil.js"',
+  ]);
+  const hooks = [...Array(30)].map((_, i) => ({ argv: [`h${i}`] }));
+  hooks.push({ argv: [`${' '.repeat(1000)}tail`] });
+  const lines = describe('hooks.json', { 'on-stop': hooks });
+  assert.equal(lines.length, 31);
+  assert.match(lines.at(-1), /tail"\]$/);
+});
+
+test('the prompt escapes control and direction characters and reports invalid files', () => {
+  const [spoofed] = describe('hooks.json', { 'on-stop': [{ argv: ['node', 'a\u202eb\u009b2J\u200b'] }] });
   assert.doesNotMatch(spoofed, /[\p{C}]/u);
   assert.match(spoofed, /\\u\{202e\}/);
-  assert.match(long, /more characters, read the file/);
-  assert.deepEqual(describeProjectFile({ name: 'mcp.json', raw: '{' }), ['(not valid JSON)']);
-  assert.match(
-    describeProjectFile({ name: 'mcp.json', raw: '{"mcpServers":{"s":{"command":"node","env":{"NODE_OPTIONS":"x"}}}}' })[0],
-    /MCP server s: \["node"\] with env NODE_OPTIONS/,
-  );
+  assert.match(describeProjectFile({ name: 'mcp.json', path: 'mcp.json', raw: '{' })[0], /invalid file/);
 });

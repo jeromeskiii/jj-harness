@@ -1,5 +1,10 @@
 // Asks the user before project-supplied MCP servers or hooks may start programs.
-import { inspectProjectTrust, resolveTrustStorePath } from '../runtime/config.mjs';
+import {
+  inspectProjectTrust,
+  parseWorkspaceHooks,
+  parseWorkspaceMcpServers,
+  resolveTrustStorePath,
+} from '../runtime/config.mjs';
 import { rememberProjectFiles } from '../runtime/project-trust.mjs';
 
 const MAX_COMMAND_CHARS = 400;
@@ -11,43 +16,33 @@ function visible(text) {
   return String(text).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, (ch) => `\\u{${ch.codePointAt(0).toString(16)}}`);
 }
 
-function formatCommand(argv) {
-  const text = visible(JSON.stringify(argv));
-  const hidden = text.length - MAX_COMMAND_CHARS;
-  return hidden > 0 ? `${text.slice(0, MAX_COMMAND_CHARS)} … (${hidden} more characters, read the file)` : text;
-}
+const quoted = (value) => visible(JSON.stringify(value));
 
-// Lenient on purpose: strict validation happens only after the user trusts the file.
+// Built from the loader's own parsers: a separate reading of the file could hide what runs.
+// Nothing is shortened, because approval covers everything in the file.
 export function describeProjectFile(file) {
-  let parsed;
-  try {
-    parsed = JSON.parse(file.raw);
-  } catch {
-    return ['(not valid JSON)'];
-  }
   const lines = [];
-  if (file.name === 'mcp.json') {
-    for (const [name, def] of Object.entries(parsed?.mcpServers ?? parsed ?? {})) {
-      if (!def || def.disabled === true) continue;
-      const args = Array.isArray(def.args) ? def.args : [];
-      const env = Object.keys(def.env ?? {});
-      lines.push(
-        `at startup, MCP server ${visible(name)}: ${formatCommand([def.command, ...args])}` +
-          (def.cwd ? ` in ${visible(def.cwd)}` : '') +
-          (env.length ? ` with env ${visible(env.join(', '))}` : ''),
-      );
-    }
-  } else {
-    for (const [event, list] of Object.entries(parsed?.hooks ?? parsed ?? {})) {
-      for (const hook of Array.isArray(list) ? list : []) {
-        if (hook && hook.disabled !== true) lines.push(`${visible(event)} hook: ${formatCommand(hook.argv)}`);
+  try {
+    if (file.name === 'mcp.json') {
+      for (const [name, def] of Object.entries(parseWorkspaceMcpServers(file))) {
+        if (def.disabled) continue;
+        lines.push(
+          `at startup, MCP server ${visible(name)}: ${quoted([def.command, ...(def.args ?? [])])}` +
+            (def.cwd ? ` in ${quoted(def.cwd)}` : ''),
+        );
+        for (const [key, value] of Object.entries(def.env ?? {})) lines.push(`  env ${quoted(key)}=${quoted(value)}`);
+      }
+    } else {
+      for (const [event, hooks] of Object.entries(parseWorkspaceHooks(file))) {
+        for (const hook of hooks) {
+          if (!hook.disabled) lines.push(`${event} hook: ${quoted(hook.argv)}`);
+        }
       }
     }
+  } catch (err) {
+    return [`(invalid file, jjh will refuse to load it: ${visible(err.message)})`];
   }
-  if (lines.length === 0) return ['(no active commands)'];
-  return lines.length > MAX_COMMANDS
-    ? [...lines.slice(0, MAX_COMMANDS), `… and ${lines.length - MAX_COMMANDS} more, read the file`]
-    : lines;
+  return lines.length > 0 ? lines : ['(no active commands)'];
 }
 
 // Resolves to the typed answer, '' at end of input, or null on Ctrl+C.
