@@ -267,7 +267,7 @@ test('jjh tui: approval prompt gates a write, y approves, and the turn finishes'
   const output = new FakeOutput(110, 30);
   const running = main(
     ['tui', '--provider', 'mock', '--script', script, '--workspace', ws, '--session', session],
-    { stdin: input, stdout: output, stderr: { write() {} } },
+    { env: UNICODE_IO_ENV, stdin: input, stdout: output, stderr: { write() {} } },
   );
 
   await waitFor(() => output.chunks.length > 0, 'first frame');
