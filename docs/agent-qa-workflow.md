@@ -132,7 +132,6 @@ Every report includes:
 - Do not treat a dry run, a partial run or a stopped run as a verdict.
 - Review screenshots and recordings for on-screen secrets before sharing them.
 - Do not retry a refused authoring value unchanged.
-- Do not use the scaffolded example suite as a release gate. The separate `tests/examples/komazon-cart-total-bug.yaml` test contains a deliberate cart-total failure; `suites/examples.suite.yaml` does not include it.
 
 ## Appendix: baseline check (agent-qa 0.3.1)
 

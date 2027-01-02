@@ -6,7 +6,7 @@ Work in the jj-harness repository (`/Users/ohmskiii/Builds/Harnesses/harnesses/j
 
 ## Task
 
-Inspect `mcp-server/src/jjh-adapter.ts`, `mcp-server/tsconfig.jjh.json`, and `test/mcp-server.test.mjs`. Verify the local STDIO adapter exposes exploration only, discovers actual built-ins, rejects path escapes, and handles bounded searches. Preserve the separate upstream explorer. Build only the adapter as required for its tests; generated `dist/` is ignored.
+Inspect `mcp-server/src/jjh-adapter.ts`, `mcp-server/tsconfig.jjh.json`, and `test/mcp-server.test.mjs`. Verify the local STDIO adapter exposes exploration only, discovers actual built-ins, rejects path escapes, and handles bounded searches. The legacy generic explorer has been retired; keep the package focused on the maintained adapter. Build only the adapter as required for its tests; generated `dist/` is ignored.
 
 ## Validation
 

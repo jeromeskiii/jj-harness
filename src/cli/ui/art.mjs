@@ -1,4 +1,4 @@
-// The framed-hand artwork from assets/logo.svg as 44x14 braille cells.
+// The framed-hand artwork from the project logo as 44x14 braille cells.
 export const HAND_ART = [
   '⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢰⣖⣀⣀⣀⣀⣀⠀⠀⠀⠸⣇⡖⠁⢀⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀',
   '⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠁⠙⠛⢿⣷⠈⠳⢤⣰⠴⢒⡶⡴⣆⠀⠀⠀⠀⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀',

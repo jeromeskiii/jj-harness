@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const dist = join(root, 'dist');
 const bla = join(root, 'node_modules', '.bin', process.platform === 'win32' ? 'bla.cmd' : 'bla');
+const maxArtifacts = 256;
 
 if (!existsSync(bla)) {
   console.error('build-dist: bla-agents is not installed. Run `npm install` first.');
@@ -19,7 +20,10 @@ if (!existsSync(bla)) {
 rmSync(dist, { recursive: true, force: true });
 
 // stdout is captured: bla's --json report must not pollute `npm pack --silent`.
-const res = spawnSync(bla, ['harden', 'src', '--self-seal', '--intensity', 'bankrupt', '--output', 'dist', '--json'], {
+const res = spawnSync(bla, [
+  'harden', 'src', '--self-seal', '--intensity', 'balanced',
+  '--max-artifacts', String(maxArtifacts), '--output', 'dist', '--json',
+], {
   cwd: root,
   encoding: 'utf8',
   maxBuffer: 64 * 1024 * 1024,
@@ -29,6 +33,18 @@ if (res.status !== 0) {
   console.error(res.stderr);
   console.error(`build-dist: bla harden failed (exit ${res.status})`);
   process.exit(res.status ?? 1);
+}
+
+let report;
+try {
+  report = JSON.parse(res.stdout.trim());
+} catch (error) {
+  console.error(`build-dist: invalid BLA JSON report: ${error.message}`);
+  process.exit(1);
+}
+if (report.overallSuccess !== true || report.failedCount !== 0 || report.truncated === true) {
+  console.error(`build-dist: incomplete BLA report (hardened=${report.hardenedCount ?? 0}, failed=${report.failedCount ?? 0}, truncated=${Boolean(report.truncated)})`);
+  process.exit(1);
 }
 
 // Build metadata: absolute build-machine paths don't belong in the published package.

@@ -64,13 +64,6 @@ registry:
     #   app:
     #     path: app-bundles/example.apk
     #   device: android-emulator-pixel-8-15 # its tests run here unless a suite or test sets use.device
-    komazon:
-      platform: web
-      url: https://playground.vostride.dev/shop/
-    komazon-cart-total-bug:
-      platform: web
-      url: https://playground.vostride.dev/shop/?bug=cart-total
-
 # Plugins agent-qa loads, each a named entry (none needed for the Venice
 # openai-compatible LLM config; add the subscription plugin back only if you
 # switch registry.llms to a subscription provider such as claude-code).

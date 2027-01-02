@@ -14,6 +14,12 @@ scrubbed.jsonl
 # local agent tooling state
 .commandcode/
 
+# beads runtime state and lock files
+.beads/
+.beads*.lock
+runtime/**/*.lock
+runtime/*.lock
+
 # node
 node_modules/
 npm-debug.log*

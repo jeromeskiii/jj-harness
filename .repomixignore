@@ -1,0 +1,9 @@
+# Local runtime state and generated indexes
+.beads/
+.beads*.lock
+runtime/**/*.lock
+runtime/*.lock
+repomix-output.xml
+
+# Large generated third-party Blood signature indexes
+.agents/skills/blood/*.sig

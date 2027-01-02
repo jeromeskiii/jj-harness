@@ -1,4 +1,4 @@
 .mcpregistry_*
 src/
-tsconfig.json
+tsconfig*.json
 *.ts.new

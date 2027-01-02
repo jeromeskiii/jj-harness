@@ -1,12 +1,13 @@
-# jj-harness MCP integration tests — TDD RED evidence (scratch)
+# jj-harness MCP integration tests — historical RED evidence
 
 > Later implementation note: this document preserves the original RED-phase
 > observations below. The adapter now exists; its correct compiled filename is
 > `jjh-adapter.js`, and the focused tests also cover the explorer's path checks.
 > Follow `mcp-server/README.md` for current build instructions.
 
-Status date: 2026-12-22. This file records the failing-contract phase of the local
-read-only MCP integration described in `docs/jjh-mcp-integration.md`.
+Status date: 2026-12-22. This file preserves the failing-contract phase of the
+local read-only MCP integration. The adapter is now implemented; the legacy
+generic explorer was subsequently retired.
 
 ## Files added by this phase
 
@@ -17,9 +18,9 @@ read-only MCP integration described in `docs/jjh-mcp-integration.md`.
   `module/moduleResolution: NodeNext`, `strict`.
 - This scratch evidence doc.
 
-No other files were modified. `mcp-server/package.json` / `package-lock.json` are
-deliberately untouched (parent will update dependencies). The upstream Claude Code
-explorer (`mcp-server/src/server.ts`, `index.ts`, `http.ts`) is untouched.
+At that stage, `mcp-server/package.json` / `package-lock.json` were deliberately
+untouched because the parent task owned dependency updates. The current package
+contains only the maintained STDIO adapter.
 
 ## Expected implementation (not yet written)
 

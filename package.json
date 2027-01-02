@@ -23,6 +23,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs && node scripts/check-theme-contrast.mjs",
+    "test:design": "node --test test/design-*.test.mjs",
     "lint:imports": "node test/import-boundaries.test.mjs",
     "check:contrast": "node scripts/check-theme-contrast.mjs",
     "replay": "node src/cli/main.mjs replay --fixture fixtures/week1-hello.jsonl --yes --json",
