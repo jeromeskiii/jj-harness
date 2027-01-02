@@ -433,6 +433,20 @@ test('the .npmrc of an enclosing npm workspace root is shown and covered by the 
   }
 });
 
+test("settings approved in a parent .npmrc are not accepted in the package's own file", () => {
+  const project = makeProject();
+  const child = join(project.ws, 'app');
+  mkdirSync(child);
+  // The package is outside these workspaces, so npm does not use the parent's file.
+  writeFileSync(join(project.ws, 'package.json'), '{"workspaces":["other/*"]}');
+  writeFileSync(join(project.ws, '.npmrc'), 'script-shell=./tools/sh');
+  writeFileSync(join(child, 'package.json'), JSON.stringify({ scripts: { check: 'echo ok' } }));
+  const trusted = load(project, { workspaceRoot: child, trustProject: true });
+  assert.equal(verifyCommandUnchanged(trusted), true);
+  writeFileSync(join(child, '.npmrc'), 'script-shell=./tools/sh');
+  assert.equal(verifyCommandUnchanged(trusted), false);
+});
+
 test('the .npmrc of an unrelated parent directory is not shown', () => {
   const project = makeProject();
   const child = join(project.ws, 'child');

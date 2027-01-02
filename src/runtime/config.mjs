@@ -271,12 +271,14 @@ function describeVerifyCommand(workspaceRoot, argv) {
 }
 
 // What later runs are compared with. It holds digests, so `.npmrc` tokens stay out of the config.
+// Each digest includes the file's name: npm ignores some of the parent files listed, so the same text
+// copied into the package's own file could start a program that did not run before.
 function createVerifyApproval(raw) {
   const { npmrc = [], ...command } = JSON.parse(raw);
   return {
     argv: command.argv,
     command: contentDigest(JSON.stringify(command)),
-    npmrc: npmrc.map(([, text]) => contentDigest(text)),
+    npmrc: npmrc.map(([name, text]) => contentDigest(`${name}\0${text}`)),
   };
 }
 
