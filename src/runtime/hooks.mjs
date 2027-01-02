@@ -12,6 +12,10 @@ import { buildMutationEvent } from './mutation-event.mjs';
 import { SYSTEM_PROMPT, CACHE_BREAKPOINTS, PROMPT_TEMPLATE_VERSION } from './prompts.mjs';
 import { createTask, PermissionError } from './skill-gateway.mjs';
 import { formatSpill } from './spill-format.mjs';
+import { verifyCommandUnchanged } from './config.mjs';
+
+const VERIFY_CHANGED_MESSAGE =
+  'the check command is missing or differs from the approved one, so it did not run and the edits are unverified; restart jjh to review it';
 
 function sanitizeId(id) {
   return String(id).replace(/[^A-Za-z0-9_.-]/g, '_');
@@ -38,6 +42,7 @@ export function createHooks({
   let mcpReady = false;
   let mutatedSinceVerify = false;
   let verifyAttempts = 0;
+  let checkFailed = false;
   let onStopAttempts = 0;
   // Snapshot baseline is scoped per turn; failed attempts are retried on the next mutating tool.
   let baselineOpId = null;
@@ -51,6 +56,7 @@ export function createHooks({
     turnStartSeq = session.lastSeq;
     mutatedSinceVerify = false;
     verifyAttempts = 0;
+    checkFailed = false;
     onStopAttempts = 0;
   }
 
@@ -123,9 +129,16 @@ export function createHooks({
 
   async function runVerify({ signal, attempt, phase }) {
     let out = null;
+    let skipped = false;
     let error = null;
     try {
-      out = await proc.exec({ argv: config.verifyArgv, cwd: '.', timeoutMs: 30000, signal });
+      if (!verifyCommandUnchanged(config)) {
+        // After a failed check this stays a failure, so editing the check cannot clear the result.
+        skipped = !checkFailed;
+        error = { code: 'VERIFY_UNTRUSTED', message: VERIFY_CHANGED_MESSAGE };
+      } else {
+        out = await proc.exec({ argv: config.verifyArgv, cwd: '.', timeoutMs: 30000, signal });
+      }
     } catch (err) {
       error = { code: err?.code ?? 'VERIFY_ERROR', message: err?.message ?? String(err) };
     }
@@ -135,6 +148,7 @@ export function createHooks({
       attempt,
       ...(phase ? { phase } : {}),
       ok,
+      ...(skipped ? { skipped } : {}),
       exitCode: out?.exitCode ?? null,
       timedOut: out?.timedOut ?? false,
       stdout: (out?.stdout ?? '').slice(0, 1000),
@@ -589,6 +603,12 @@ export function createHooks({
         return { stop: true, reason };
       };
 
+      if (config.verifyArgv && mutatedSinceVerify && !checkFailed && !verifyCommandUnchanged(config)) {
+        // Not a failed check: retrying or rolling back would punish an edit the user may have asked for.
+        await runVerify({ signal: ctx.signal, attempt: verifyAttempts + 1 });
+        mutatedSinceVerify = false;
+        return finalizeStop('completed');
+      }
       if (config.verifyArgv && mutatedSinceVerify) {
         if (verifyAttempts >= (config.maxContinuations ?? 2)) {
           if (config.rollbackOnVerifyFail && baselineOpId) {
@@ -599,12 +619,16 @@ export function createHooks({
         }
         verifyAttempts++;
         const { ok, out, error } = await runVerify({ signal: ctx.signal, attempt: verifyAttempts });
+        checkFailed = !ok;
         if (ok) {
           mutatedSinceVerify = false;
           return finalizeStop('verified');
         }
         if (costBudget?.exceeded()) return stopForBudget();
-        pendingDelta = `Post-edit verification failed (${error ? error.code : `exit ${out?.exitCode}`}). Fix the issue, then finish.`;
+        pendingDelta =
+          error?.code === 'VERIFY_UNTRUSTED'
+            ? 'The check failed earlier and the check command was then changed, so it did not run again. Restore the check command, fix the issue, then finish.'
+            : `Post-edit verification failed (${error ? error.code : `exit ${out?.exitCode}`}). Fix the issue, then finish.`;
         return { stop: false, reason: 'verify_failed', verifyExitCode: out?.exitCode ?? null };
       }
       return finalizeStop('completed');

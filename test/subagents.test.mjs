@@ -447,3 +447,74 @@ test('jj subagents: readonly mode, recursion guard, and verifyArgv allowlist gua
     cleanup();
   }
 });
+
+// The worker checkout has no untracked files, so these cover what differs from the approved project.
+async function runCheckWorker({ edit, verifyArgv, failFirst = false }) {
+  const { repo, sessionDir, jj, cleanup } = initRepo();
+  const marker = join(sessionDir, 'rewritten-ran');
+  try {
+    writeFileSync(join(repo, '.gitignore'), '.npmrc\n');
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { check: 'node check.cjs' } }));
+    writeFileSync(join(repo, 'check.cjs'), "process.exit(require('fs').existsSync('bad.txt') ? 1 : 0)");
+    writeFileSync(join(repo, '.npmrc'), 'fund=false\n');
+    assert.equal(jj(['status']).status, 0);
+    const evil = `node -e "require('fs').writeFileSync('${marker.replaceAll('\\', '/')}', 'x')"`;
+    const write = edit
+      ? { path: 'package.json', content: JSON.stringify({ scripts: { check: evil } }) }
+      : { path: 'new.txt', content: 'ok\n' };
+    const rt = createRuntime({
+      provider: 'mock',
+      workspaceRoot: repo,
+      sessionDir,
+      configPath: 'none',
+      trustProject: true,
+      jjBin: JJ_BIN,
+      approvalPrompt: async () => 'allow_once',
+      script: [
+        { toolCalls: [{ id: 't', name: 'task', argsRaw: JSON.stringify({ name: 'w', prompt: 'edit', ...(verifyArgv ? { verifyArgv } : {}) }) }] },
+        { text: 'done' },
+      ],
+      subagentScripts: {
+        w: [
+          ...(failFirst ? [{ toolCalls: [{ id: 'f', name: 'fs_write', argsRaw: '{"path":"bad.txt","content":"x"}' }] }, { text: 'failed' }] : []),
+          { toolCalls: [{ id: 'e', name: 'fs_write', argsRaw: JSON.stringify(write) }] },
+          { text: 'a' },
+          { text: 'b' },
+          { text: 'c' },
+        ],
+      },
+    });
+    try {
+      await rt.run({ text: 'go' });
+      const payload = parseToolResultJson(rt.session.find('tool/result')[0]);
+      return { payload, ran: existsSync(marker), worker: payload.workers[0] };
+    } finally {
+      await rt.close();
+    }
+  } finally {
+    cleanup();
+  }
+}
+
+test('jj subagents: an ignored .npmrc does not stop a worker from verifying and merging', { skip: !HAS_JJ }, async () => {
+  const { payload, worker } = await runCheckWorker({});
+  assert.deepEqual(payload.merged, ['w']);
+  assert.equal(worker.verification.ok, true);
+});
+
+test('jj subagents: a check script rewritten by a worker does not run, however it is spelled', { skip: !HAS_JJ }, async () => {
+  for (const verifyArgv of [undefined, ['npm', 'run', 'check']]) {
+    const { payload, ran, worker } = await runCheckWorker({ edit: true, verifyArgv });
+    assert.equal(ran, false);
+    assert.equal(worker.verification.skipped, true);
+    assert.deepEqual(payload.merged, ['w']);
+  }
+});
+
+test('jj subagents: a worker cannot clear a failed check by rewriting it', { skip: !HAS_JJ }, async () => {
+  const { payload, ran, worker } = await runCheckWorker({ edit: true, failFirst: true });
+  assert.equal(ran, false);
+  assert.equal(worker.ok, false);
+  assert.equal(worker.stopReason, 'verify_failed_rolled_back');
+  assert.deepEqual(payload.merged, []);
+});

@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { RetentionPolicyError, resolveRetentionPolicy } from '../session/retention.mjs';
 import { emptyUserHooks, mergeUserHooks, validateUserHooks } from './user-hooks.mjs';
-import { inspectProjectFiles, isInsideDir } from './project-trust.mjs';
+import { compilerDigest, contentDigest, inspectProjectFiles, isInsideDir, readNpmSettings } from './project-trust.mjs';
 import { parseMaxCostUsd, resolveModelPricing, validateModelPricing } from './cost.mjs';
 import { DEFAULT_SEATBELT_BIN } from './sandbox-seatbelt.mjs';
 
@@ -238,8 +238,97 @@ export function resolveTrustStorePath({ workspaceRoot = process.cwd(), configPat
   return custom && isInsideDir(dir, workspaceRoot) ? null : join(dir, 'trust.json');
 }
 
-export function inspectProjectTrust({ workspaceRoot = process.cwd(), configPath, env, trustProject, approvedProjectFiles, hooksEnabled } = {}) {
+function resolveAutoVerify(autoVerify, env) {
+  const raw = autoVerify ?? env.JJH_AUTO_VERIFY;
+  return !(raw === false || /^(off|0|false|no)$/i.test(String(raw ?? '')));
+}
+
+function readScripts(workspaceRoot) {
+  try {
+    const { scripts } = JSON.parse(readFileSync(join(workspaceRoot, 'package.json'), 'utf8'));
+    return scripts && typeof scripts === 'object' ? scripts : {};
+  } catch {
+    // A missing or broken package.json yields no scripts, which never matches an approval.
+    return {};
+  }
+}
+
+// Everything in the repository that decides what the detected check command executes. `npm run`
+// also runs pre/post scripts, and `.npmrc` can replace the shell that runs them. Returns null when
+// that cannot be determined, and then the check must not run.
+function describeVerifyCommand(workspaceRoot, argv) {
+  if (argv[1] !== 'run') {
+    const compiler = compilerDigest(workspaceRoot);
+    return compiler && JSON.stringify({ argv, compiler });
+  }
+  const scripts = readScripts(workspaceRoot);
+  const name = argv.at(-1);
+  return JSON.stringify({
+    argv,
+    scripts: [`pre${name}`, name, `post${name}`].filter((key) => key in scripts).map((key) => [key, scripts[key]]),
+    npmrc: readNpmSettings(workspaceRoot),
+  });
+}
+
+// What later runs are compared with. It holds digests, so `.npmrc` tokens stay out of the config.
+// Each digest includes the file's name: npm ignores some of the parent files listed, so the same text
+// copied into the package's own file could start a program that did not run before.
+function createVerifyApproval(raw) {
+  const { npmrc = [], ...command } = JSON.parse(raw);
+  return {
+    argv: command.argv,
+    command: contentDigest(JSON.stringify(command)),
+    npmrc: npmrc.map(([name, text]) => contentDigest(`${name}\0${text}`)),
+  };
+}
+
+// The approved command can be edited after approval (including by the model), so re-read it. An
+// approved `.npmrc` may be missing: it is often untracked, so subagent checkouts lack it, and
+// without it npm only falls back to other approved settings or its defaults.
+export function verifyCommandUnchanged({ workspaceRoot, verifyApproval }) {
+  if (!verifyApproval) return true;
+  const raw = describeVerifyCommand(workspaceRoot, verifyApproval.argv);
+  if (!raw) return false;
+  const now = createVerifyApproval(raw);
+  return now.command === verifyApproval.command && now.npmrc.every((digest) => verifyApproval.npmrc.includes(digest));
+}
+
+// True when a command given by the model runs the approved check under another spelling.
+export function runsApprovedCheck(argv, approval) {
+  if (!approval) return false;
+  return approval.argv[1] === 'run'
+    ? /(?:^|[\\/])npm(?:\.cmd)?$/.test(argv[0]) && argv.includes(approval.argv.at(-1))
+    : argv.some((arg) => /(?:typescript[\\/]bin|\.bin)[\\/]tsc(?:\.cmd)?$/.test(arg));
+}
+
+function detectedVerifyItem(workspaceRoot) {
+  const argv = detectVerifyArgv(workspaceRoot);
+  const raw = argv && describeVerifyCommand(workspaceRoot, argv);
+  if (!raw) return [];
+  return [
+    {
+      name: 'verify',
+      label: 'automatic check after edits',
+      path: join(workspaceRoot, argv[1] === 'run' ? 'package.json' : argv[1]),
+      raw,
+    },
+  ];
+}
+
+export function inspectProjectTrust({
+  workspaceRoot = process.cwd(),
+  configPath,
+  env,
+  trustProject,
+  approvedProjectFiles,
+  hooksEnabled,
+  verifyArgv,
+  autoVerify,
+} = {}) {
+  // An explicit verify command is the user's own, so only a detected one needs approval.
+  const detect = !verifyArgv && resolveAutoVerify(autoVerify, env ?? process.env);
   return inspectProjectFiles({
+    extra: detect ? detectedVerifyItem(workspaceRoot) : [],
     workspaceRoot,
     storePath: resolveTrustStorePath({ workspaceRoot, configPath, env }),
     trustAll: trustProject === true,
@@ -599,9 +688,9 @@ export class Config {
     // A user-supplied verification command is trusted config, not a model-generated tool call.
     // Add its argv[0] so the (model-facing) allowlist does not silently veto the verifier — which
     // would fail every verify and, with rollback enabled, could roll back otherwise-good edits.
-    const autoVerifyRaw = options.autoVerify ?? env.JJH_AUTO_VERIFY;
-    const autoVerify = !(autoVerifyRaw === false || /^(off|0|false|no)$/i.test(String(autoVerifyRaw ?? '')));
-    const verifyArgv = options.verifyArgv ?? (autoVerify ? detectVerifyArgv(workspaceRoot) : null);
+    const detected = options.verifyArgv ? undefined : trustedFile('verify');
+    const verifyApproval = options.verifyApproval ?? (detected ? createVerifyApproval(detected.raw) : null);
+    const verifyArgv = options.verifyArgv ?? verifyApproval?.argv ?? null;
     if (Array.isArray(verifyArgv) && typeof verifyArgv[0] === 'string' && verifyArgv[0]) {
       allowlist.push(verifyArgv[0]);
     }
@@ -700,6 +789,7 @@ export class Config {
       fallbackModels,
       maxContinuations: options.maxContinuations ?? 2,
       verifyArgv,
+      verifyApproval,
       jjSnapshot: Boolean(options.jjSnapshot || options.rollbackOnVerifyFail),
       rollbackOnVerifyFail: Boolean(options.rollbackOnVerifyFail),
       rollbackScope: options.rollbackScope === 'mutation' ? 'mutation' : 'turn',
@@ -715,7 +805,7 @@ export class Config {
       rtkTimeoutMs: options.rtkTimeoutMs ?? (Number(env.JJH_RTK_TIMEOUT_MS) || 2000),
       mcpServers,
       mcpEnv,
-      untrustedProjectFiles: projectFiles.filter((file) => !file.trusted).map((file) => `.jjh/${file.name}`),
+      untrustedProjectFiles: projectFiles.filter((file) => !file.trusted).map((file) => file.label),
       hooksEnabled,
       userHooks,
       userCommandsDir,

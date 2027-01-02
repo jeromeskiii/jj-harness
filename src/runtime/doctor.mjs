@@ -169,7 +169,7 @@ export function checkHooks(config) {
 
 export function checkProjectTrust(config) {
   const files = config.untrustedProjectFiles ?? [];
-  if (files.length === 0) return skip('trust', 'no untrusted project config');
+  if (files.length === 0) return skip('trust', 'nothing from this project is waiting for trust');
   return warn('trust', `ignored until trusted: ${files.join(', ')} (start jjh here to review, or pass --trust-project)`);
 }
 

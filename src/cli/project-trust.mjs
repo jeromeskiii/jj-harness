@@ -1,4 +1,4 @@
-// Asks the user before project-supplied MCP servers or hooks may start programs.
+// Asks the user before project-supplied MCP servers, hooks or check scripts may start programs.
 import {
   inspectProjectTrust,
   loadUserConfig,
@@ -38,19 +38,53 @@ function describeServer(name, def, overrides) {
   ];
 }
 
+// Hides only values that npm cannot use to start a program. Names must match exactly: npm ends a
+// name at `#` or `;`, so a loose match on `script-shell#key=./x` would hide the program that runs.
+// Login details in a URL stay visible if anything in them could end the host name early, so the
+// host shown is always the host used.
+function maskSecret(line) {
+  return line
+    .replace(/^(\s*(?:\/\/[^\s=#;"']*:)?(?:_auth|_authToken|_password|key)\s*=).*$/s, '$1<hidden>')
+    .replace(
+      /^(\s*(?:(?:@[^\s=#;"']+:)?registry|proxy|https?-proxy)\s*=\s*["']?\w+:\/\/)(?:(?!\$\{)[^\s/?#;\\])*@/,
+      '$1<hidden>@',
+    );
+}
+
+// Comment lines are left out: npm ignores them, and they can hold old tokens.
+function describeNpmSettings([name, text]) {
+  return text
+    .split(/[\r\n]+/)
+    .filter((line) => !/^\s*(?:[;#]|$)/.test(line))
+    .map((line) => `  ${visible(name)} ${quoted(maskSecret(line))}`);
+}
+
+function describeVerify(file) {
+  const { argv, scripts, npmrc = [] } = JSON.parse(file.raw);
+  return [
+    `after an edit: ${quoted(argv)}`,
+    ...(scripts ?? []).map(([key, command]) => `  script ${quoted(key)}=${quoted(command)}`),
+    ...npmrc.flatMap(describeNpmSettings),
+    ...(scripts ? [] : ["  uses this project's own copy of TypeScript"]),
+  ];
+}
+
 // Built from the loader's own parsers: a separate reading of the file could hide what runs.
 // Nothing is shortened, because approval covers everything in the file.
 export function describeProjectFile(file, { userServers = {} } = {}) {
   let lines;
   try {
-    lines =
-      file.name === 'mcp.json'
-        ? Object.entries(parseWorkspaceMcpServers(file)).flatMap(([name, def]) =>
-            describeServer(name, def, Object.hasOwn(userServers, name)),
-          )
-        : Object.entries(parseWorkspaceHooks(file)).flatMap(([event, hooks]) =>
-            hooks.filter((hook) => !hook.disabled).flatMap((hook) => describeHook(event, hook)),
-          );
+    if (file.name === 'verify') {
+      lines = describeVerify(file);
+    } else if (file.name === 'mcp.json') {
+      lines = Object.entries(parseWorkspaceMcpServers(file)).flatMap(([name, def]) =>
+        describeServer(name, def, Object.hasOwn(userServers, name)),
+      );
+    } else {
+      lines = Object.entries(parseWorkspaceHooks(file)).flatMap(([event, hooks]) =>
+        hooks.filter((hook) => !hook.disabled).flatMap((hook) => describeHook(event, hook)),
+      );
+    }
   } catch (err) {
     return [`(invalid file, jjh will refuse to load it: ${visible(err.message)})`];
   }
@@ -110,10 +144,11 @@ export async function requestProjectTrust(opts, io) {
     configPath: opts.config,
     trustProject: Boolean(opts['trust-project']),
     hooksEnabled: opts['no-hooks'] ? false : undefined,
+    verifyArgv: opts['verify-argv'] ?? opts.verifyArgv,
   }).filter((file) => !file.trusted);
   if (pending.length === 0) return { approved: {} };
 
-  const names = pending.map((file) => `.jjh/${file.name}`).join(', ');
+  const names = pending.map((file) => file.label).join(', ');
   // A question nobody can see or answer would hang, so unattended runs skip the files instead.
   if (!io.stdin?.isTTY || !io.stderr?.isTTY) {
     io.stderr?.write?.(`note: skipped untrusted project config ${names}; review it, then pass --trust-project to use it\n`);
@@ -123,13 +158,13 @@ export async function requestProjectTrust(opts, io) {
   const userServers = loadUserConfig({ configPath: opts.config }).mcpServers;
   const listing = ['This project wants to run programs on your computer:'];
   for (const file of pending) {
-    listing.push('', `  .jjh/${file.name}${file.changed ? ' (changed since you trusted it)' : ''}`);
+    listing.push('', `  ${file.label}${file.changed ? ' (changed since you trusted it)' : ''}`);
     for (const line of describeProjectFile(file, { userServers })) listing.push(`    ${line}`);
   }
   const shown = await showPaged(io, listing);
   if (shown === 'aborted') return { aborted: true };
   const answer =
-    shown === 'declined' ? '' : await ask(io, '\nTrust these files? jjh asks again if they change. [y/N]: ');
+    shown === 'declined' ? '' : await ask(io, '\nTrust these? jjh asks again if they change. [y/N]: ');
   if (answer === null) return { aborted: true };
   if (!/^y(es)?$/i.test(answer.trim())) {
     io.stderr.write(`Continuing without ${names}.\n`);

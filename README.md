@@ -184,14 +184,20 @@ Extend `jjh` per project (or globally in `~/.jjh/`) without modifying source cod
 
 ## Project trust
 
-`.jjh/hooks.json` and `.jjh/mcp.json` arrive with a cloned repository and start programs on your computer, so `jjh` ignores each file until you trust it.
+`.jjh/hooks.json` and `.jjh/mcp.json` arrive with a cloned repository and start programs on your computer, so `jjh` ignores each file until you trust it. The same applies to a check script it would detect and run after edits.
 
 - **In a terminal**, `jjh` lists the commands and asks before it starts. The default answer is no. A list longer than the screen is shown one page at a time, and the question comes after the last page. Your approval is saved in `trust.json` beside your user config (`~/.jjh/trust.json`) for that directory and that exact file content, so a changed file asks again. With `--config none`, approval lasts for one run.
 - **Without a terminal** (pipes, CI), the files are skipped with a note on stderr. Pass `--trust-project` to use them for that run. `--yes` and `--permission-mode bypass` do not grant trust.
 - To revoke trust, delete the directory's entry from `trust.json`. `jjh doctor` lists the files that are being ignored.
 - `task` subagents do not start project MCP servers, trusted or not.
 - A skipped `pre-tool` hook does not block anything and the run still exits 0. If CI depends on a guard hook, pass `--trust-project`.
-- **Limits:** approval covers the two files, not the scripts they call. If a trusted hook runs `scripts/check.mjs`, later changes to that script do not ask again. Hooks and servers in your own user config are always used. Trust also does not cover automatic verification, which can run a project's `typecheck` or `check` npm script after an edit; set `JJH_AUTO_VERIFY=off` to disable it.
+- **Limits:** approval covers the two files, not the scripts they call. If a trusted hook runs `scripts/check.mjs`, later changes to that script do not ask again. Hooks and servers in your own user config are always used. The automatic check is covered too (next point).
+- **Automatic check after edits.** A detected `typecheck` or `check` script, or the project's own TypeScript compiler, needs the same approval.
+  - For a script, approval covers the script, its `pre`/`post` scripts, and every `.npmrc` that npm may use: the project's own and that of an enclosing npm workspace root. For the compiler, it covers every file in its package. `jjh` compares them again before every run.
+  - If they changed, the check does not run, your edits are kept, and `jjh` says they are unverified. `--rollback-on-verify-fail` rolls nothing back in that case. If the check had already failed in the same turn, changing it does not clear the failure.
+  - If `jjh` cannot read the whole compiler, or part of it links outside its package, the check is not offered.
+  - Approval does not cover other files that the script or `.npmrc` points to, such as programs in `node_modules`.
+  - Your own `--verify-argv` is not asked about. `JJH_AUTO_VERIFY=off` disables detection.
 
 ## Jujutsu shipping tools & `/land`
 
@@ -286,7 +292,7 @@ Built for jj repositories specifically:
 - `jj_log` and `jj_show` accept `ignoreWorkingCopy: true` (`--ignore-working-copy`): no working-copy snapshot and no snapshot churn, at the price of a possibly stale `@`. `jj_status` and `jj_diff` deliberately do not offer it because they must see current edits.
 - `jj` binary resolution: `--jj-bin` → `JJH_JJ_BIN` → `jj` on `PATH`. An explicit `--jj-bin` / `JJH_JJ_BIN` path that does not exist is a usage error (exit 2), never a silent fallback to `PATH`; a bare name is looked up on `PATH`. `jjh doctor` reports the resolved binary and its version.
 - Pre-mutation op-log snapshots & rollback: pass `--jj-snapshot` to record the pre-mutation `jj` operation ID (`jj/snapshot`), or `--rollback-on-verify-fail` with `--verify-argv` to automatically `jj op restore` (`jj/rollback`) if verification exhausts its budget or the run aborts.
-- **Automatic verification**: when `--verify-argv` is not passed, the harness looks for a fast static check in the workspace and uses it automatically — an npm `typecheck` (then `check`) script, or `node_modules/typescript/bin/tsc --noEmit` when `tsconfig.json` and a `typescript` dependency are present. Explicit `--verify-argv` always wins; set `JJH_AUTO_VERIFY=off` to disable detection.
+- **Automatic verification**: when `--verify-argv` is not passed, the harness looks for a fast static check in the workspace and uses it automatically — an npm `typecheck` (then `check`) script, or `node_modules/typescript/bin/tsc --noEmit` when `tsconfig.json` and a `typescript` dependency are present. A detected command needs [project trust](#project-trust). Explicit `--verify-argv` always wins; set `JJH_AUTO_VERIFY=off` to disable detection.
 - **Per-mutation checkpoints** (`--jj-snapshot` or `--rollback-on-verify-fail`): before every allowed mutating tool call (`fs_write`, `fs_edit`, `process_exec`, `jj_checkpoint`; not `jj_undo`) the harness records the jj op ID as a `jj/checkpoint` event. The first one of a turn is also the whole-turn baseline (`jj/snapshot`). The pending-checkpoint stack is derived from the session log, so it survives `--resume`; a passing verification clears it.
 - `jj_undo` with no arguments (or `target: "last_mutation"`) restores the checkpoint taken before the most recent mutation, undoing just that edit, and reports which tool call it undid. It falls back to plain `jj undo` only when no checkpoint exists; `target: "last_mutation"` with none recorded fails instead. `opId` restores a specific operation. An `opId` that is not a recorded checkpoint does not update the pending stack.
 - `--rollback-scope turn|mutation` (with `--rollback-on-verify-fail`): `turn` (default) restores the turn baseline when verification exhausts its budget. `mutation` walks back newest-first, restoring one checkpoint at a time and re-running `--verify-argv` (`verify/result` with `phase: "rollback_probe"`) until a state verifies, so edits before the bad one are kept. Edits made after the bad one are lost with it. Cost: up to one extra verification run per checkpoint. If nothing verifies it ends at the turn baseline, which is not re-verified. Abort and max-steps rollbacks always restore the turn baseline.

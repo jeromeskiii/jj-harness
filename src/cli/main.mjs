@@ -132,7 +132,7 @@ const CLI_OPTIONS = [
   { name: 'skip-repair', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Skip crash-safe tool pairing repair on resume' },
   { name: 'no-seal', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Leave the session unsealed so it can be resumed' },
   { name: 'no-hooks', kind: 'boolean', group: 'advanced', commands: TURN_COMMANDS, help: 'Disable user lifecycle hooks (pre-tool, post-tool, on-stop)' },
-  { name: 'trust-project', kind: 'boolean', group: 'advanced', commands: [...TURN_COMMANDS, 'doctor'], help: 'Use .jjh/mcp.json and .jjh/hooks.json for this run without asking (they start programs)' },
+  { name: 'trust-project', kind: 'boolean', group: 'advanced', commands: [...TURN_COMMANDS, 'doctor'], help: 'Use this project\'s .jjh/mcp.json, .jjh/hooks.json and detected check script without asking (they start programs)' },
   { name: 'online', kind: 'boolean', group: 'advanced', commands: ['doctor'], help: 'doctor: validate the API key against the provider' },
   { name: 'out', kind: 'value', arg: '<file>', group: 'advanced', commands: ['scrub'], help: 'scrub: write the scrubbed session here' },
   { name: 'now', kind: 'value', arg: '<iso>', group: 'advanced', commands: ['scrub', 'sessions', 'memory'], help: 'Override the current time for scrub/sessions/memory' },
@@ -949,7 +949,10 @@ async function runCommand(opts, io, extra = {}) {
           ? 'failed' : 'passed';
       checks.set(d.name, { name: d.name, status, exitCode: command?.exitCode ?? null });
     } else if (event.type === 'verify/result' && d.phase !== 'rollback_probe') {
-      verification = { status: d.ok ? 'passed' : 'failed', exitCode: d.exitCode, attempt: d.attempt };
+      verification = d.skipped
+        ? { status: 'not_run', exitCode: null, reason: d.error?.message }
+        : { status: d.ok ? 'passed' : 'failed', exitCode: d.exitCode, attempt: d.attempt };
+      if (d.skipped) io.stderr?.write?.(`note: ${d.error?.message}\n`);
     } else if (event.type === 'jj/rollback') {
       rollback = { status: d.ok ? 'passed' : 'failed', exitCode: d.exitCode };
     }
@@ -1445,6 +1448,9 @@ async function chatCommand(opts, io) {
     throw err;
   }
   const json = Boolean(opts.json);
+  runtime.session.subscribe((event) => {
+    if (event.type === 'verify/result' && event.data.skipped) io.stderr.write(`note: ${event.data.error?.message}\n`);
+  });
   if (json) {
     runtime.session.subscribe((event) => {
       writeLine(io, JSON.stringify(boundEvent(event, { maxString: 512, maxArray: 16 })));
