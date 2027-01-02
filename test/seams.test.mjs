@@ -594,6 +594,9 @@ test(
           { kind: 'stream', text: 'blood in docker ok' },
         ],
         sessionPath: join(sessDir, 'session.jsonl'),
+        // Both commands write Blood's cache in the same HOME. Overlapping runs sometimes fail with
+        // "source was superseded by a newer owner".
+        toolConcurrency: 1,
         sandbox: 'docker',
         dockerImage: DOCKER_JJ_IMAGE,
         childEnv: { HOME: home },
