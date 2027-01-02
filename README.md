@@ -186,7 +186,7 @@ Extend `jjh` per project (or globally in `~/.jjh/`) without modifying source cod
 
 `.jjh/hooks.json` and `.jjh/mcp.json` arrive with a cloned repository and start programs on your computer, so `jjh` ignores each file until you trust it.
 
-- **In a terminal**, `jjh` lists the commands and asks before it starts. The default answer is no. Your approval is saved in `trust.json` beside your user config (`~/.jjh/trust.json`) for that directory and that exact file content, so a changed file asks again. With `--config none`, approval lasts for one run.
+- **In a terminal**, `jjh` lists the commands and asks before it starts. The default answer is no. A list longer than the screen is shown one page at a time, and the question comes after the last page. Your approval is saved in `trust.json` beside your user config (`~/.jjh/trust.json`) for that directory and that exact file content, so a changed file asks again. With `--config none`, approval lasts for one run.
 - **Without a terminal** (pipes, CI), the files are skipped with a note on stderr. Pass `--trust-project` to use them for that run. `--yes` and `--permission-mode bypass` do not grant trust.
 - To revoke trust, delete the directory's entry from `trust.json`. `jjh doctor` lists the files that are being ignored.
 - **Limits:** approval covers the two files, not the scripts they call. If a trusted hook runs `scripts/check.mjs`, later changes to that script do not ask again. Hooks and servers in your own user config are always used. Trust also does not cover automatic verification, which can run a project's `typecheck` or `check` npm script after an edit; set `JJH_AUTO_VERIFY=off` to disable it.

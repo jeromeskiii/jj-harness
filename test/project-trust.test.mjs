@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { main } from '../src/cli/main.mjs';
-import { describeProjectFile } from '../src/cli/project-trust.mjs';
+import { describeProjectFile, toRows } from '../src/cli/project-trust.mjs';
 import { Config, resolveTrustStorePath } from '../src/runtime/config.mjs';
 import { checkProjectTrust } from '../src/runtime/doctor.mjs';
 import { isInsideDir } from '../src/runtime/project-trust.mjs';
@@ -51,7 +51,10 @@ function makeIo(answer) {
     text: () => chunks.join(''),
     write(chunk) {
       chunks.push(String(chunk));
-      if (String(chunk).includes('[y/N]')) setImmediate(() => stdin.emit('data', answer));
+      if (/\[y\/N\]|-- page /.test(String(chunk))) {
+        const next = Array.isArray(answer) ? answer.shift() : answer;
+        setImmediate(() => stdin.emit('data', next));
+      }
       return true;
     },
   });
@@ -160,4 +163,27 @@ test('the prompt escapes control and direction characters and reports invalid fi
   assert.doesNotMatch(spoofed, /[\p{C}]/u);
   assert.match(spoofed, /\\u\{202e\}/);
   assert.match(describeProjectFile({ name: 'mcp.json', path: 'mcp.json', raw: '{' })[0], /invalid file/);
+});
+
+test('a listing longer than the screen is paged, and the question comes after the last page', async () => {
+  const project = makeProject();
+  const marker = join(project.home, 'last-ran');
+  const hooks = [...Array(40)].map(() => ({ argv: ['node', '-e', '0'] }));
+  hooks.push({ argv: touch(marker) });
+  writeFileSync(join(project.ws, '.jjh', 'hooks.json'), JSON.stringify({ 'on-stop': hooks }));
+
+  const declined = await project.run(['q\r']);
+  assert.match(declined.stderr, /-- page 1 of \d+/);
+  assert.doesNotMatch(declined.stderr, /\[y\/N\]/);
+  assert.equal(existsSync(marker), false);
+
+  const read = await project.run(Array(20).fill('\r'));
+  assert.doesNotMatch(read.stderr, /trusted for/);
+  assert.equal(existsSync(marker), false, 'Enter alone never grants trust');
+  assert.ok(read.stderr.indexOf('last-ran') < read.stderr.indexOf('[y/N]'), 'last command shown before the question');
+});
+
+test('rows never exceed the terminal width, including wide characters', () => {
+  assert.deepEqual(toRows(['abcdef', ''], 4), ['abcd', 'ef', '']);
+  assert.deepEqual(toRows(['\u754c\u754c\u754c'], 4), ['\u754c\u754c', '\u754c']);
 });

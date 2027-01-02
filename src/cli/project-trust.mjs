@@ -6,6 +6,7 @@ import {
   resolveTrustStorePath,
 } from '../runtime/config.mjs';
 import { rememberProjectFiles } from '../runtime/project-trust.mjs';
+import { graphemes, graphemeWidth } from './ui/ansi.mjs';
 
 const MAX_COMMAND_CHARS = 400;
 const MAX_COMMANDS = 20;
@@ -62,6 +63,45 @@ async function ask(io, question) {
   }
 }
 
+// Splits lines into terminal rows, so a page never holds more than fits on screen.
+export function toRows(lines, columns) {
+  const rows = [];
+  for (const line of lines) {
+    let row = '';
+    let used = 0;
+    for (const ch of graphemes(line)) {
+      const width = graphemeWidth(ch);
+      if (used + width > columns && row) {
+        rows.push(row);
+        row = '';
+        used = 0;
+      }
+      row += ch;
+      used += width;
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
+// A long listing would scroll off screen before the question, so it is shown one page at a time.
+// Returns 'shown', 'declined' or 'aborted'.
+async function showPaged(io, lines) {
+  // One column spare avoids the terminal's own wrap; three rows are left for the prompt.
+  const columns = Math.max(20, (io.stderr.columns || 80) - 1);
+  const height = Math.max(5, (io.stderr.rows || 24) - 3);
+  const rows = toRows(lines, columns);
+  const pages = Math.ceil(rows.length / height);
+  for (let page = 0; page < pages; page += 1) {
+    io.stderr.write(`${rows.slice(page * height, (page + 1) * height).join('\n')}\n`);
+    if (page === pages - 1) break;
+    const answer = await ask(io, `-- page ${page + 1} of ${pages}: Enter for more, q to decline -- `);
+    if (answer === null) return 'aborted';
+    if (answer.trim() !== '') return 'declined';
+  }
+  return 'shown';
+}
+
 /** Returns `{ approved }` (file name to digest) for this run, or `{ aborted: true }` on Ctrl+C. */
 export async function requestProjectTrust(opts, io) {
   const workspaceRoot = opts.workspace;
@@ -80,12 +120,15 @@ export async function requestProjectTrust(opts, io) {
     return { approved: {} };
   }
 
-  io.stderr.write('This project wants to run programs on your computer:\n');
+  const listing = ['This project wants to run programs on your computer:'];
   for (const file of pending) {
-    io.stderr.write(`\n  .jjh/${file.name}${file.changed ? ' (changed since you trusted it)' : ''}\n`);
-    for (const line of describeProjectFile(file)) io.stderr.write(`    ${line}\n`);
+    listing.push('', `  .jjh/${file.name}${file.changed ? ' (changed since you trusted it)' : ''}`);
+    for (const line of describeProjectFile(file)) listing.push(`    ${line}`);
   }
-  const answer = await ask(io, '\nTrust these files? jjh asks again if they change. [y/N]: ');
+  const shown = await showPaged(io, listing);
+  if (shown === 'aborted') return { aborted: true };
+  const answer =
+    shown === 'declined' ? '' : await ask(io, '\nTrust these files? jjh asks again if they change. [y/N]: ');
   if (answer === null) return { aborted: true };
   if (!/^y(es)?$/i.test(answer.trim())) {
     io.stderr.write(`Continuing without ${names}.\n`);
