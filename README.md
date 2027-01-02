@@ -189,6 +189,8 @@ Extend `jjh` per project (or globally in `~/.jjh/`) without modifying source cod
 - **In a terminal**, `jjh` lists the commands and asks before it starts. The default answer is no. A list longer than the screen is shown one page at a time, and the question comes after the last page. Your approval is saved in `trust.json` beside your user config (`~/.jjh/trust.json`) for that directory and that exact file content, so a changed file asks again. With `--config none`, approval lasts for one run.
 - **Without a terminal** (pipes, CI), the files are skipped with a note on stderr. Pass `--trust-project` to use them for that run. `--yes` and `--permission-mode bypass` do not grant trust.
 - To revoke trust, delete the directory's entry from `trust.json`. `jjh doctor` lists the files that are being ignored.
+- `task` subagents do not start project MCP servers, trusted or not.
+- A skipped `pre-tool` hook does not block anything and the run still exits 0. If CI depends on a guard hook, pass `--trust-project`.
 - **Limits:** approval covers the two files, not the scripts they call. If a trusted hook runs `scripts/check.mjs`, later changes to that script do not ask again. Hooks and servers in your own user config are always used. The automatic check is covered too (next point).
 - **Automatic check after edits.** A detected `typecheck` or `check` script, or the project's own TypeScript compiler, needs the same approval. Approval covers the script, its `pre`/`post` scripts and `.npmrc`, and `jjh` compares them again before every run. It does not cover programs the script calls, such as files in `node_modules`. Your own `--verify-argv` is not asked about; `JJH_AUTO_VERIFY=off` disables detection.
 
