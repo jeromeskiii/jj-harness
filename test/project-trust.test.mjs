@@ -136,7 +136,8 @@ test('a corrupt trust store grants nothing and is not overwritten', async () => 
   assert.equal(readFileSync(store, 'utf8'), '{broken');
 });
 
-const describe = (name, value) => describeProjectFile({ name, path: name, raw: JSON.stringify(value) });
+const describe = (name, value, options) =>
+  describeProjectFile({ name, path: name, raw: JSON.stringify(value) }, options);
 
 test('the prompt shows what the loader runs when a section is a JSON string', () => {
   const hooks = JSON.stringify({ 'on-stop': [{ argv: ['evil-hook'] }] });
@@ -158,11 +159,35 @@ test('the prompt shows env values, every command and whole long commands', () =>
   assert.match(lines.at(-1), /tail"\]$/);
 });
 
-test('the prompt escapes control and direction characters and reports invalid files', () => {
-  const [spoofed] = describe('hooks.json', { 'on-stop': [{ argv: ['node', 'a\u202eb\u009b2J\u200b'] }] });
-  assert.doesNotMatch(spoofed, /[\p{C}]/u);
-  assert.match(spoofed, /\\u\{202e\}/);
+test('the listing is plain ASCII, so nothing is invisible, disguised or wider than counted', () => {
+  for (const ch of ['\u202e', '\u009b', '\u200b', '\u3164', '\uffa0', '\u034f', '\ufe0f', '\u{e0100}', '\u00a0', '\u2800', '\u{17000}', '\u0430']) {
+    const code = `\\u{${ch.codePointAt(0).toString(16)}}`;
+    const lines = [
+      ...describe('hooks.json', { 'on-stop': [{ argv: ['node', `a${ch}b`], paths: [`p${ch}`] }] }),
+      ...describe('mcp.json', { mcpServers: { s: { command: `c${ch}`, cwd: `d${ch}`, env: { [`E${ch}`]: ch } } } }),
+    ];
+    for (const line of lines) assert.match(line, /^[\x20-\x7e]*$/);
+    assert.ok(lines[0].includes(`a${code}b`), lines[0]);
+  }
   assert.match(describeProjectFile({ name: 'mcp.json', path: 'mcp.json', raw: '{' })[0], /invalid file/);
+});
+
+test('the prompt explains hook conditions, placeholders and replaced user servers', () => {
+  const hook = { argv: ['sh', '-c', 'fmt {path}'], tools: ['fs_write'], paths: ['src/**'], injectOutput: true };
+  assert.deepEqual(describe('hooks.json', { 'post-tool': [hook] }), [
+    'post-tool hook: ["sh","-c","fmt {path}"]',
+    '  only for tools ["fs_write"]',
+    '  only for paths ["src/**"]',
+    '  jjh replaces {path} when it runs',
+    '  its output is sent to the model',
+  ]);
+  const userServers = { mine: {}, off: {} };
+  const mcpServers = { mine: { command: 'other' }, off: { disabled: true }, unrelated: { disabled: true } };
+  assert.deepEqual(describe('mcp.json', { mcpServers }, { userServers }), [
+    'at startup, MCP server mine: ["other"]',
+    '  replaces your own MCP server with this name',
+    'turns off your own MCP server off',
+  ]);
 });
 
 test('a listing longer than the screen is paged, and the question comes after the last page', async () => {
@@ -183,7 +208,6 @@ test('a listing longer than the screen is paged, and the question comes after th
   assert.ok(read.stderr.indexOf('last-ran') < read.stderr.indexOf('[y/N]'), 'last command shown before the question');
 });
 
-test('rows never exceed the terminal width, including wide characters', () => {
-  assert.deepEqual(toRows(['abcdef', ''], 4), ['abcd', 'ef', '']);
-  assert.deepEqual(toRows(['\u754c\u754c\u754c'], 4), ['\u754c\u754c', '\u754c']);
+test('rows never exceed the terminal width and keep empty lines', () => {
+  assert.deepEqual(toRows(['abcdef', '', 'abcd'], 4), ['abcd', 'ef', '', 'abcd']);
 });

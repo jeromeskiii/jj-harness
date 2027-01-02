@@ -1,45 +1,56 @@
 // Asks the user before project-supplied MCP servers or hooks may start programs.
 import {
   inspectProjectTrust,
+  loadUserConfig,
   parseWorkspaceHooks,
   parseWorkspaceMcpServers,
   resolveTrustStorePath,
 } from '../runtime/config.mjs';
 import { rememberProjectFiles } from '../runtime/project-trust.mjs';
-import { graphemes, graphemeWidth } from './ui/ansi.mjs';
+import { HOOK_PLACEHOLDER } from '../runtime/user-hooks.mjs';
 
-const MAX_COMMAND_CHARS = 400;
-const MAX_COMMANDS = 20;
-
-// The text is attacker-controlled. Escape invisible and direction-changing characters so the
-// command shown is the command that runs.
+// The text is attacker-controlled. Only plain ASCII is printed as is: other characters can be
+// invisible, look like a different name, or take more columns than expected and scroll lines away.
 function visible(text) {
-  return String(text).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, (ch) => `\\u{${ch.codePointAt(0).toString(16)}}`);
+  return String(text).replace(/[^\x20-\x7e]/gu, (ch) => `\\u{${ch.codePointAt(0).toString(16)}}`);
 }
 
 const quoted = (value) => visible(JSON.stringify(value));
 
+function describeHook(event, hook) {
+  const placeholders = [...new Set(hook.argv.join(' ').match(HOOK_PLACEHOLDER) ?? [])];
+  const notes = [
+    hook.tools && `only for tools ${quoted(hook.tools)}`,
+    hook.paths && `only for paths ${quoted(hook.paths)}`,
+    placeholders.length > 0 && `jjh replaces ${placeholders.join(', ')} when it runs`,
+    hook.injectOutput && 'its output is sent to the model',
+  ].filter(Boolean);
+  return [`${event} hook: ${quoted(hook.argv)}`, ...notes.map((note) => `  ${note}`)];
+}
+
+function describeServer(name, def, overrides) {
+  if (def.disabled) return overrides ? [`turns off your own MCP server ${visible(name)}`] : [];
+  return [
+    `at startup, MCP server ${visible(name)}: ${quoted([def.command, ...(def.args ?? [])])}` +
+      (def.cwd ? ` in ${quoted(def.cwd)}` : ''),
+    ...(overrides ? ['  replaces your own MCP server with this name'] : []),
+    ...Object.entries(def.env ?? {}).map(([key, value]) => `  env ${quoted(key)}=${quoted(value)}`),
+  ];
+}
+
 // Built from the loader's own parsers: a separate reading of the file could hide what runs.
 // Nothing is shortened, because approval covers everything in the file.
-export function describeProjectFile(file) {
-  const lines = [];
+export function describeProjectFile(file, { userServers = {} } = {}) {
+  let lines;
   try {
-    if (file.name === 'mcp.json') {
-      for (const [name, def] of Object.entries(parseWorkspaceMcpServers(file))) {
-        if (def.disabled) continue;
-        lines.push(
-          `at startup, MCP server ${visible(name)}: ${quoted([def.command, ...(def.args ?? [])])}` +
-            (def.cwd ? ` in ${quoted(def.cwd)}` : ''),
-        );
-        for (const [key, value] of Object.entries(def.env ?? {})) lines.push(`  env ${quoted(key)}=${quoted(value)}`);
-      }
-    } else {
-      for (const [event, hooks] of Object.entries(parseWorkspaceHooks(file))) {
-        for (const hook of hooks) {
-          if (!hook.disabled) lines.push(`${event} hook: ${quoted(hook.argv)}`);
-        }
-      }
-    }
+    lines =
+      file.name === 'mcp.json'
+        ? Object.entries(parseWorkspaceMcpServers(file)).flatMap(([name, def]) =>
+            describeServer(name, def, Object.hasOwn(userServers, name)),
+          )
+        : Object.entries(parseWorkspaceHooks(file)).flatMap(([event, hooks]) =>
+            hooks.filter((hook) => !hook.disabled).flatMap((hook) => describeHook(event, hook)),
+          );
   } catch (err) {
     return [`(invalid file, jjh will refuse to load it: ${visible(err.message)})`];
   }
@@ -63,25 +74,14 @@ async function ask(io, question) {
   }
 }
 
-// Splits lines into terminal rows, so a page never holds more than fits on screen.
+// Splits lines into terminal rows, so a page never holds more than fits on screen. Listing text
+// is plain ASCII, so one character is one column.
 export function toRows(lines, columns) {
-  const rows = [];
-  for (const line of lines) {
-    let row = '';
-    let used = 0;
-    for (const ch of graphemes(line)) {
-      const width = graphemeWidth(ch);
-      if (used + width > columns && row) {
-        rows.push(row);
-        row = '';
-        used = 0;
-      }
-      row += ch;
-      used += width;
-    }
-    rows.push(row);
-  }
-  return rows;
+  return lines.flatMap((line) => {
+    const rows = [];
+    for (let at = 0; at === 0 || at < line.length; at += columns) rows.push(line.slice(at, at + columns));
+    return rows;
+  });
 }
 
 // A long listing would scroll off screen before the question, so it is shown one page at a time.
@@ -120,10 +120,11 @@ export async function requestProjectTrust(opts, io) {
     return { approved: {} };
   }
 
+  const userServers = loadUserConfig({ configPath: opts.config }).mcpServers;
   const listing = ['This project wants to run programs on your computer:'];
   for (const file of pending) {
     listing.push('', `  .jjh/${file.name}${file.changed ? ' (changed since you trusted it)' : ''}`);
-    for (const line of describeProjectFile(file)) listing.push(`    ${line}`);
+    for (const line of describeProjectFile(file, { userServers })) listing.push(`    ${line}`);
   }
   const shown = await showPaged(io, listing);
   if (shown === 'aborted') return { aborted: true };
