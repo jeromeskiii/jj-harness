@@ -15,7 +15,7 @@ import { formatSpill } from './spill-format.mjs';
 import { verifyCommandUnchanged } from './config.mjs';
 
 const VERIFY_CHANGED_MESSAGE =
-  'the check command changed since it was approved, so it did not run and the edits are unverified; restart jjh to review it';
+  'the check command is missing or differs from the approved one, so it did not run and the edits are unverified; restart jjh to review it';
 
 function sanitizeId(id) {
   return String(id).replace(/[^A-Za-z0-9_.-]/g, '_');

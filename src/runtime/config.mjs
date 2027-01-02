@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { RetentionPolicyError, resolveRetentionPolicy } from '../session/retention.mjs';
 import { emptyUserHooks, mergeUserHooks, validateUserHooks } from './user-hooks.mjs';
-import { compilerDigest, contentDigest, inspectProjectFiles, isInsideDir } from './project-trust.mjs';
+import { compilerDigest, contentDigest, inspectProjectFiles, isInsideDir, readNpmSettings } from './project-trust.mjs';
 import { parseMaxCostUsd, resolveModelPricing, validateModelPricing } from './cost.mjs';
 import { DEFAULT_SEATBELT_BIN } from './sandbox-seatbelt.mjs';
 
@@ -243,11 +243,13 @@ function resolveAutoVerify(autoVerify, env) {
   return !(raw === false || /^(off|0|false|no)$/i.test(String(raw ?? '')));
 }
 
-function readOptional(path) {
+function readScripts(workspaceRoot) {
   try {
-    return readFileSync(path, 'utf8');
+    const { scripts } = JSON.parse(readFileSync(join(workspaceRoot, 'package.json'), 'utf8'));
+    return scripts && typeof scripts === 'object' ? scripts : {};
   } catch {
-    return null;
+    // A missing or broken package.json yields no scripts, which never matches an approval.
+    return {};
   }
 }
 
@@ -259,34 +261,34 @@ function describeVerifyCommand(workspaceRoot, argv) {
     const compiler = compilerDigest(workspaceRoot);
     return compiler && JSON.stringify({ argv, compiler });
   }
-  let scripts = {};
-  try {
-    scripts = JSON.parse(readFileSync(join(workspaceRoot, 'package.json'), 'utf8')).scripts ?? {};
-  } catch {
-    // A missing or broken package.json yields no scripts, which never matches an approval.
-  }
+  const scripts = readScripts(workspaceRoot);
   const name = argv.at(-1);
   return JSON.stringify({
     argv,
     scripts: [`pre${name}`, name, `post${name}`].filter((key) => key in scripts).map((key) => [key, scripts[key]]),
-    npmrc: readOptional(join(workspaceRoot, '.npmrc')),
+    npmrc: readNpmSettings(workspaceRoot),
   });
 }
 
-// What later runs are compared with. A missing `.npmrc` is accepted too: it is often untracked, so
-// subagent checkouts lack it, and without it npm only falls back to its defaults.
-function createVerifyApproval(item) {
-  const described = JSON.parse(item.raw);
-  const digests = [item.digest];
-  if (described.npmrc) digests.push(contentDigest(JSON.stringify({ ...described, npmrc: null })));
-  return { argv: described.argv, digests };
+// What later runs are compared with. It holds digests, so `.npmrc` tokens stay out of the config.
+function createVerifyApproval(raw) {
+  const { npmrc = [], ...command } = JSON.parse(raw);
+  return {
+    argv: command.argv,
+    command: contentDigest(JSON.stringify(command)),
+    npmrc: npmrc.map(([, text]) => contentDigest(text)),
+  };
 }
 
-// The approved command can be edited after approval (including by the model), so re-read it.
+// The approved command can be edited after approval (including by the model), so re-read it. An
+// approved `.npmrc` may be missing: it is often untracked, so subagent checkouts lack it, and
+// without it npm only falls back to other approved settings or its defaults.
 export function verifyCommandUnchanged({ workspaceRoot, verifyApproval }) {
   if (!verifyApproval) return true;
-  const described = describeVerifyCommand(workspaceRoot, verifyApproval.argv);
-  return described !== null && verifyApproval.digests.includes(contentDigest(described));
+  const raw = describeVerifyCommand(workspaceRoot, verifyApproval.argv);
+  if (!raw) return false;
+  const now = createVerifyApproval(raw);
+  return now.command === verifyApproval.command && now.npmrc.every((digest) => verifyApproval.npmrc.includes(digest));
 }
 
 // True when a command given by the model runs the approved check under another spelling.
@@ -685,7 +687,7 @@ export class Config {
     // Add its argv[0] so the (model-facing) allowlist does not silently veto the verifier — which
     // would fail every verify and, with rollback enabled, could roll back otherwise-good edits.
     const detected = options.verifyArgv ? undefined : trustedFile('verify');
-    const verifyApproval = options.verifyApproval ?? (detected ? createVerifyApproval(detected) : null);
+    const verifyApproval = options.verifyApproval ?? (detected ? createVerifyApproval(detected.raw) : null);
     const verifyArgv = options.verifyArgv ?? verifyApproval?.argv ?? null;
     if (Array.isArray(verifyArgv) && typeof verifyArgv[0] === 'string' && verifyArgv[0]) {
       allowlist.push(verifyArgv[0]);

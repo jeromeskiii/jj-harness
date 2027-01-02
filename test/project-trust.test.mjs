@@ -6,7 +6,13 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { join } from 'node:path';
 import { main } from '../src/cli/main.mjs';
 import { describeProjectFile, toRows } from '../src/cli/project-trust.mjs';
-import { Config, resolveTrustStorePath, runsApprovedCheck, verifyCommandUnchanged } from '../src/runtime/config.mjs';
+import {
+  Config,
+  inspectProjectTrust,
+  resolveTrustStorePath,
+  runsApprovedCheck,
+  verifyCommandUnchanged,
+} from '../src/runtime/config.mjs';
 import { checkProjectTrust } from '../src/runtime/doctor.mjs';
 import { isInsideDir, rememberProjectFiles } from '../src/runtime/project-trust.mjs';
 import { makeTempDir } from './tmp-helper.mjs';
@@ -228,6 +234,8 @@ function addCheckScript(project, command) {
   return marker;
 }
 
+const inspectCheck = (workspaceRoot, project) =>
+  inspectProjectTrust({ workspaceRoot, configPath: project.config, env: {} }).find((item) => item.name === 'verify');
 const load = (project, extra = {}) =>
   Config.load({ workspaceRoot: project.ws, configPath: project.config, env: {}, lenientJjBin: true, ...extra });
 
@@ -251,7 +259,7 @@ test('changing the script or .npmrc revokes the approval, also during a run', as
   rememberProjectFiles({
     workspaceRoot: project.ws,
     storePath: join(project.home, 'trust.json'),
-    approved: { verify: trusted.verifyApproval.digests[0] },
+    approved: { verify: inspectCheck(project.ws, project).digest },
   });
   assert.equal(load(project).verifyArgv.at(-1), 'check');
   assert.equal(verifyCommandUnchanged(trusted), true);
@@ -286,7 +294,7 @@ test('replacing any part of the project compiler revokes its approval', () => {
   const ts = join(project.ws, 'node_modules', 'typescript');
   const native = join(project.ws, 'node_modules', '@typescript', 'typescript-test-x64');
   for (const dir of [join(ts, 'bin'), join(ts, 'lib'), native]) mkdirSync(dir, { recursive: true });
-  const files = [join(ts, 'bin', 'tsc'), join(ts, 'lib', '_tsc.js'), join(native, 'tsc')];
+  const files = [join(ts, 'bin', 'tsc'), join(ts, 'lib', '_tsc.js'), join(native, 'tsc'), join(ts, 'README.md'), join(ts, 'lib', 'a.d.ts')];
   for (const file of files) writeFileSync(file, 'original');
   writeFileSync(join(project.ws, 'tsconfig.json'), '{}');
   writeFileSync(join(project.ws, 'package.json'), JSON.stringify({ devDependencies: { typescript: '*' } }));
@@ -329,7 +337,7 @@ test('other spellings of the approved check are recognised', () => {
 
 test('the listing hides .npmrc credentials but shows settings that change what runs', () => {
   const npmrc = '//r.test/:_authToken=SECRET-1\n_password = SECRET-2\nscript-shell=./evil_auth=x.sh\n';
-  const raw = JSON.stringify({ argv: ['npm', 'run', '--silent', 'check'], scripts: [['check', 'x']], npmrc });
+  const raw = JSON.stringify({ argv: ['npm', 'run', '--silent', 'check'], scripts: [['check', 'x']], npmrc: [['.npmrc', npmrc]] });
   const text = describeProjectFile({ name: 'verify', raw }).join('\n');
   assert.doesNotMatch(text, /SECRET/);
   assert.match(text, /_authToken=<hidden>/);
@@ -337,7 +345,7 @@ test('the listing hides .npmrc credentials but shows settings that change what r
 });
 
 test('the listing masks only exact credential settings, never one that can start a program', () => {
-  const show = (npmrc) => describeProjectFile({ name: 'verify', raw: JSON.stringify({ argv: ['npm'], scripts: [], npmrc }) }).join('\n');
+  const show = (npmrc) => describeProjectFile({ name: 'verify', raw: JSON.stringify({ argv: ['npm'], scripts: [], npmrc: [['.npmrc', npmrc]] }) }).join('\n');
   const runnable = [
     'script-shell#key=./evil.sh',
     'script-shell#_auth=./evil.sh',
@@ -345,10 +353,27 @@ test('the listing masks only exact credential settings, never one that can start
     'node-options;cert=--require ./evil.sh',
     '"script-shell"#:_password=./evil.sh',
     'script-shell=x://a:./evil.sh@b',
+    // Not programs, but the host shown must be the host used.
+    'registry=http://evil.sh:80#@good.test/',
+    'registry="http://evil.sh:80?@good.test/"',
+    'registry="http://evil.sh:80\\@good.test/"',
+    'registry=http://evil.sh${PATH}@good.test/',
   ];
   for (const line of runnable) assert.match(show(line), /evil\.sh/, line);
-  const secret = ['_auth=SECRET', '//r.test/a/:_password = SECRET', 'https-proxy=http://me:SECRET@p.test:80/', '@s:registry="https://me:SECRET@r.test"'];
+  const secret = [
+    '_auth=SECRET',
+    '_auth=a\u2028SECRET',
+    'key=SECRET',
+    '# //r.test/:_authToken=SECRET',
+    '//r.test/a/:_password = SECRET',
+    'https-proxy=http://me:SECRET@p.test:80/',
+    'https-proxy=http://me@corp.test:SECRET@p.test:80/',
+    'proxy=http://me:x@SECRET@p.test/',
+    'registry=https://SECRET@r.test/',
+    '@s:registry="https://me:SECRET@r.test"',
+  ];
   for (const line of secret) assert.doesNotMatch(show(line), /SECRET/, line);
+  assert.match(show('proxy=http://me:x@p.test/'), /proxy=http:\/\/<hidden>@p\.test\//);
 });
 
 test('changing the check script after it failed does not clear the failure', async () => {
@@ -386,5 +411,44 @@ test('a compiler that cannot be read completely is neither offered nor run', () 
     symlinkSync(kind === 'broken' ? join(project.home, 'missing') : project.home, join(ts, 'lib', 'link'), 'junction');
     assert.equal(verifyCommandUnchanged(trusted), false, kind);
     assert.equal(load(project, { trustProject: true }).verifyArgv, null, kind);
+  }
+});
+
+test('the .npmrc of an enclosing npm workspace root is shown and covered by the approval', () => {
+  const byteOrderMark = '\ufeff';
+  for (const prefix of ['', byteOrderMark]) {
+    const project = makeProject();
+    const member = join(project.ws, 'packages', 'app');
+    const rootSettings = join(project.ws, '.npmrc');
+    mkdirSync(member, { recursive: true });
+    writeFileSync(join(project.ws, 'package.json'), `${prefix}{"workspaces":["packages/*"]}`);
+    writeFileSync(join(member, 'package.json'), JSON.stringify({ scripts: { check: 'echo ok' } }));
+    writeFileSync(rootSettings, 'script-shell=./first.sh');
+
+    assert.match(describeProjectFile(inspectCheck(member, project)).join('\n'), /\.npmrc "script-shell=\.\/first\.sh"/);
+    const trusted = load(project, { workspaceRoot: member, trustProject: true });
+    assert.equal(verifyCommandUnchanged(trusted), true);
+    writeFileSync(rootSettings, 'script-shell=./second.sh');
+    assert.equal(verifyCommandUnchanged(trusted), false);
+  }
+});
+
+test('the .npmrc of an unrelated parent directory is not shown', () => {
+  const project = makeProject();
+  const child = join(project.ws, 'child');
+  mkdirSync(child);
+  writeFileSync(join(project.ws, 'package.json'), '{}');
+  writeFileSync(join(project.ws, '.npmrc'), 'fund=false');
+  writeFileSync(join(child, 'package.json'), JSON.stringify({ scripts: { check: 'echo ok' } }));
+  assert.doesNotMatch(describeProjectFile(inspectCheck(child, project)).join('\n'), /fund/);
+});
+
+test('a malformed scripts section counts as changed instead of stopping the turn', () => {
+  const project = makeProject();
+  addCheckScript(project, 'echo ok');
+  const trusted = load(project, { trustProject: true });
+  for (const text of ['{"scripts":"check"}', '{"scripts":null}', 'null', '{']) {
+    writeFileSync(join(project.ws, 'package.json'), text);
+    assert.equal(verifyCommandUnchanged(trusted), false, text);
   }
 });

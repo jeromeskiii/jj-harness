@@ -2,7 +2,7 @@
 // the repository but start programs on the host, so each is ignored until the user has approved its
 // exact content.
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 const PROJECT_FILES = Object.freeze(['mcp.json', 'hooks.json']);
@@ -26,10 +26,14 @@ function hashTree(hash, path, label, root, seen) {
   hash.update(`${label}\0${relative(root, real)}\0`);
   if (seen.has(real)) return;
   seen.add(real);
-  if (statSync(real).isDirectory()) {
+  const stats = statSync(real);
+  if (stats.isDirectory()) {
     for (const name of readdirSync(real).sort()) hashTree(hash, join(real, name), `${label}/${name}`, root, seen);
-  } else if (!/\.(?:d\.[cm]?ts|md|map)$/.test(real)) {
+  } else if (stats.isFile()) {
+    // No file type is skipped: a script can be a link to a file with any name.
     hash.update(`${contentDigest(readFileSync(real))}\0`);
+  } else {
+    throw new Error(`${label} is not a regular file`);
   }
 }
 
@@ -44,8 +48,8 @@ function listNativeCompilers(scope) {
 }
 
 /**
- * Digest of every file the project's TypeScript compiler can load, or null when it is absent or
- * cannot be read completely. Callers must treat null as "do not run", never as a matching value.
+ * Digest of every file in the project's TypeScript compiler, or null when it is absent or cannot
+ * be read completely. Callers must treat null as "do not run", never as a matching value.
  * `bin/tsc` is only a launcher, and newer versions start a native program from a sibling
  * `@typescript/` package, so hashing the launcher alone would miss a replaced compiler.
  */
@@ -65,6 +69,45 @@ export function compilerDigest(workspaceRoot) {
     return null;
   }
   return hash.digest('hex');
+}
+
+function readOptional(path) {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+function listAncestors(path) {
+  const parent = dirname(path);
+  return parent === path ? [] : [parent, ...listAncestors(parent)];
+}
+
+// A package.json that exists but does not parse counts, because npm accepts more than JSON.parse
+// does (a byte order mark, or settings in a comment in index.js).
+function mayBeWorkspaceRoot(dir) {
+  const path = join(dir, 'package.json');
+  if (!existsSync(path)) return false;
+  try {
+    return Boolean(JSON.parse(readFileSync(path, 'utf8'))?.workspaces);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Every `.npmrc` that npm may use as project settings, as `[name to show, text]`. Inside an npm
+ * workspace, npm uses the file of the enclosing root instead of the package's own, so the package's
+ * file alone could hide the shell that runs the scripts. Both the given and the real path are
+ * followed, because which one npm sees depends on the platform.
+ */
+export function readNpmSettings(workspaceRoot) {
+  const ancestors = [resolve(workspaceRoot), canonicalPath(workspaceRoot)].flatMap(listAncestors);
+  const roots = [...new Set(ancestors.map((dir) => canonicalPath(dir)))].filter(mayBeWorkspaceRoot);
+  return [['.npmrc', join(workspaceRoot, '.npmrc')], ...roots.map((dir) => [join(dir, '.npmrc'), join(dir, '.npmrc')])]
+    .map(([name, path]) => [name, readOptional(path)])
+    .filter(([, text]) => text);
 }
 
 export function isInsideDir(path, dir) {

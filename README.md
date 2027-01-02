@@ -192,7 +192,12 @@ Extend `jjh` per project (or globally in `~/.jjh/`) without modifying source cod
 - `task` subagents do not start project MCP servers, trusted or not.
 - A skipped `pre-tool` hook does not block anything and the run still exits 0. If CI depends on a guard hook, pass `--trust-project`.
 - **Limits:** approval covers the two files, not the scripts they call. If a trusted hook runs `scripts/check.mjs`, later changes to that script do not ask again. Hooks and servers in your own user config are always used. The automatic check is covered too (next point).
-- **Automatic check after edits.** A detected `typecheck` or `check` script, or the project's own TypeScript compiler, needs the same approval. Approval covers the script, its `pre`/`post` scripts and `.npmrc`, or all files of that compiler, and `jjh` compares them again before every run. If they changed, the check does not run, your edits are kept, and `jjh` says they are unverified; with `--rollback-on-verify-fail` nothing is rolled back in that case. If the check had already failed in the same turn, changing it does not clear the failure. If `jjh` cannot read the whole compiler, or part of it links outside its package, the check is not offered. Approval does not cover other programs the script calls, such as files in `node_modules`. Your own `--verify-argv` is not asked about; `JJH_AUTO_VERIFY=off` disables detection.
+- **Automatic check after edits.** A detected `typecheck` or `check` script, or the project's own TypeScript compiler, needs the same approval.
+  - For a script, approval covers the script, its `pre`/`post` scripts, and every `.npmrc` that npm may use: the project's own and that of an enclosing npm workspace root. For the compiler, it covers every file in its package. `jjh` compares them again before every run.
+  - If they changed, the check does not run, your edits are kept, and `jjh` says they are unverified. `--rollback-on-verify-fail` rolls nothing back in that case. If the check had already failed in the same turn, changing it does not clear the failure.
+  - If `jjh` cannot read the whole compiler, or part of it links outside its package, the check is not offered.
+  - Approval does not cover other files that the script or `.npmrc` points to, such as programs in `node_modules`.
+  - Your own `--verify-argv` is not asked about. `JJH_AUTO_VERIFY=off` disables detection.
 
 ## Jujutsu shipping tools & `/land`
 

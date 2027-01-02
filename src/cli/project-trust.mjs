@@ -40,18 +40,31 @@ function describeServer(name, def, overrides) {
 
 // Hides only values that npm cannot use to start a program. Names must match exactly: npm ends a
 // name at `#` or `;`, so a loose match on `script-shell#key=./x` would hide the program that runs.
+// Login details in a URL stay visible if anything in them could end the host name early, so the
+// host shown is always the host used.
 function maskSecret(line) {
   return line
-    .replace(/^(\s*(?:\/\/[^\s=#;"']*:)?(?:_auth|_authToken|_password)\s*=).*$/, '$1<hidden>')
-    .replace(/^(\s*(?:(?:@[^\s=#;"']+:)?registry|proxy|https?-proxy)\s*=\s*["']?\w+:\/\/[^\s/:@]*:)[^\s/@]*@/, '$1<hidden>@');
+    .replace(/^(\s*(?:\/\/[^\s=#;"']*:)?(?:_auth|_authToken|_password|key)\s*=).*$/s, '$1<hidden>')
+    .replace(
+      /^(\s*(?:(?:@[^\s=#;"']+:)?registry|proxy|https?-proxy)\s*=\s*["']?\w+:\/\/)(?:(?!\$\{)[^\s/?#;\\])*@/,
+      '$1<hidden>@',
+    );
+}
+
+// Comment lines are left out: npm ignores them, and they can hold old tokens.
+function describeNpmSettings([name, text]) {
+  return text
+    .split(/[\r\n]+/)
+    .filter((line) => !/^\s*(?:[;#]|$)/.test(line))
+    .map((line) => `  ${visible(name)} ${quoted(maskSecret(line))}`);
 }
 
 function describeVerify(file) {
-  const { argv, scripts, npmrc } = JSON.parse(file.raw);
+  const { argv, scripts, npmrc = [] } = JSON.parse(file.raw);
   return [
     `after an edit: ${quoted(argv)}`,
     ...(scripts ?? []).map(([key, command]) => `  script ${quoted(key)}=${quoted(command)}`),
-    ...(npmrc ?? '').split(/[\r\n]+/).filter((line) => line.trim()).map((line) => `  .npmrc ${quoted(maskSecret(line))}`),
+    ...npmrc.flatMap(describeNpmSettings),
     ...(scripts ? [] : ["  uses this project's own copy of TypeScript"]),
   ];
 }
