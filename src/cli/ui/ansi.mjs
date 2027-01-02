@@ -21,20 +21,23 @@ function isWide(cp) {
 }
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-const clusters = text => [...segmenter.segment(text)].map(x => x.segment);
-const cells = ch => /^\p{Mark}+$/u.test(ch) ? 0 :
-  isWide(ch.codePointAt(0)) || /[\p{Emoji_Presentation}\uFE0F]/u.test(ch) ? 2 : 1;
+export function graphemes(text) {
+  const value = String(text);
+  return /^[\x20-\x7e\n\t]*$/.test(value) ? [...value] : [...segmenter.segment(value)].map(x => x.segment);
+}
+export const graphemeWidth = ch => !ch || /^[\p{Mark}\p{Cf}\p{Cc}]+$/u.test(ch) ? 0 :
+  isWide(ch.codePointAt(0)) || ch.codePointAt(0) >= 0x20000 && ch.codePointAt(0) <= 0x3fffd || /[\p{Emoji_Presentation}\uFE0F]/u.test(ch) ? 2 : 1;
 
 export function cellWidth(text) {
   const raw = stripAnsi(text);
-  return /^[ -~]*$/.test(raw) ? raw.length : clusters(raw).reduce((n,c) => n + cells(c), 0);
+  return /^[ -~]*$/.test(raw) ? raw.length : graphemes(raw).reduce((n,c) => n + graphemeWidth(c), 0);
 }
 
 export const padEnd = (text, width) => text + ' '.repeat(Math.max(0, width - cellWidth(text)));
 function prefix(text, width) {
   let result = '';
-  for (const c of clusters(text)) {
-    width -= cells(c);
+  for (const c of graphemes(text)) {
+    width -= graphemeWidth(c);
     if (width < 0) break;
     result += c;
   }
@@ -61,7 +64,7 @@ export function wrap(text, width) {
         }
         const part = prefix(w, width);
         out.push(part || '?');
-        w = w.slice((part || clusters(w)[0]).length);
+        w = w.slice((part || graphemes(w)[0]).length);
       }
       if (!line) line = w;
       else if (cellWidth(line) + 1 + cellWidth(w) <= width) line += ` ${w}`;

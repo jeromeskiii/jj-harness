@@ -2,6 +2,9 @@ import { readUiEnv, resolveConfigPath } from '../runtime/config.mjs';
 import { context } from './ui/commands.mjs';
 import { getTheme } from './ui/theme.mjs';
 import { themedFrame } from './ui/frame.mjs';
+import { HAND_ART } from './ui/art.mjs';
+import { bigText } from './ui/font.mjs';
+import { graphemes, graphemeWidth } from './ui/ansi.mjs';
 // Full-screen terminal UI for jjh chat. Zero dependencies: raw ANSI on the alternate screen.
 // The view is a pure reducer over session events (`ingestEvent`), so rendering and keys can be tested
 // without a terminal. Live tokens arrive through the runtime `onStreamDelta` observer, never the log.
@@ -41,96 +44,39 @@ const GREEN = '32';
 const YELLOW = '33';
 const MAGENTA = '35';
 const CYAN = '36';
+const chrome = (text, unicode) => unicode ? text : text.replace(/[❯·…▸▾│✓✗⊘⋯☑☐⚡↳↑⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/gu, ch => ({
+  '❯':'>','·':'.','…':'~','▸':'>','▾':'v','│':'|','✓':'+','✗':'x','⊘':'x','⋯':'~','☑':'+','☐':'-','⚡':'*','↳':'>','↑':'^',
+}[ch] ?? '*'));
 const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
-// CURSED + hand art sprite from assets/logo.png (44x32 pixels -> 16 half-block ANSI rows).
-const MASCOT_PALETTE = {
-  '.': null,
-  D: '120;28;26',
-  R: '226;74;66',
-  G: '150;150;150',
-  W: '240;240;240',
-};
-const MASCOT_GRID = [
-  '......GWWWG.WG.GWGWWWG.GWWWGGWWWWGWWWW......',
-  '.....WWG.WW.WG.GWGW..GWWG..WGW...GWG.WW.....',
-  '.....GW.....WG.GWGW..GWWW...GW...GWG..W.....',
-  '.....WW.....WG.GWGWWWW..WWWGGWWWWGWG..W.....',
-  '.....WW.....WG.GWGW.WW.....WGW...GWG..W.....',
-  '.....GWG.WW.WG.GWGW..WGWG..WGW...GWG.WG.....',
-  '......GWWWG..WWWGGW..GW.WWWGGWWWWGWWWW......',
-  '............................................',
-  'DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD',
-  'D..........WW.......GGWG..........G........D',
-  'D..........GWWWWGG.G.GG.WGG.G......G.......D',
-  'D............GGWGGWWWGWWG...G.......G.GG...D',
-  'D....G.........WW..GWWWGWG..W......GGG.W...D',
-  'D...GW..GWGGG..GG..GWWWGWW.GG.....GWG..W...D',
-  'D..GWGWWGWWW.G.WWGWGGW.WWGWGG.....GW..GG...D',
-  'D....WWWWWWWW..GWGGWWGGWWWGG.....WGW.GGGG..D',
-  'D.G..GW...WGW..GWGGGG.WWGWGGG..GWGWWWGGGGG.D',
-  'D.G.GW....WWG....WGW..GWWGW..G.WWWWWWWWGW..D',
-  'D.........WWG.....GW.G.WWGG.....WWW...GG..GD',
-  'D.........WGGWWG.GW..WWWWGWG.GWWWWW........D',
-  'D........GGWWGWW.GWWWG..WWWWGGWWGGGG.......D',
-  'D.........WG..WW.WW..WWW.W.GGGWW...WGG.....D',
-  'D...........G.WGGWWWW..GW..G..WWW...GW.....D',
-  'D..........GGGG.GW....WGGGGG.GWWG.GGWGW....D',
-  '.............GG.WG........GGWWWWWWGG.GG....D',
-  'D.........GGGGGGW........GGWWWG.....G......D',
-  'D.........WWGGGW........G.W.WW..G..........D',
-  'D........GW.GWWW.......GG.WWGGGWGGG.G......D',
-  'D......GG.G.GWWG......GG.GGG...GWG.G.......D',
-  'D......W....WG.......WWWGGG.G...G..........D',
-  '.....................G.G..GW...............D',
-  'DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD',
-];
-
-export function renderMascot() {
-  const rows = [];
-  for (let y = 0; y < MASCOT_GRID.length; y += 2) {
-    const topRow = MASCOT_GRID[y];
-    const botRow = MASCOT_GRID[y + 1] ?? '.'.repeat(topRow.length);
-    let line = '';
-    for (let x = 0; x < topRow.length; x++) {
-      const top = MASCOT_PALETTE[topRow[x]];
-      const bot = MASCOT_PALETTE[botRow[x]];
-      if (!top && !bot) {
-        line += ' ';
-      } else if (top && bot) {
-        line += `${ESC}38;2;${top};48;2;${bot}m▀${RESET}`;
-      } else if (top) {
-        line += `${ESC}38;2;${top}m▀${RESET}`;
-      } else {
-        line += `${ESC}38;2;${bot}m▄${RESET}`;
-      }
-    }
-    rows.push(line);
-  }
-  return rows;
+function renderWelcomeLines({ width, version, providerLabel, sessionLabel }) {
+  const infoWidth = Math.max(10, width - 2);
+  const orange = `${ESC}1;35m`;
+  const lines = [
+    ` ${orange}jj-harness${RESET} ${paint(DIM, `v${version}`)}`,
+    paint(DIM, ' ' + truncate(providerLabel || 'confined Jujutsu coding harness', infoWidth)),
+    sessionLabel ? paint(DIM, ' ' + truncate(sessionLabel, infoWidth)) : '',
+    paint(BOLD, ' Describe a task below'),
+    paint(DIM, ' ' + truncate('Enter sends · Shift+Enter newline', infoWidth)),
+    paint(DIM, ' ' + truncate('@file picker · / commands · /help', infoWidth)),
+    paint(DIM, ' ' + truncate('Ctrl+O tools · Ctrl+R thinking · Ctrl+T todos', infoWidth)),
+    paint(DIM, ' ' + truncate('Ctrl+C abort/exit', infoWidth)),
+  ];
+  return { lines };
 }
 
-function renderWelcomeLines({ width, version, providerLabel, sessionLabel }) {
-  const sprite = renderMascot();
-  const spriteWidth = MASCOT_GRID[0].length;
-  const infoWidth = Math.max(10, width - spriteWidth - 6);
-  const orange = `${ESC}1;38;2;255;86;0m`;
-  const info = [
-    '',
-    '',
-    `${orange}jj-harness${RESET} ${paint(DIM, `v${version}`)}`,
-    paint(DIM, truncate(providerLabel || 'confined Jujutsu coding harness', infoWidth)),
-    sessionLabel ? paint(DIM, truncate(sessionLabel, infoWidth)) : '',
-    paint(BOLD, 'Describe a task below'),
-    paint(DIM, truncate('Enter sends · Shift+Enter newline', infoWidth)),
-    paint(DIM, truncate('@file picker · / commands · /help', infoWidth)),
-    paint(DIM, truncate('Ctrl+O tools · Ctrl+R thinking · Ctrl+T todos', infoWidth)),
-    paint(DIM, truncate('Ctrl+C abort/exit', infoWidth)),
-    '',
-    '',
+// The logo needs room and Unicode; smaller terminals keep the plain welcome.
+function renderLogoLines({ width, version, providerLabel, sessionLabel }) {
+  const artWidth = HAND_ART[0].length;
+  const indent = ' '.repeat(Math.floor((width - artWidth) / 2));
+  const center = (text) => ' '.repeat(Math.max(0, Math.floor((width - displayWidth(text)) / 2))) + text;
+  return [
+    ...bigText('JUJUTSU').map((row) => paint(BOLD, center(row))),
+    ...HAND_ART.map((row) => indent + row),
+    paint(DIM, center(truncate(`jj-harness v${version}${providerLabel ? ` · ${providerLabel}` : ''}`, width))),
+    paint(DIM, center(truncate(sessionLabel, width))),
+    paint(DIM, center(truncate('Enter sends · /help · Ctrl+C abort/exit', width))),
   ];
-  const infoOffset = Math.max(0, Math.floor((sprite.length - info.length) / 2));
-  return sprite.map((art, i) => `  ${art}   ${info[i - infoOffset] ?? ''}`);
 }
 
 const FAILED_STOP_REASONS = new Set([
@@ -196,61 +142,15 @@ export function sanitizeTerminalText(text, { singleLine = false } = {}) {
   return out;
 }
 
-const ZERO_WIDTH_RE = /[\p{Mn}\p{Me}\p{Cf}]/u;
 const TAB_WIDTH = 4;
-
-function isWideCodePoint(cp) {
-  return (
-    (cp >= 0x1100 && cp <= 0x115f) ||
-    (cp >= 0x2e80 && cp <= 0x303e) ||
-    (cp >= 0x3040 && cp <= 0x309f) ||
-    (cp >= 0x30a0 && cp <= 0x30ff) ||
-    (cp >= 0x3100 && cp <= 0xa4cf) ||
-    (cp >= 0xac00 && cp <= 0xd7a3) ||
-    (cp >= 0xf900 && cp <= 0xfaff) ||
-    (cp >= 0xfe10 && cp <= 0xfe19) ||
-    (cp >= 0xfe30 && cp <= 0xfe6f) ||
-    (cp >= 0xff00 && cp <= 0xff60) ||
-    (cp >= 0xffe0 && cp <= 0xffe6) ||
-    (cp >= 0x1f000 && cp <= 0x1faff) ||
-    (cp >= 0x20000 && cp <= 0x2fffd) ||
-    (cp >= 0x30000 && cp <= 0x3fffd) ||
-    (cp >= 0x231a && cp <= 0x231b) ||
-    (cp >= 0x23e9 && cp <= 0x23f3) ||
-    (cp >= 0x25fd && cp <= 0x25fe) ||
-    (cp >= 0x2614 && cp <= 0x2615) ||
-    (cp >= 0x2648 && cp <= 0x2653) ||
-    cp === 0x267f || cp === 0x2693 || cp === 0x26a1 ||
-    (cp >= 0x26aa && cp <= 0x26ab) ||
-    (cp >= 0x26bd && cp <= 0x26be) ||
-    (cp >= 0x26c4 && cp <= 0x26c5) ||
-    cp === 0x26ce || cp === 0x26d4 || cp === 0x26ea ||
-    (cp >= 0x26f2 && cp <= 0x26f3) ||
-    cp === 0x26f5 || cp === 0x26fa || cp === 0x26fd ||
-    cp === 0x2705 || (cp >= 0x270a && cp <= 0x270b) ||
-    cp === 0x2728 || cp === 0x274c || cp === 0x274e ||
-    (cp >= 0x2753 && cp <= 0x2755) || cp === 0x2757 ||
-    (cp >= 0x2795 && cp <= 0x2797) || cp === 0x27b0 || cp === 0x27bf ||
-    (cp >= 0x2b1b && cp <= 0x2b1c) || cp === 0x2b50 || cp === 0x2b55
-  );
-}
-
-export function charWidth(ch) {
-  if (!ch) return 0;
-  const cp = ch.codePointAt(0);
-  if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) return 0;
-  if (cp >= 0x1160 && cp <= 0x11ff) return 0;
-  if ((cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0xe0100 && cp <= 0xe01ef)) return 0;
-  if (ZERO_WIDTH_RE.test(ch)) return 0;
-  return isWideCodePoint(cp) ? 2 : 1;
-}
+export const charWidth = graphemeWidth;
 
 export function expandTabs(text, tabWidth = TAB_WIDTH) {
   const step = Math.max(1, tabWidth);
   let out = '';
   let col = 0;
-  for (const ch of String(text ?? '')) {
-    if (ch === '\n') {
+  for (const ch of graphemes(text ?? '')) {
+    if (ch === '\n' || ch === '\r\n') {
       out += ch;
       col = 0;
     } else if (ch === '\t') {
@@ -268,8 +168,8 @@ export function expandTabs(text, tabWidth = TAB_WIDTH) {
 export function displayWidth(text) {
   let width = 0;
   let max = 0;
-  for (const ch of String(text ?? '')) {
-    if (ch === '\n') {
+  for (const ch of graphemes(text ?? '')) {
+    if (ch === '\n' || ch === '\r\n') {
       if (width > max) max = width;
       width = 0;
     } else if (ch === '\t') {
@@ -286,21 +186,21 @@ function padEndWidth(text, width) {
   return pad > 0 ? text + ' '.repeat(pad) : text;
 }
 
-export function truncate(text, width) {
+export function truncate(text, width, ellipsis = '…') {
   const expanded = expandTabs(String(text ?? ''));
   if (width <= 0) return '';
   if (displayWidth(expanded) <= width) return expanded;
-  if (width === 1) return '…';
+  if (width === 1) return ellipsis;
   const limit = width - 1;
   let out = '';
   let col = 0;
-  for (const ch of expanded) {
+  for (const ch of graphemes(expanded)) {
     const cw = charWidth(ch);
     if (col + cw > limit) break;
     out += ch;
     col += cw;
   }
-  return out + '…';
+  return out + ellipsis;
 }
 
 // Hard display-width wrap: outputs and code keep their columns, and nothing is re-flowed mid-word.
@@ -314,7 +214,7 @@ export function wrapText(text, width) {
     }
     let line = '';
     let col = 0;
-    for (const ch of raw) {
+    for (const ch of graphemes(raw)) {
       const cw = charWidth(ch);
       if (cw > 0 && col > 0 && col + cw > max) {
         lines.push(line);
@@ -375,7 +275,7 @@ export function wrapProse(text, width) {
         line += tok;
         col += tw;
       } else {
-        for (const ch of tok) {
+        for (const ch of graphemes(tok)) {
           const cw = charWidth(ch);
           if (cw > 0 && col > 0 && col + cw > max) {
             lines.push(line);
@@ -467,7 +367,7 @@ function rankCandidates(items, query, keyOf, limit) {
 // `@token` opens the fuzzy file picker. Pure so it is testable without a terminal.
 export function completionFor(text, cursor, { files = [], commands = SLASH_COMMANDS, limit = 6 } = {}) {
   const value = String(text ?? '');
-  const pos = Math.min(Math.max(0, cursor ?? 0), value.length);
+  const pos = graphemes(value).slice(0, Math.max(0, cursor ?? 0)).join('').length;
   const before = value.slice(0, pos);
   // Slash palette: whole input is a single `/command` token being typed at the end.
   const slash = /^\/(\S*)$/.exec(before);
@@ -930,23 +830,26 @@ export function applyDelta(view, delta) {
 
 // ---------- rendering ----------
 
-export function describeApproval(req) {
+function approvalDescription(req) {
   const tier = sanitizeTerminalText(req.tier, { singleLine: true });
   const tool = sanitizeTerminalText(req.tool, { singleLine: true });
   if (req.tier === 'write') {
     const path = sanitizeTerminalText(req.path ?? req.tool, { singleLine: true });
-    return `approve write ${path} (${tool})  [y] once  [a] always  [p] path  [n] deny`;
+    return `approve write ${path} (${tool})`;
   }
   const target = (req.argv ?? [req.tool]).map((part) => sanitizeTerminalText(part, { singleLine: true })).join(' ');
-  if (req.remoteMutating) {
-    return `approve REMOTE PUSH ${target}  [y] once  [n] deny`;
-  }
-  return `approve ${tier} ${target}  [y] once  [n] deny`;
+  return req.remoteMutating ? `approve REMOTE PUSH ${target}` : `approve ${tier} ${target}`;
+}
+export function describeApproval(req) {
+  return approvalDescription(req) + (req.tier === 'write'
+    ? '  [y] once  [a] always  [p] path  [n] deny'
+    : '  [y] once  [n] deny');
 }
 
 export function approvalChoice(key, req) {
   if (key.key === 'text') {
-    const ch = key.text[0]?.toLowerCase();
+    // Only one key (or its auto-repeat) decides: typed-ahead text ("and ...") must not grant permission.
+    const ch = /^(.)\1*$/u.test(key.text) ? key.text[0].toLowerCase() : '';
     if (ch === 'y') return 'allow_once';
     if (ch === 'a' && !req?.remoteMutating) return req.tier === 'write' ? 'allow_tool' : 'allow_once';
     if (ch === 'p' && req.tier === 'write') return 'allow_path';
@@ -965,14 +868,15 @@ function toolIcon(state) {
 
 const BLOCK_CACHE = new WeakMap();
 
-function renderMarkdownText(text, width) {
+function renderMarkdownText(text, width, unicode = true) {
+  const clip = (text, width) => truncate(text, width, chrome('…', unicode));
   const clean = sanitizeTerminalText(text);
   const lines = [];
   let inFence = false;
   for (const raw of clean.split('\n')) {
     if (/^\s*```/.test(raw)) {
       inFence = !inFence;
-      lines.push(paint(DIM, truncate(raw, width)));
+      lines.push(paint(DIM, clip(raw, width)));
       continue;
     }
     if (inFence) {
@@ -984,55 +888,57 @@ function renderMarkdownText(text, width) {
   return lines;
 }
 
-function renderThinkingLines(text, W, { expanded = false, live = false } = {}) {
+function renderThinkingLines(text, W, { expanded = false, live = false, unicode = true } = {}) {
+  const clip = (text, width) => truncate(text, width, chrome('…', unicode));
   const clean = sanitizeTerminalText(text).trimEnd();
   if (!clean) return [];
   const rawLines = clean.split('\n');
   const lineLabel = `${rawLines.length} line${rawLines.length === 1 ? '' : 's'}`;
   const charLabel = `${clean.length} char${clean.length === 1 ? '' : 's'}`;
-  const glyph = expanded ? '▾' : '▸';
-  const verb = live ? 'thinking…' : 'thought';
-  const out = [paint(DIM, truncate(`  ${glyph} ${verb} (${lineLabel} · ${charLabel})  [Ctrl+R]`, W))];
+  const glyph = chrome(expanded ? '▾' : '▸', unicode);
+  const verb = chrome(live ? 'thinking…' : 'thought', unicode);
+  const out = [paint(DIM, clip(`  ${glyph} ${verb} (${lineLabel} · ${charLabel})  [Ctrl+R]`, W))];
   if (expanded) {
     const innerWidth = Math.max(8, W - 6);
     for (const raw of rawLines) {
       for (const wrapped of wrapProse(raw, innerWidth)) {
-        out.push(paint(DIM, `    │ ${wrapped}`));
+        out.push(paint(DIM, `    ${chrome('│', unicode)} ${wrapped}`));
       }
     }
   }
   return out;
 }
 
-function renderBlock(block, W, toolsExpanded, thinkingExpanded = false) {
-  const cacheKey =
+function renderBlock(block, W, toolsExpanded, thinkingExpanded = false, unicode = true) {
+  const clip = (text, width) => truncate(text, width, chrome('…', unicode));
+  const cacheKey = String(unicode) + (
     block.role === 'tool'
       ? `${W}:${toolsExpanded ? 1 : 0}:${block.state}:${block.name}:${block.argsRaw}:${block.summary}:${block.detail}:${block.output ?? ''}`
       : block.role === 'thinking'
         ? `${W}:${thinkingExpanded ? 1 : 0}:thinking:${block.text ?? ''}`
-        : `${W}:${block.role}:${block.text ?? ''}`;
+        : `${W}:${block.role}:${block.text ?? ''}`);
   const cached = BLOCK_CACHE.get(block);
   if (cached && cached.key === cacheKey) return cached.lines;
 
   const lines = [];
   if (block.role === 'user') {
     wrapProse(sanitizeTerminalText(block.text), W - 2).forEach((line, i) => {
-      const prefix = i === 0 ? paint(`${BOLD};${CYAN}`, '❯ ') : '  ';
+      const prefix = i === 0 ? paint(`${BOLD};${CYAN}`, chrome('❯ ', unicode)) : '  ';
       lines.push(prefix + paint(BOLD, line));
     });
   } else if (block.role === 'thinking') {
-    lines.push(...renderThinkingLines(block.text, W, { expanded: thinkingExpanded, live: false }));
+    lines.push(...renderThinkingLines(block.text, W, { expanded: thinkingExpanded, live: false, unicode }));
   } else if (block.role === 'assistant') {
-    lines.push(...renderMarkdownText(block.text, W));
+    lines.push(...renderMarkdownText(block.text, W, unicode));
   } else if (block.role === 'tool') {
     const [icon, color] = toolIcon(block.state);
     const name = sanitizeTerminalText(block.name, { singleLine: true });
     const argsRaw = sanitizeTerminalText(block.argsRaw ?? '', { singleLine: true }).replace(/\s+/g, ' ').trim();
-    const args = truncate(argsRaw, Math.max(8, W - 16 - displayWidth(name)));
-    const head = `  ${icon} ${name}${args ? ` ${args}` : ''}`;
-    lines.push(paint(color, truncate(head, W)));
-    if (block.summary) lines.push(paint(DIM, truncate(`    ${sanitizeTerminalText(block.summary, { singleLine: true })}`, W)));
-    if (block.detail) lines.push(paint(RED, truncate(`    ${sanitizeTerminalText(block.detail, { singleLine: true })}`, W)));
+    const args = clip(argsRaw, Math.max(8, W - 16 - displayWidth(name)));
+    const head = `  ${chrome(icon, unicode)} ${name}${args ? ` ${args}` : ''}`;
+    lines.push(paint(color, clip(head, W)));
+    if (block.summary) lines.push(paint(DIM, clip(`    ${sanitizeTerminalText(block.summary, { singleLine: true })}`, W)));
+    if (block.detail) lines.push(paint(RED, clip(`    ${sanitizeTerminalText(block.detail, { singleLine: true })}`, W)));
     if (toolsExpanded && block.output) {
       const outLines = wrapText(sanitizeTerminalText(block.output), Math.max(8, W - 4));
       const maxShown = 24;
@@ -1040,7 +946,7 @@ function renderBlock(block, W, toolsExpanded, thinkingExpanded = false) {
         lines.push(paint(DIM, `    ${ol}`));
       }
       if (outLines.length > maxShown) {
-        lines.push(paint(DIM, `    … (${outLines.length - maxShown} more lines)`));
+        lines.push(paint(DIM, `    ${chrome("…", unicode)} (${outLines.length - maxShown} more lines)`));
       }
     }
   } else if (block.role === 'code') {
@@ -1053,7 +959,10 @@ function renderBlock(block, W, toolsExpanded, thinkingExpanded = false) {
       }
     }
   } else if (block.role === 'info') {
-    lines.push(paint(DIM, truncate(`  · ${sanitizeTerminalText(block.text, { singleLine: true })}`, W)));
+    // Wrap, never clip: /help, paths and tool lists must stay readable.
+    wrapProse(sanitizeTerminalText(block.text, { singleLine: true }), W - 4).forEach((line, i) => {
+      lines.push(paint(DIM, (i === 0 ? `  ${chrome('·', unicode)} ` : '    ') + line));
+    });
   } else if (block.role === 'error') {
     wrapProse(sanitizeTerminalText(block.text), W - 4).forEach((line, i) => {
       lines.push(paint(RED, (i === 0 ? '  ! ' : '    ') + line));
@@ -1064,7 +973,8 @@ function renderBlock(block, W, toolsExpanded, thinkingExpanded = false) {
   return lines;
 }
 
-export function renderBody(view, width) {
+export function renderBody(view, width, unicode = true) {
+  const clip = (text, width) => truncate(text, width, chrome('…', unicode));
   const W = Math.max(10, width);
   const lines = [];
   const blank = () => {
@@ -1074,32 +984,32 @@ export function renderBody(view, width) {
   const thinkingExpanded = Boolean(view.thinkingExpanded);
   for (const block of view.blocks) {
     if (block.role === 'user' || block.role === 'assistant' || block.role === 'thinking') blank();
-    lines.push(...renderBlock(block, W, toolsExpanded, thinkingExpanded));
+    lines.push(...renderBlock(block, W, toolsExpanded, thinkingExpanded, unicode));
   }
   if (view.running && view.draftThinking) {
     blank();
-    lines.push(...renderThinkingLines(view.draftThinking, W, { expanded: thinkingExpanded, live: true }));
+    lines.push(...renderThinkingLines(view.draftThinking, W, { expanded: thinkingExpanded, live: true, unicode }));
   }
   if (view.running && view.draft) {
     blank();
-    lines.push(...renderMarkdownText(view.draft, W));
+    lines.push(...renderMarkdownText(view.draft, W, unicode));
   }
   if (view.running) {
     for (const call of view.draftTools) {
       if (!call) continue;
       const callName = sanitizeTerminalText(call.name, { singleLine: true });
       const callArgs = sanitizeTerminalText(call.argsRaw ?? '', { singleLine: true });
-      const preview = truncate(`${callName} ${callArgs}`.trim(), Math.max(8, W - 6));
-      lines.push(paint(DIM, `  ⋯ ${preview}`));
+      const preview = clip(`${callName} ${callArgs}`.trim(), Math.max(8, W - 6));
+      lines.push(paint(DIM, `  ${chrome("⋯", unicode)} ${preview}`));
     }
   }
   return lines;
 }
 
-function layoutComposer(input, width, maxRows) {
+function layoutComposer(input, width, maxRows, unicode = true) {
   const available = Math.max(1, width - 2);
   const maxBefore = Math.max(0, available - 1);
-  const allChars = [...String(input.text ?? '')];
+  const allChars = graphemes(input.text ?? '');
   const cursorIdx = Math.min(Math.max(0, input.cursor ?? 0), allChars.length);
 
   // Split into lines while tracking which line and column the cursor sits on.
@@ -1122,91 +1032,97 @@ function layoutComposer(input, width, maxRows) {
     cursorOffset = lineChars[cursorLine].length;
   }
 
-  const visibleCount = Math.min(Math.max(1, maxRows), lineChars.length);
-  let firstLine = Math.max(0, cursorLine - visibleCount + 1);
-  if (firstLine + visibleCount > lineChars.length) {
-    firstLine = Math.max(0, lineChars.length - visibleCount);
-  }
-
-  const rows = [];
+  // Soft-wrap each logical line so a long prompt stays fully visible.
+  const segments = [];
+  let cursorSegment = 0;
   let cursorCol = 3;
-  for (let row = 0; row < visibleCount; row++) {
-    const lineIdx = firstLine + row;
-    const chars = lineChars[lineIdx];
-    const widths = chars.map((ch) => charWidth(ch));
-    let windowStart = 0;
-    let beforeCursor = 0;
-    if (lineIdx === cursorLine) {
-      for (let i = 0; i < cursorOffset; i++) beforeCursor += widths[i];
-      while (windowStart < cursorOffset && beforeCursor > maxBefore) {
-        beforeCursor -= widths[windowStart];
-        windowStart += 1;
-      }
-      cursorCol = Math.min(width, 3 + beforeCursor);
-    }
-    let windowEnd = windowStart;
+  lineChars.forEach((chars, lineIdx) => {
+    let segment = { lineIdx, first: true, text: '' };
     let used = 0;
-    while (windowEnd < chars.length && used + widths[windowEnd] <= available) {
-      used += widths[windowEnd];
-      windowEnd += 1;
+    segments.push(segment);
+    const wrap = () => {
+      segment = { lineIdx, first: false, text: '' };
+      used = 0;
+      segments.push(segment);
+    };
+    for (let i = 0; i <= chars.length; i++) {
+      const atCursor = lineIdx === cursorLine && i === cursorOffset;
+      const cw = i < chars.length ? charWidth(chars[i]) : 0;
+      if (used > 0 && (used + cw > available || (atCursor && used > maxBefore))) wrap();
+      if (atCursor) {
+        cursorSegment = segments.length - 1;
+        cursorCol = Math.min(width, 3 + used);
+      }
+      if (i < chars.length) {
+        segment.text += chars[i];
+        used += cw;
+      }
     }
-    const visibleText = sanitizeTerminalText(chars.slice(windowStart, windowEnd).join(''), { singleLine: true });
-    const prefix = lineIdx === 0 ? paint(`${BOLD};${MAGENTA}`, '❯ ') : paint(DIM, '· ');
-    rows.push(prefix + visibleText);
-  }
+  });
+
+  const visibleCount = Math.min(Math.max(1, maxRows), segments.length);
+  const firstRow = Math.min(Math.max(0, cursorSegment - visibleCount + 1), segments.length - visibleCount);
+  const rows = segments.slice(firstRow, firstRow + visibleCount).map(({ lineIdx, first, text }) => {
+    const prefix = !first
+      ? '  '
+      : lineIdx === 0 ? paint(`${BOLD};${MAGENTA}`, chrome('❯ ', unicode)) : paint(DIM, chrome('· ', unicode));
+    return prefix + sanitizeTerminalText(text, { singleLine: true });
+  });
 
   return {
     rows,
-    cursorLineOffset: cursorLine - firstLine,
+    cursorLineOffset: cursorSegment - firstRow,
     cursorCol,
   };
 }
 
-function renderApprovalLines(req, W, maxPreview) {
-  const header = paint(
-    `${BOLD};${YELLOW}`,
-    ' ' + padEndWidth(truncate(describeApproval(req), W - 1), W - 1),
-  );
-  const out = [header];
-  if (maxPreview <= 0) return out;
-  for (const item of approvalPreview(req, { maxLines: maxPreview })) {
-    let prefix = '  ';
-    let color = DIM;
-    if (item.kind === 'add') {
-      prefix = '  + ';
-      color = GREEN;
-    } else if (item.kind === 'del') {
-      prefix = '  - ';
-      color = RED;
-    } else if (item.kind === 'cmd') {
-      prefix = '  $ ';
-      color = CYAN;
+const APPROVAL_CACHE = new WeakMap();
+function renderApprovalPanel(req, W, availableRows, page = 0) {
+  const actions = [paint(BOLD, ' [y] once   [n] deny')];
+  if (req.tier === 'write') actions.push(paint(YELLOW, W >= 39 ? ' [a] remember tool  [p] remember path' : '[a] trust tool [p] path'));
+  // Keep decisions separate from details; never truncate the permission choices.
+  let cached = APPROVAL_CACHE.get(req);
+  if (cached?.width !== W) {
+    const details = wrapText(' ' + approvalDescription(req), W).map(line => paint(`${BOLD};${YELLOW}`, line));
+    for (const item of approvalPreview(req, { maxLines: Infinity })) {
+      const [prefix, color] = item.kind === 'add' ? ['  + ', GREEN]
+        : item.kind === 'del' ? ['  - ', RED] : item.kind === 'cmd' ? ['  $ ', CYAN] : ['  ', DIM];
+      const text = sanitizeTerminalText(item.text, { singleLine: true });
+      for (const line of wrapText(prefix + text, W)) details.push(paint(color, line));
     }
-    const text = sanitizeTerminalText(item.text, { singleLine: true });
-    out.push(paint(color, truncate(prefix + text, W)));
+    if (req.tier === 'write') {
+      for (const line of wrapProse('a remembers tool; p remembers path.', W)) details.push(paint(DIM, line));
+    }
+    cached = {width: W, details};
+    APPROVAL_CACHE.set(req, cached);
   }
-  return out;
+  const {details} = cached;
+  const pageSize = Math.max(1, Math.min(8, availableRows - actions.length));
+  const pages = Math.max(1, Math.ceil(details.length / pageSize));
+  const selected = Math.max(0, Math.min(page, pages - 1));
+  return { lines: [...details.slice(selected * pageSize, (selected + 1) * pageSize), ...actions], page: selected, pages };
 }
 
-export function renderTodoLines(todos, W, { collapsed = false, maxRows = 7, running = false, spinner = 0 } = {}) {
+export function renderTodoLines(todos, W, { collapsed = false, maxRows = 7, running = false, spinner = 0, unicode = true } = {}) {
+  const clip = (text, width) => truncate(text, width, chrome('…', unicode));
   if (!Array.isArray(todos) || todos.length === 0 || maxRows <= 0) return [];
   const counts = summarizeTodos(todos);
-  const spin = SPINNER[Math.abs(spinner) % SPINNER.length];
+  const spin = chrome(SPINNER[Math.abs(spinner) % SPINNER.length], unicode);
   const allDone = counts.completed + counts.cancelled === counts.total;
   const activeItem = todos.find((item) => item.status === 'in_progress');
   const nextPending = todos.find((item) => item.status === 'pending');
 
   if (collapsed || maxRows < 3) {
     if (activeItem) {
-      const glyph = running ? spin : '▸';
+      const glyph = running ? spin : chrome('▸', unicode);
       const label = sanitizeTerminalText(activeItem.content, { singleLine: true });
-      return [paint(CYAN, truncate(`  ☑ plan ${counts.completed}/${counts.total} · ${glyph} ${label}`, W))];
+      return [paint(CYAN, clip(`  ${chrome('☑', unicode)} plan ${counts.completed}/${counts.total}${chrome(' · ', unicode)}${glyph} ${label}`, W))];
     }
     if (allDone) {
-      return [paint(GREEN, truncate(`  ☑ plan ${counts.completed}/${counts.total} done`, W))];
+      return [paint(GREEN, clip(`  ${chrome('☑', unicode)} plan ${counts.completed}/${counts.total} done`, W))];
     }
-    const nextText = nextPending ? ` · ☐ ${sanitizeTerminalText(nextPending.content, { singleLine: true })}` : '';
-    return [paint(DIM, truncate(`  ☑ plan ${counts.completed}/${counts.total}${nextText}`, W))];
+    const nextText = nextPending ? `${chrome(' · ☐ ', unicode)}${sanitizeTerminalText(nextPending.content, { singleLine: true })}` : '';
+    return [paint(DIM, clip(`  ${chrome('☑', unicode)} plan ${counts.completed}/${counts.total}${nextText}`, W))];
   }
 
   const maxVisible = Math.min(6, maxRows - 1);
@@ -1221,24 +1137,24 @@ export function renderTodoLines(todos, W, { collapsed = false, maxRows = 7, runn
   const visible = todos.slice(start, start + maxVisible);
   const hidden = todos.length - visible.length;
 
-  const headerParts = [`  ☑ plan  ${counts.completed}/${counts.total} done`];
+  const headerParts = [`  ${chrome('☑', unicode)} plan  ${counts.completed}/${counts.total} done`];
   if (counts.inProgress > 0) headerParts.push(`${counts.inProgress} active`);
   if (hidden > 0) headerParts.push(`+${hidden} more`);
   const headerColor = counts.inProgress > 0 ? `${BOLD};${CYAN}` : allDone ? GREEN : DIM;
-  const out = [paint(headerColor, truncate(`${headerParts.join('  ·  ')}  [Ctrl+T]`, W))];
+  const out = [paint(headerColor, clip(`${headerParts.join(chrome('  ·  ', unicode))}  [Ctrl+T]`, W))];
 
   const textWidth = Math.max(1, W - 6);
   for (const item of visible) {
-    const content = truncate(sanitizeTerminalText(item.content, { singleLine: true }), textWidth);
+    const content = clip(sanitizeTerminalText(item.content, { singleLine: true }), textWidth);
     if (item.status === 'in_progress') {
-      const glyph = running ? spin : '▸';
+      const glyph = running ? spin : chrome('▸', unicode);
       out.push(paint(`${BOLD};${CYAN}`, `    ${glyph} ${content}`));
     } else if (item.status === 'completed') {
-      out.push(`    ${paint(GREEN, '✓')} ${paint(DIM, content)}`);
+      out.push(`    ${paint(GREEN, chrome('✓', unicode))} ${paint(DIM, content)}`);
     } else if (item.status === 'cancelled') {
-      out.push(paint(DIM, `    ⊘ ${content}`));
+      out.push(paint(DIM, `    ${chrome('⊘', unicode)} ${content}`));
     } else {
-      out.push(`    ☐ ${content}`);
+      out.push(`    ${chrome('☐', unicode)} ${content}`);
     }
   }
   return out;
@@ -1250,6 +1166,8 @@ export function renderScreen({
   height = 30,
   input = { text: '', cursor: 0 },
   approval = null,
+  approvalPage = 0,
+  color = 'truecolor',
   scroll = 0,
   spinner = 0,
   unicode = true,
@@ -1265,34 +1183,33 @@ export function renderScreen({
   spentUsd = null,
 }) {
   const W = Math.max(24, Math.floor(width));
+  const clip = (text, width) => truncate(text, width, chrome('…', unicode));
   const H = Math.max(6, Math.floor(height));
   const lines = new Array(H).fill('');
   const cleanVersion = sanitizeTerminalText(version, { singleLine: true });
   const cleanProvider = sanitizeTerminalText(providerLabel, { singleLine: true });
   const cleanSession = sanitizeTerminalText(sessionLabel, { singleLine: true });
-  const headerText = ` jjh ${cleanVersion}${cleanProvider ? `  ·  ${cleanProvider}` : ''}${cleanSession ? `  ·  ${cleanSession}` : ''}`;
-  lines[0] = paint(`${INVERSE};${BOLD}`, padEndWidth(truncate(headerText, W), W));
+  const sep = chrome('  ·  ', unicode);
+  const headerText = ` jjh ${cleanVersion}${cleanProvider ? sep + cleanProvider : ''}${cleanSession ? sep + cleanSession : ''}`;
+  lines[0] = paint(`${INVERSE};${BOLD}`, padEndWidth(clip(headerText, W), W));
 
-  const completionItems = completion?.items ? completion.items.slice(0, 6) : [];
-  let completionCount = Math.min(completionItems.length, Math.max(0, Math.min(6, H - 9)));
+  const completionItems = approval ? [] : (completion?.items ?? []).slice(0, 6);
+  let completionCount = Math.min(completionItems.length, Math.max(1, Math.min(6, H - 9)));
   const queueItems = Array.isArray(queue) ? queue : [];
-  const queueCount = queueItems.length ? 1 : 0;
   const subagentItems = Array.isArray(view.subagents) ? view.subagents : [];
-  const workersCount = subagentItems.length ? 1 : 0;
+  // Approval owns the available space. A completion always has at least one visible row.
+  const queueCount = !approval && queueItems.length && H >= 9 ? 1 : 0;
+  const workersCount = !approval && subagentItems.length && H >= 10 ? 1 : 0;
   const todoItems = Array.isArray(view.todos) ? view.todos : [];
-
-  // Approval panel shows the actual change (diff lines / full command) before you answer.
-  const maxPreview = approval ? Math.max(0, Math.min(6, H - 8)) : 0;
-  const approvalLines = approval ? renderApprovalLines(approval, W, maxPreview) : [];
+  const panel = approval ? renderApprovalPanel(approval, W, H - 3, approvalPage) : null;
+  const approvalLines = panel?.lines ?? [];
   const approvalHeight = approvalLines.length;
   const reserved = approvalHeight + completionCount + queueCount + workersCount;
-  const maxComposerRows = Math.min(6, Math.max(1, Math.floor((H - 3 - reserved) / 3)));
-  const composer = layoutComposer(input, W, maxComposerRows);
+  const maxComposerRows = approval ? 1 : Math.min(6, Math.max(1, Math.floor((H - 3 - reserved) / 3)));
+  const composer = layoutComposer(input, W, maxComposerRows, unicode);
   const composerHeight = composer.rows.length;
   const inputTop = H - 1 - composerHeight;
-
-  // Clamp popup rows so the header, one transcript row, and blocks still fit.
-  const maxAbove = Math.max(0, inputTop - 4);
+  const maxAbove = Math.max(0, inputTop - 1);
   completionCount = Math.min(completionCount, Math.max(0, maxAbove - approvalHeight - queueCount - workersCount));
 
   let cursor = inputTop;
@@ -1309,29 +1226,28 @@ export function renderScreen({
         maxRows: Math.min(7, remainingForTodos),
         running: Boolean(view.running),
         spinner,
+        unicode,
       })
     : [];
   const todoHeight = todoLines.length;
   const todoTop = todoHeight ? cursor - todoHeight : cursor;
   if (todoHeight) cursor = todoTop;
   const bodyBottom = cursor - 1;
-  const bodyHeight = Math.max(1, bodyBottom - 1);
-  const body = renderBody(view, W);
-  if (body.length === 0 && bodyHeight >= 16 && W >= 74 && unicode && !approvalHeight && !completionCount && !todoHeight) {
-    const welcome = renderWelcomeLines({
-      width: W,
-      version: cleanVersion,
-      providerLabel: cleanProvider,
-      sessionLabel: cleanSession,
-    });
+  const bodyHeight = Math.max(0, bodyBottom - 1);
+  const body = renderBody(view, W, unicode);
+  if (body.length === 0 && bodyHeight >= 16 && !approvalHeight && !completionCount && !todoHeight) {
+    const info = { width: W, version: cleanVersion, providerLabel: cleanProvider, sessionLabel: cleanSession };
+    const welcome = unicode && W >= 48 && bodyHeight >= HAND_ART.length + 5
+      ? renderLogoLines(info)
+      : renderWelcomeLines(info).lines;
     const topPad = Math.max(0, Math.floor((bodyHeight - welcome.length) / 2));
     for (let i = 0; i < welcome.length && 1 + topPad + i < H - 1; i++) {
       lines[1 + topPad + i] = welcome[i];
     }
   }
   if (!body.length && !lines.slice(1).some(Boolean) && !approvalHeight && !completionCount && !todoHeight) {
-    lines[1] = paint(BOLD, truncate(' Describe a task below', W));
-    if (bodyHeight >= 3) lines[2] = paint(DIM, truncate(' Enter sends · /help', W));
+    lines[1] = paint(BOLD, clip(' Describe a task below', W));
+    if (bodyHeight >= 3) lines[2] = paint(DIM, clip(chrome(' Enter sends · /help', unicode), W));
   }
   const maxScroll = Math.max(0, body.length - bodyHeight);
   const offset = Math.min(Math.max(0, scroll), maxScroll);
@@ -1353,13 +1269,15 @@ export function renderScreen({
   }
 
   if (completionCount) {
-    const selected = Math.min(Math.max(0, completion?.selected ?? 0), completionCount - 1);
+    const selected = Math.min(Math.max(0, completion?.selected ?? 0), completionItems.length - 1);
+    const start = Math.max(0, selected - completionCount + 1);
     for (let i = 0; i < completionCount; i++) {
-      const item = completionItems[i];
+      const index = start + i;
+      const item = completionItems[index];
       const raw = `${item.label ?? ''}${item.detail ? `  ${item.detail}` : ''}`;
-      const content = truncate(` ${sanitizeTerminalText(raw, { singleLine: true })}`, W);
+      const content = clip(`${index === selected ? '> ' : '  '}${sanitizeTerminalText(raw, { singleLine: true })}`, W);
       lines[completionTop + i] =
-        i === selected
+        index === selected
           ? paint(INVERSE, padEndWidth(content, W))
           : paint(DIM, padEndWidth(content, W));
     }
@@ -1370,18 +1288,18 @@ export function renderScreen({
     const parts = subagentItems.map((w) => {
       const glyph = w.state === 'running' ? spin : w.state === 'ok' ? '✓' : '✗';
       const label = sanitizeTerminalText(w.name, { singleLine: true });
-      return `${glyph} ${label}`;
+      return `${chrome(glyph, unicode)} ${label}`;
     });
     const anyFailed = subagentItems.some((w) => w.state === 'failed');
     const anyRunning = subagentItems.some((w) => w.state === 'running');
     const color = anyRunning ? CYAN : anyFailed ? RED : GREEN;
-    lines[workersRow] = paint(color, truncate(`  ⚡ workers: ${parts.join('  ·  ')}`, W));
+    lines[workersRow] = paint(color, clip(`  ${chrome('⚡', unicode)} workers: ${parts.join(chrome('  ·  ', unicode))}`, W));
   }
 
   if (queueCount) {
     const first = sanitizeTerminalText(queueItems[0], { singleLine: true }).replace(/\s+/g, ' ').trim();
     const more = queueItems.length > 1 ? `  (+${queueItems.length - 1} more)` : '';
-    lines[queueRow] = paint(YELLOW, truncate(`  ↳ queued: ${first}${more}`, W));
+    lines[queueRow] = paint(YELLOW, clip(`  ${chrome('↳', unicode)} queued: ${first}${more}`, W));
   }
 
   for (let i = 0; i < composerHeight; i++) {
@@ -1391,10 +1309,8 @@ export function renderScreen({
   const cursorCol = composer.cursorCol;
 
   const usage = view.usage;
-  const scrollBadge = offset > 0 ? `  ↑ ${offset} lines` : '';
-  const left = view.running
-    ? `${SPINNER[Math.abs(spinner) % SPINNER.length]} working… (Ctrl+C abort)${scrollBadge}`
-    : ` ready${scrollBadge}`;
+  const scrollBadge = offset > 0 ? chrome(`  ↑ ${offset} lines`, unicode) : '';
+  const left = view.running ? chrome(`${SPINNER[Math.abs(spinner) % SPINNER.length]} working… (Ctrl+C abort)`, unicode) : ' ready';
   const windowTokens = Math.max(1, Number(contextWindow) || 128000);
   const ctxPct = Math.min(999, Math.round((100 * (view.contextTokens ?? 0)) / windowTokens));
   const baseCost = estimateCostUsd(model, usage, modelPricing);
@@ -1411,12 +1327,33 @@ export function renderScreen({
         ? ` · $${totalCost.toFixed(4)}`
         : '';
   const cacheText = usage.cacheRead ? ` cache ${formatTokens(usage.cacheRead)}` : '';
-  const right = `turn ${view.turn} step ${view.step} · ctx ${ctxPct}% · ${formatTokens(usage.input)} in ${formatTokens(usage.output)} out${cacheText}${costText} · /help `;
-  const gap = Math.max(1, W - displayWidth(left) - displayWidth(right));
-  const statusText = padEndWidth(truncate(`${left}${' '.repeat(gap)}${right}`, W), W);
-  lines[H - 1] = paint(`${INVERSE};${DIM}`, statusText);
+  const separator = chrome(' · ', unicode);
+  const metrics = [`turn ${view.turn} step ${view.step}`, `ctx ${ctxPct}%`, `${formatTokens(usage.input)} in ${formatTokens(usage.output)} out${cacheText}`, costText.replace(/^ · /, '')].filter(Boolean);
+  let status;
+  if (panel) {
+    status = panel.pages > 1 ? `Approval ${panel.page + 1}/${panel.pages} [v] next` : 'Approval required';
+    if (displayWidth(status) > W) status = `Approval [v] next`;
+  } else {
+    const expanded = left + scrollBadge;
+    const compact = view.running ? 'working Ctrl+C' : 'ready';
+    const right = metrics.join(separator) + separator + '/help ';
+    if (displayWidth(expanded) + displayWidth(right) + 1 <= W) {
+      status = expanded + ' '.repeat(W - displayWidth(expanded) - displayWidth(right)) + right;
+    } else {
+      const parts = [compact];
+      const add = value => { if (value && displayWidth([...parts, value, '/help'].join(separator)) <= W) parts.push(value); };
+      add(offset > 0 ? `^${offset} lines` : '');
+      if (maxCostUsd != null) add(costText.replace(/^ · /, ''));
+      add(metrics[1]);
+      if (maxCostUsd == null) add(costText.replace(/^ · /, ''));
+      add(metrics[2]);
+      status = [...parts, '/help'].join(separator);
+      if (displayWidth(status) > W) status = compact + ' /help';
+    }
+  }
+  lines[H - 1] = paint(`${INVERSE};${DIM}`, padEndWidth(status, W));
 
-  return { lines, cursorRow, cursorCol, scroll: offset, maxScroll, bodyLength: body.length };
+  return { lines, frameRows: lines, cursorRow, cursorCol, scroll: offset, maxScroll, bodyLength: body.length, approvalPage: panel?.page ?? 0, approvalPages: panel?.pages ?? 0 };
 }
 
 // ---------- interactive driver ----------
@@ -1448,6 +1385,8 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
   let lastBodyLength = 0;
   let spinner = 0;
   let nextApprovalId = 0;
+  let approvalPage = 0;
+  let approvalPages = 0;
   let pendingApproval = null; // { id, req, resolve }
   let controller = null;
   let activeRun = null;
@@ -1508,7 +1447,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
 
   const currentCompletion = () => {
     if (completionDismissed || pendingApproval) return null;
-    const before = input.text.slice(0, input.cursor);
+    const before = graphemes(input.text).slice(0, input.cursor).join('');
     const files = before.includes('@') ? getWorkspaceFiles() : [];
     const custom = before.startsWith('/')
       ? (runtime?.customCommands ?? []).map((c) => ({
@@ -1536,7 +1475,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     const providerLabel = activeModel && activeProvider
       ? `${activeProvider}:${activeModel}`
       : (activeProvider ?? '');
-    const currentBodyLen = renderBody(view, W).length;
+    const currentBodyLen = renderBody(view, W, caps.unicode).length;
     if (scroll > 0 && currentBodyLen > lastBodyLength) {
       scroll += currentBodyLen - lastBodyLength;
     }
@@ -1548,6 +1487,8 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
         : null;
     const screen = renderScreen({
       unicode: caps.unicode,
+      color: caps.color,
+      approvalPage,
       view,
       width: W,
       height: H,
@@ -1566,12 +1507,14 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
       spentUsd,
     });
     scroll = screen.scroll;
+    approvalPage = screen.approvalPage;
+    approvalPages = screen.approvalPages;
     lastBodyLength = screen.bodyLength;
     let frame = `${ESC}H`;
-    themedFrame(theme, caps, screen.lines).forEach((line, i) => {
+    themedFrame(theme, caps, screen.frameRows).forEach((line, i) => {
       frame += `${ESC}${i + 1};1H${ESC}2K${line}`;
     });
-    frame += view.running ? `${ESC}?25l` : `${ESC}${screen.cursorRow};${screen.cursorCol}H${ESC}?25h`;
+    frame += pendingApproval ? `${ESC}?25l` : `${ESC}${screen.cursorRow};${screen.cursorCol}H${ESC}?25h`;
     stdout.write(frame);
   };
 
@@ -1595,6 +1538,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
   const askApproval = (req) =>
     new Promise((resolve) => {
       const id = ++nextApprovalId;
+      approvalPage = 0;
       pendingApproval = { id, req, resolve };
       render();
     });
@@ -1909,10 +1853,27 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     return true;
   };
 
-  const submit = (raw) => {
+  const drainQueue = () => {
+    if (!finished && !finalized && !activeRun && queue.length > 0) submit(queue.shift(), { queued: true });
+  };
+
+  const submit = (raw, { queued = false } = {}) => {
     const text = raw.trim();
     if (finished) return;
-    if (view.running) {
+    const name = text.split(/\s+/)[0].toLowerCase();
+    const isExit = name === '/exit' || name === '/quit' || name === '/q';
+    // A queued prompt must not wipe the draft the user is typing now.
+    const consumeInput = () => {
+      if (queued) return;
+      history.push(text);
+      historyIndex = history.length;
+      historyDraft = '';
+      input.text = '';
+      input.cursor = 0;
+      resetCompletion();
+    };
+    // activeRun also covers async slash commands (/compact, /land), which must not overlap a turn.
+    if ((view.running || activeRun) && !isExit) {
       if (!text && pendingImages.length === 0) {
         render();
         return;
@@ -1920,12 +1881,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
       // Mid-turn steering: queue the next prompt and run it as soon as this turn settles.
       if (queue.length >= 16) queue.shift();
       queue.push(text);
-      history.push(text);
-      historyIndex = history.length;
-      historyDraft = '';
-      input.text = '';
-      input.cursor = 0;
-      resetCompletion();
+      consumeInput();
       render();
       return;
     }
@@ -1946,9 +1902,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
       render();
       return;
     }
-    if (text.startsWith('/')) resetCompletion();
-    const name = text.split(/\s+/)[0].toLowerCase();
-    if (name === '/exit' || name === '/quit' || name === '/q') {
+    if (isExit) {
       shutdown(lastOk ? 0 : 1);
       return;
     }
@@ -1962,23 +1916,17 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
         });
         promptText = matched.prompt;
       } else {
-        input.text = '';
-        input.cursor = 0;
+        consumeInput();
         scroll = 0;
-        history.push(text);
-        historyIndex = history.length;
         const cmdPromise = executeCommand(text).finally(() => {
           if (activeRun === cmdPromise) activeRun = null;
+          drainQueue();
         });
         activeRun = cmdPromise;
         return;
       }
     }
-    history.push(text);
-    historyIndex = history.length;
-    historyDraft = '';
-    input.text = '';
-    input.cursor = 0;
+    consumeInput();
     scroll = 0;
     view.running = true;
     view.stopReason = null;
@@ -2003,21 +1951,18 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
         view.draftTools = [];
         if (activeRun === runPromise) activeRun = null;
         render();
-        if (!finished && !finalized && queue.length > 0) {
-          submit(queue.shift());
-        }
+        drainQueue();
       }
     })();
     activeRun = runPromise;
   };
 
-  const chars = () => [...input.text];
+  const chars = () => graphemes(input.text);
   const insertText = (text) => {
     const list = chars();
-    const pieces = [...text];
-    list.splice(input.cursor, 0, ...pieces);
-    input.text = list.join('');
-    input.cursor += pieces.length;
+    const before = list.slice(0, input.cursor).join('') + text;
+    input.text = before + list.slice(input.cursor).join('');
+    input.cursor = graphemes(before).length;
     resetCompletion();
   };
 
@@ -2025,7 +1970,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     const before = input.text.slice(0, Math.max(0, completion.start));
     const after = input.text.slice(Math.min(input.text.length, completion.end));
     input.text = `${before}${item.insert}${after}`;
-    input.cursor = [...`${before}${item.insert}`].length;
+    input.cursor = graphemes(`${before}${item.insert}`).length;
     resetCompletion();
   };
 
@@ -2040,6 +1985,8 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     input.text = historyIndex === history.length ? historyDraft : history[historyIndex];
     input.cursor = chars().length;
     resetCompletion();
+    // A recalled "/cmd" must not open the popup, or Up/Down get stuck inside it.
+    completionDismissed = true;
   };
 
   const moveVerticalInComposer = (direction) => {
@@ -2053,11 +2000,15 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     for (let i = 0; i < lineStarts.length; i++) {
       if (lineStarts[i] <= input.cursor) lineIdx = i;
     }
-    const col = input.cursor - lineStarts[lineIdx];
+    const col = displayWidth(list.slice(lineStarts[lineIdx], input.cursor).join(''));
     const targetLine = direction === 'up' ? lineIdx - 1 : lineIdx + 1;
     if (targetLine < 0 || targetLine >= lineStarts.length) return false;
     const targetEnd = targetLine + 1 < lineStarts.length ? lineStarts[targetLine + 1] - 1 : list.length;
-    input.cursor = Math.min(targetEnd, lineStarts[targetLine] + col);
+    let target = lineStarts[targetLine], used = 0;
+    while (target < targetEnd && used + charWidth(list[target]) <= col) {
+      used += charWidth(list[target++]);
+    }
+    input.cursor = target;
     return true;
   };
 
@@ -2071,7 +2022,17 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
         render();
         return;
       }
-      if (key.key === 'paste' || key.key === 'mouse' || key.key === 'wheel-up' || key.key === 'wheel-down') {
+      if (key.key === 'pageup' || key.key === 'wheel-up') {
+        approvalPage = Math.max(0, approvalPage - 1);
+        render();
+        return;
+      }
+      if (key.key === 'pagedown' || key.key === 'wheel-down' || (key.key === 'text' && key.text.toLowerCase() === 'v')) {
+        approvalPage = (approvalPage + 1) % Math.max(1, approvalPages);
+        render();
+        return;
+      }
+      if (key.key === 'paste' || key.key === 'mouse') {
         return;
       }
       const choice = approvalChoice(key, pendingApproval.req);
@@ -2085,6 +2046,11 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
       if (view.running && controller) {
         queue.length = 0;
         controller.abort();
+        render();
+      } else if (input.text) {
+        input.text = '';
+        input.cursor = 0;
+        resetCompletion();
         render();
       } else {
         shutdown(lastOk ? 0 : 1);
@@ -2158,7 +2124,7 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
         render();
         return;
       }
-      insertText(key.text);
+      insertText(sanitizeTerminalText(key.text));
       render();
       return;
     }
@@ -2171,6 +2137,17 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
         resetCompletion();
         render();
         return;
+      }
+      // Enter on a partial "/cmd" or "@file" accepts the highlighted item instead of sending it.
+      const completion = currentCompletion();
+      if (completion) {
+        const typed = `${completion.type === 'file' ? '@' : '/'}${completion.query}`;
+        if (!completion.items.some((item) => item.label === typed)) {
+          const index = Math.min(Math.max(0, completionIndex), completion.items.length - 1);
+          applyCompletion(completion, completion.items[index]);
+          render();
+          return;
+        }
       }
       submit(input.text);
       return;
@@ -2198,18 +2175,20 @@ export async function runTui({ options, opts = {}, io, runtime: injected = null 
     } else if (key.key === 'right') {
       input.cursor = Math.min(chars().length, input.cursor + 1);
       resetCompletion();
-    } else if (key.key === 'home' || key.key === 'kill-start') {
-      if (key.key === 'kill-start') {
-        const list = chars();
-        list.splice(0, input.cursor);
-        input.text = list.join('');
-      }
-      input.cursor = 0;
-      resetCompletion();
-    } else if (key.key === 'end' || key.key === 'kill-end') {
+    } else if (['home', 'end', 'kill-start', 'kill-end'].includes(key.key)) {
+      // Readline keys act on the current line, not the whole multiline draft.
       const list = chars();
-      if (key.key === 'kill-end') input.text = list.slice(0, input.cursor).join('');
-      input.cursor = chars().length;
+      const lineStart = list.lastIndexOf('\n', input.cursor - 1) + 1;
+      const start = input.cursor === 0 ? 0 : lineStart;
+      const newline = list.indexOf('\n', input.cursor);
+      const end = newline === -1 ? list.length : newline;
+      if (key.key === 'home') input.cursor = start;
+      else if (key.key === 'end') input.cursor = end;
+      else if (key.key === 'kill-start') {
+        list.splice(start, input.cursor - start);
+        input.cursor = start;
+      } else list.splice(input.cursor, end - input.cursor);
+      input.text = list.join('');
       resetCompletion();
     } else if (key.key === 'kill-word') {
       const list = chars();

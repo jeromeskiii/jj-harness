@@ -21,7 +21,6 @@ import {
   ingestEvent,
   parseKeys,
   renderBody,
-  renderMascot,
   renderScreen,
   runTui,
   sanitizeTerminalText,
@@ -29,6 +28,10 @@ import {
   wrapProse,
   wrapText,
 } from '../src/cli/tui.mjs';
+
+// Pin a UTF-8 locale so glyph assertions do not depend on the host OS: Windows CI has no
+// WT_SESSION or TERM_PROGRAM, so detectUnicode would otherwise pick the ASCII glyph set.
+const UNICODE_IO_ENV = { LANG: 'en_US.UTF-8' };
 
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
 const plain = (text) => String(text).replace(ANSI, '');
@@ -194,7 +197,7 @@ test('tui renderScreen: header, transcript, input cursor, approval bar and statu
   assert.match(screenText, /hello there/);
   assert.match(screenText, /approve write a\.txt \(fs_write\)/);
   assert.match(screenText, /❯ next/);
-  assert.match(screenText, /ready/);
+  assert.match(screenText, /Approval/);
   assert.equal(screen.cursorRow, 13);
   assert.equal(screen.cursorCol, 5);
 });
@@ -264,7 +267,7 @@ test('jjh tui: approval prompt gates a write, y approves, and the turn finishes'
   const output = new FakeOutput(110, 30);
   const running = main(
     ['tui', '--provider', 'mock', '--script', script, '--workspace', ws, '--session', session],
-    { stdin: input, stdout: output, stderr: { write() {} } },
+    { env: UNICODE_IO_ENV, stdin: input, stdout: output, stderr: { write() {} } },
   );
 
   await waitFor(() => output.chunks.length > 0, 'first frame');
@@ -382,7 +385,7 @@ test('tui sanitizes ANSI/OSC/control sequences and restores terminal on SIGTERM'
   const proc = new EventEmitter();
   const running = runTui({
     options: { provider: 'mock', workspaceRoot: ws, sessionPath: join(ws, 'sigterm.jsonl') },
-    io: { stdin: input, stdout: output, process: proc },
+    io: { env: UNICODE_IO_ENV, stdin: input, stdout: output, process: proc },
   });
   await waitFor(() => output.chunks.length > 0, 'first frame');
   proc.emit('SIGTERM');
@@ -536,7 +539,7 @@ test('tui shutdown waits for in-flight turn before sealing and never renders aft
   const proc = new EventEmitter();
   const running = runTui({
     options: { provider: 'mock', workspaceRoot: ws, sessionPath },
-    io: { stdin: input, stdout: output, process: proc },
+    io: { env: UNICODE_IO_ENV, stdin: input, stdout: output, process: proc },
     runtime,
   });
 
@@ -600,7 +603,7 @@ test('tui footer sanitizes escape sequences and newlines in session path', async
   const proc = new EventEmitter();
   const running = runTui({
     options: { provider: 'mock', workspaceRoot: ws },
-    io: { stdin: input, stdout: output, process: proc },
+    io: { env: UNICODE_IO_ENV, stdin: input, stdout: output, process: proc },
     runtime: { session: fakeSession, run: base.run },
   });
   await waitFor(() => output.chunks.length > 0, 'first frame');
@@ -669,6 +672,7 @@ test('tui shutdown waits for active run before sealing on SIGTERM', async () => 
     options: { provider: 'openai', model: 'gpt-4o-mini' },
     opts: {},
     io: {
+      env: UNICODE_IO_ENV,
       stdin: input,
       stdout: output,
       stderr: { write: (s) => stderr.push(s) },
@@ -763,7 +767,7 @@ test('tui restores terminal modes and exits 130 on external SIGINT', async () =>
   const proc = new EventEmitter();
   const running = runTui({
     options: { provider: 'mock', workspaceRoot: ws, sessionPath: join(ws, 'sigint.jsonl') },
-    io: { stdin: input, stdout: output, process: proc },
+    io: { env: UNICODE_IO_ENV, stdin: input, stdout: output, process: proc },
   });
   await waitFor(() => output.chunks.length > 0, 'first frame');
   proc.emit('SIGINT');
@@ -795,7 +799,7 @@ test('tui pure: wrapProse word-wraps, parseKeys handles paste/newline/mouse, cur
     ['newline', 'newline', 'wheel-up', 'wheel-down', 'toggle-tools'],
   );
 
-  // Cursor off-by-one: at W=24, available=22, 22 chars must scroll left by 1 so cursor fits at col 24 cleanly.
+  // Cursor off-by-one: at W=24, available=22, a cursor after 22 chars must wrap to the next row.
   const view = createView();
   const s = renderScreen({
     view,
@@ -803,8 +807,10 @@ test('tui pure: wrapProse word-wraps, parseKeys handles paste/newline/mouse, cur
     height: 10,
     input: { text: '1234567890123456789012', cursor: 22 },
   });
-  assert.equal(s.cursorCol, 24);
-  assert.equal(plain(s.lines[8]), '❯ 234567890123456789012');
+  assert.equal(s.cursorCol, 3);
+  assert.equal(s.cursorRow, 9);
+  assert.equal(plain(s.lines[7]), '❯ 1234567890123456789012');
+  assert.equal(plain(s.lines[8]), '  ');
 
   // Multiline composer renders continuation lines and adjusts cursorRow.
   const multi = renderScreen({
@@ -898,7 +904,7 @@ test('tui: mouse wheel scroll badge, Ctrl+O collapsible tool output, and slash c
   const output = new FakeOutput(90, 16);
   const running = runTui({
     options: { provider: 'mock', model: 'initial-model', workspaceRoot: ws },
-    io: { stdin: input, stdout: output, process: new EventEmitter() },
+    io: { env: UNICODE_IO_ENV, stdin: input, stdout: output, process: new EventEmitter() },
     runtime,
   });
 
@@ -950,7 +956,7 @@ test('tui sessionInfo handles Windows backslash paths cleanly', async () => {
   const output = new FakeOutput(90, 14);
   const running = runTui({
     options: { provider: 'mock', workspaceRoot: ws },
-    io: { stdin: input, stdout: output, process: new EventEmitter() },
+    io: { env: UNICODE_IO_ENV, stdin: input, stdout: output, process: new EventEmitter() },
     runtime: { ...base, session: fakeSession },
   });
   await waitFor(() => output.text().includes('my-jj-repo'), 'header with windows folder name');
@@ -959,14 +965,7 @@ test('tui sessionInfo handles Windows backslash paths cleanly', async () => {
   assert.equal(await running, 0);
 });
 
-test('tui mascot renders 16 half-block rows on empty welcome screen and clears once messages arrive', () => {
-  const sprite = renderMascot();
-  assert.equal(sprite.length, 16);
-  for (const row of sprite) {
-    assert.equal(displayWidth(plain(row)), 44);
-    assert.ok(row.includes('▀') || row.includes('▄'));
-  }
-
+test('tui welcome screen shows the logo when it fits and clears once messages arrive', () => {
   const emptyView = createView();
   const wide = renderScreen({
     view: emptyView,
@@ -977,16 +976,23 @@ test('tui mascot renders 16 half-block rows on empty welcome screen and clears o
   });
   const widePlain = wide.lines.map(plain);
   assert.ok(widePlain.some((l) => l.includes('jj-harness')), 'welcome title shown on tall empty frame');
-  assert.ok(widePlain.some((l) => l.includes('▀')), 'mascot sprite shown on tall empty frame');
+  assert.ok(widePlain.some((l) => l.includes('session 12345678')), 'welcome session shown on tall empty frame');
+  assert.ok(widePlain.some((l) => l.includes('Ctrl+C abort/exit')), 'welcome hints shown on tall empty frame');
+  assert.ok(widePlain.some((l) => /[\u2801-\u28ff]/.test(l)), 'hand logo shown on tall wide frame');
   for (const line of widePlain) assert.ok(displayWidth(line) <= 90, `line overflow: ${line}`);
 
-  // Narrow or short viewports omit the welcome splash so frames stay uncluttered.
+  // Short viewports omit the welcome splash so frames stay uncluttered.
   const tight = renderScreen({ view: emptyView, width: 90, height: 12 });
-  assert.equal(tight.lines.map(plain).some((l) => l.includes('▀')), false);
+  assert.equal(tight.lines.map(plain).some((l) => l.includes('Ctrl+C abort/exit')), false);
+
+  // Narrow, colorless, ASCII terminals get the plain text welcome.
+  const plainOnly = renderScreen({ view: emptyView, width: 40, height: 24, unicode: false, color: 'none' });
+  assert.ok(plainOnly.lines.map(plain).some((l) => l.includes('jj-harness')), 'welcome title shown without color');
+  assert.equal(plainOnly.lines.map(plain).some((l) => /[▀▄\u2801-\u28ff]/.test(l)), false, 'no art in ASCII mode');
 
   // Once a message arrives, the transcript replaces the welcome splash.
   ingestEvent(emptyView, { type: 'user/input', data: { text: 'hello' } });
   const active = renderScreen({ view: emptyView, width: 90, height: 24 });
-  assert.equal(active.lines.map(plain).some((l) => l.includes('▀')), false);
+  assert.equal(active.lines.map(plain).some((l) => l.includes('Ctrl+C abort/exit')), false);
   assert.ok(active.lines.map(plain).some((l) => l.includes('hello')));
 });

@@ -53,8 +53,30 @@ Each port is generated from the active theme tokens.
 
 The TUI uses the selected theme for message roles, approvals, composer and status.
 Use `jjh tui --theme phoenix` to override the stored theme. The TUI follows the
-terminal dimensions. Narrow welcome screens omit the mascot. NO_COLOR removes
-styling while cursor positioning remains active. CLI_REDUCE_MOTION=1 freezes
+terminal dimensions. The welcome screen appears on tall empty frames and shows
+the JUJUTSU hand logo when the terminal is large enough. NO_COLOR removes styling while cursor positioning remains active. CLI_REDUCE_MOTION=1 freezes
 spinner updates. The preview timeline uses + for good and x for bad. Its metrics
 are illustrative. Contrast checks use reference palettes for indexed colors,
 which can differ from a user's terminal settings.
+
+### Interaction clarity
+
+- Approval requests take precedence over queued work, worker status and the plan.
+  The action rows remain visible independently of the details. `y` allows once,
+  `n` (or Enter/Esc) denies; write requests also offer remembered tool/path
+  permissions. `v`, Page Down or wheel-down cycles through the full wrapped
+  target and preview; Page Up or wheel-up moves back. The footer shows the page.
+- The completion viewport follows the actual keyboard selection and uses a
+  textual `>` marker, including when color is disabled.
+- Unicode editing, wrapping, cursor placement and completion use grapheme
+  clusters; completion replacement offsets are UTF-16 string offsets.
+- ASCII terminal chrome uses simple symbols without transliterating user text.
+  Without Unicode, or on small terminals, the welcome screen is plain text.
+- The status footer prioritizes work state, abort shortcut and help at compact
+  widths, adding context, costs and other metrics as space allows.
+- Minimum supported interactive viewport is 24 columns by 8 rows.
+- `y`, `n`, `a` and `p` act only as single keys (or their auto-repeat); typed
+  ahead words do not answer an approval.
+- Enter on a partial `/command` or `@file` accepts the highlighted item.
+- Long prompts and notices wrap. Home, End, Ctrl+A/E/U/K act on the current line.
+- Ctrl+C clears a non-empty draft before it exits.
