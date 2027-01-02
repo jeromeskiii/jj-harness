@@ -305,6 +305,7 @@ test('pre-tool blocks matching edits, post-tool formats & injects output, on-sto
     const rt = createRuntime({
       workspaceRoot: ws,
       sessionPath: join(sessionDir, 'hooks.jsonl'),
+      trustProject: true,
       provider: 'mock',
       configPath: 'none',
       env: { ...process.env, VENICE_API_KEY: 'VENICE_INFERENCE_KEY_supersecret12345', JJH_API_KEY: 'sk-topsecret123456' },
@@ -364,7 +365,7 @@ test('pre-tool blocks matching edits, post-tool formats & injects output, on-sto
     assert.match(checkHooks(cfgOff).detail, /disabled/);
 
     // 6. doctor reports enabled hooks and commands
-    const cfgOn = Config.load({ workspaceRoot: ws, configPath: 'none' });
+    const cfgOn = Config.load({ workspaceRoot: ws, configPath: 'none', trustProject: true });
     const hCheck = checkHooks(cfgOn);
     assert.equal(hCheck.status, 'ok');
     assert.match(hCheck.detail, /pre-tool=1.*post-tool=1.*on-stop=1/);

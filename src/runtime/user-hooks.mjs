@@ -168,10 +168,12 @@ function hookMatches(hook, payload) {
   return true;
 }
 
+export const HOOK_PLACEHOLDER = /\{(tool|path|event|stopReason|workspace|sessionId)\}/g;
+
 // Per-token template expansion (never shell-interpolated).
 function expandArgv(argv, vars) {
   return argv.map((token) =>
-    token.replace(/\{(tool|path|event|stopReason|workspace|sessionId)\}/g, (_, key) => String(vars[key] ?? '')),
+    token.replace(HOOK_PLACEHOLDER, (_, key) => String(vars[key] ?? '')),
   );
 }
 

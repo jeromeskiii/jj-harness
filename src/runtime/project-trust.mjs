@@ -1,0 +1,78 @@
+// Project trust: `.jjh/mcp.json` and `.jjh/hooks.json` come with the repository but start programs
+// on the host, so each file is ignored until the user has approved its exact content.
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+
+const PROJECT_FILES = Object.freeze(['mcp.json', 'hooks.json']);
+
+function canonicalPath(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+export function isInsideDir(path, dir) {
+  const rel = relative(canonicalPath(dir), canonicalPath(path));
+  return !/^\.\.(?:[\\/]|$)/.test(rel) && !isAbsolute(rel);
+}
+
+function readStore(storePath) {
+  let raw;
+  try {
+    raw = readFileSync(storePath, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return {};
+    throw err;
+  }
+  const projects = JSON.parse(raw)?.projects;
+  return projects && typeof projects === 'object' && !Array.isArray(projects) ? projects : {};
+}
+
+/**
+ * Read every project file once and decide whether it may be used. Callers must parse the returned
+ * `raw` rather than read the path again, so the content that runs is the content that was approved.
+ */
+export function inspectProjectFiles({ workspaceRoot, storePath = null, trustAll = false, approved = {}, ignore = [] }) {
+  let remembered = {};
+  try {
+    if (storePath) remembered = readStore(storePath)[canonicalPath(workspaceRoot)] ?? {};
+  } catch {
+    // An unreadable store must not grant trust.
+  }
+  const files = [];
+  for (const name of PROJECT_FILES) {
+    if (ignore.includes(name)) continue;
+    const path = join(workspaceRoot, '.jjh', name);
+    let raw;
+    try {
+      raw = readFileSync(path, 'utf8');
+    } catch (err) {
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') continue;
+      throw err;
+    }
+    const digest = createHash('sha256').update(raw).digest('hex');
+    files.push({
+      name,
+      path,
+      raw,
+      digest,
+      trusted: trustAll || approved[name] === digest || remembered[name] === digest,
+      changed: typeof remembered[name] === 'string' && remembered[name] !== digest,
+    });
+  }
+  return files;
+}
+
+export function rememberProjectFiles({ workspaceRoot, storePath, approved }) {
+  const projects = readStore(storePath);
+  const key = canonicalPath(workspaceRoot);
+  projects[key] = { ...projects[key], ...approved };
+  mkdirSync(dirname(storePath), { recursive: true });
+  // Rename into place so a crash cannot leave a half-written store that drops every approval.
+  const tmp = `${storePath}.${randomUUID()}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify({ projects }, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+  renameSync(tmp, storePath);
+}

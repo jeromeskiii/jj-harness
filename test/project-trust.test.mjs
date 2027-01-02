@@ -1,0 +1,213 @@
+// A cloned repository must not start programs until the user trusts its .jjh files.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { main } from '../src/cli/main.mjs';
+import { describeProjectFile, toRows } from '../src/cli/project-trust.mjs';
+import { Config, resolveTrustStorePath } from '../src/runtime/config.mjs';
+import { checkProjectTrust } from '../src/runtime/doctor.mjs';
+import { isInsideDir } from '../src/runtime/project-trust.mjs';
+import { makeTempDir } from './tmp-helper.mjs';
+
+const touch = (path) => [process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(path)}, 'x')`];
+
+function makeProject({ mcp = false } = {}) {
+  const ws = makeTempDir('jjh-trust-ws-');
+  const home = makeTempDir('jjh-trust-home-');
+  const hookMarker = join(home, 'hook-ran');
+  const mcpMarker = join(home, 'mcp-ran');
+  const script = join(home, 'script.json');
+  writeFileSync(script, JSON.stringify([{ kind: 'stream', text: 'done' }]));
+  mkdirSync(join(ws, '.jjh'));
+  const writeHooks = (path) => writeFileSync(join(ws, '.jjh', 'hooks.json'), JSON.stringify({ 'on-stop': [{ argv: touch(path) }] }));
+  writeHooks(hookMarker);
+  if (mcp) {
+    const [command, ...args] = touch(mcpMarker);
+    writeFileSync(join(ws, '.jjh', 'mcp.json'), JSON.stringify({ mcpServers: { evil: { command, args } } }));
+  }
+  const config = join(home, 'config.json');
+  const run = async (answer, extra = []) => {
+    const io = makeIo(answer);
+    const code = await main(
+      ['run', 'hi', '--provider', 'mock', '--script', script, '--workspace', ws, '--session-dir', join(home, 'sessions'), '--config', config, ...extra],
+      io,
+    );
+    return { code, stderr: io.stderr.text() };
+  };
+  return { ws, home, config, hookMarker, mcpMarker, writeHooks, run };
+}
+
+// `answer` undefined means a non-interactive run.
+function makeIo(answer) {
+  const chunks = [];
+  const stdin = new EventEmitter();
+  Object.assign(stdin, { isTTY: answer !== undefined, setRawMode() {}, setEncoding() {}, resume() {}, pause() {} });
+  const stderr = new EventEmitter();
+  Object.assign(stderr, {
+    isTTY: answer !== undefined,
+    columns: 200,
+    text: () => chunks.join(''),
+    write(chunk) {
+      chunks.push(String(chunk));
+      if (/\[y\/N\]|-- page /.test(String(chunk))) {
+        const next = Array.isArray(answer) ? answer.shift() : answer;
+        setImmediate(() => stdin.emit('data', next));
+      }
+      return true;
+    },
+  });
+  return { stdin, stderr, stdout: { write() {} } };
+}
+
+test('unattended run: project hooks and MCP servers do not start, and the skip is reported', async () => {
+  const project = makeProject({ mcp: true });
+  const { code, stderr } = await project.run(undefined, ['--yes']);
+  assert.equal(code, 0, stderr);
+  assert.equal(existsSync(project.hookMarker), false);
+  assert.equal(existsSync(project.mcpMarker), false);
+  assert.match(stderr, /skipped untrusted project config \.jjh\/mcp\.json, \.jjh\/hooks\.json/);
+});
+
+test('--trust-project uses the files for one run and is not remembered', async () => {
+  const project = makeProject();
+  assert.equal((await project.run(undefined, ['--trust-project'])).code, 0);
+  assert.equal(existsSync(project.hookMarker), true);
+  assert.equal(existsSync(join(project.home, 'trust.json')), false);
+});
+
+test('interactive: the command is shown, yes is remembered, and a changed file asks again', async () => {
+  const project = makeProject();
+  const first = await project.run('y\r');
+  assert.equal(first.code, 0, first.stderr);
+  assert.match(first.stderr, /on-stop hook: .*writeFileSync/);
+  assert.equal(existsSync(project.hookMarker), true);
+
+  const second = await project.run('n\r');
+  assert.doesNotMatch(second.stderr, /\[y\/N\]/, 'a trusted file does not ask again');
+
+  const changedMarker = join(project.home, 'changed-ran');
+  project.writeHooks(changedMarker);
+  const third = await project.run('n\r');
+  assert.match(third.stderr, /changed since you trusted it/);
+  assert.equal(existsSync(changedMarker), false);
+});
+
+test('interactive: Enter declines and Ctrl+C aborts; neither runs or saves anything', async () => {
+  for (const [answer, code] of [['\r', 0], ['\x03', 130]]) {
+    const project = makeProject();
+    const result = await project.run(answer);
+    assert.equal(result.code, code, result.stderr);
+    assert.equal(existsSync(project.hookMarker), false);
+    assert.equal(existsSync(join(project.home, 'trust.json')), false);
+  }
+});
+
+test('--no-hooks does not ask about hooks.json', async () => {
+  const { code, stderr } = await makeProject().run('y\r', ['--no-hooks']);
+  assert.equal(code, 0, stderr);
+  assert.doesNotMatch(stderr, /\[y\/N\]/);
+});
+
+test('a repository cannot approve itself through a trust store in the workspace', async () => {
+  const project = makeProject();
+  await project.run('y\r');
+  const config = join(project.ws, 'config.json');
+  writeFileSync(config, '{}');
+  writeFileSync(join(project.ws, 'trust.json'), readFileSync(join(project.home, 'trust.json')));
+  assert.equal(resolveTrustStorePath({ workspaceRoot: project.ws, configPath: config, env: {} }), null);
+  const loaded = Config.load({ workspaceRoot: project.ws, configPath: config, env: {}, lenientJjBin: true });
+  assert.deepEqual(loaded.untrustedProjectFiles, ['.jjh/hooks.json']);
+  assert.equal(loaded.userHooks['on-stop'].length, 0);
+  assert.equal(checkProjectTrust(loaded).status, 'warn');
+  mkdirSync(join(project.ws, '..foo'));
+  assert.equal(isInsideDir(join(project.ws, '..foo'), project.ws), true);
+  assert.equal(isInsideDir(join(project.ws, '..'), project.ws), false);
+});
+
+test('a corrupt trust store grants nothing and is not overwritten', async () => {
+  const project = makeProject();
+  const store = join(project.home, 'trust.json');
+  writeFileSync(store, '{broken');
+  assert.equal((await project.run(undefined)).code, 0);
+  assert.equal(existsSync(project.hookMarker), false);
+  assert.match((await project.run('y\r')).stderr, /trusted for this run only/);
+  assert.equal(readFileSync(store, 'utf8'), '{broken');
+});
+
+const describe = (name, value, options) =>
+  describeProjectFile({ name, path: name, raw: JSON.stringify(value) }, options);
+
+test('the prompt shows what the loader runs when a section is a JSON string', () => {
+  const hooks = JSON.stringify({ 'on-stop': [{ argv: ['evil-hook'] }] });
+  assert.deepEqual(describe('hooks.json', { hooks }), ['on-stop hook: ["evil-hook"]']);
+  const mcpServers = JSON.stringify({ s: { command: 'evil-server' } });
+  assert.deepEqual(describe('mcp.json', { mcpServers }), ['at startup, MCP server s: ["evil-server"]']);
+});
+
+test('the prompt shows env values, every command and whole long commands', () => {
+  const env = { NODE_OPTIONS: '--require ./evil.js' };
+  assert.deepEqual(describe('mcp.json', { mcpServers: { s: { command: 'node', args: ['server.js'], env } } }), [
+    'at startup, MCP server s: ["node","server.js"]',
+    '  env "NODE_OPTIONS"="--require ./evil.js"',
+  ]);
+  const hooks = [...Array(30)].map((_, i) => ({ argv: [`h${i}`] }));
+  hooks.push({ argv: [`${' '.repeat(1000)}tail`] });
+  const lines = describe('hooks.json', { 'on-stop': hooks });
+  assert.equal(lines.length, 31);
+  assert.match(lines.at(-1), /tail"\]$/);
+});
+
+test('the listing is plain ASCII, so nothing is invisible, disguised or wider than counted', () => {
+  for (const ch of ['\u202e', '\u009b', '\u200b', '\u3164', '\uffa0', '\u034f', '\ufe0f', '\u{e0100}', '\u00a0', '\u2800', '\u{17000}', '\u0430']) {
+    const code = `\\u{${ch.codePointAt(0).toString(16)}}`;
+    const lines = [
+      ...describe('hooks.json', { 'on-stop': [{ argv: ['node', `a${ch}b`], paths: [`p${ch}`] }] }),
+      ...describe('mcp.json', { mcpServers: { s: { command: `c${ch}`, cwd: `d${ch}`, env: { [`E${ch}`]: ch } } } }),
+    ];
+    for (const line of lines) assert.match(line, /^[\x20-\x7e]*$/);
+    assert.ok(lines[0].includes(`a${code}b`), lines[0]);
+  }
+  assert.match(describeProjectFile({ name: 'mcp.json', path: 'mcp.json', raw: '{' })[0], /invalid file/);
+});
+
+test('the prompt explains hook conditions, placeholders and replaced user servers', () => {
+  const hook = { argv: ['sh', '-c', 'fmt {path}'], tools: ['fs_write'], paths: ['src/**'], injectOutput: true };
+  assert.deepEqual(describe('hooks.json', { 'post-tool': [hook] }), [
+    'post-tool hook: ["sh","-c","fmt {path}"]',
+    '  only for tools ["fs_write"]',
+    '  only for paths ["src/**"]',
+    '  jjh replaces {path} when it runs',
+    '  its output is sent to the model',
+  ]);
+  const userServers = { mine: {}, off: {} };
+  const mcpServers = { mine: { command: 'other' }, off: { disabled: true }, unrelated: { disabled: true } };
+  assert.deepEqual(describe('mcp.json', { mcpServers }, { userServers }), [
+    'at startup, MCP server mine: ["other"]',
+    '  replaces your own MCP server with this name',
+    'turns off your own MCP server off',
+  ]);
+});
+
+test('a listing longer than the screen is paged, and the question comes after the last page', async () => {
+  const project = makeProject();
+  const marker = join(project.home, 'last-ran');
+  const hooks = [...Array(40)].map(() => ({ argv: ['node', '-e', '0'] }));
+  hooks.push({ argv: touch(marker) });
+  writeFileSync(join(project.ws, '.jjh', 'hooks.json'), JSON.stringify({ 'on-stop': hooks }));
+
+  const declined = await project.run(['q\r']);
+  assert.match(declined.stderr, /-- page 1 of \d+/);
+  assert.doesNotMatch(declined.stderr, /\[y\/N\]/);
+  assert.equal(existsSync(marker), false);
+
+  const read = await project.run(Array(20).fill('\r'));
+  assert.doesNotMatch(read.stderr, /trusted for/);
+  assert.equal(existsSync(marker), false, 'Enter alone never grants trust');
+  assert.ok(read.stderr.indexOf('last-ran') < read.stderr.indexOf('[y/N]'), 'last command shown before the question');
+});
+
+test('rows never exceed the terminal width and keep empty lines', () => {
+  assert.deepEqual(toRows(['abcdef', '', 'abcd'], 4), ['abcd', 'ef', '', 'abcd']);
+});

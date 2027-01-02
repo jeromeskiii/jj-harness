@@ -180,6 +180,7 @@ test('config: validateMcpServers, .jjh/mcp.json precedence, LLM key isolation, a
   const loaded = Config.load({
     workspaceRoot: ws,
     configPath: cfgPath,
+    trustProject: true,
     env: {
       PATH: process.env.PATH,
       OPENAI_API_KEY: 'sk-should-not-leak',
@@ -383,6 +384,7 @@ test('runtime + CLI: --allowed-tools, --disallowed-tools, and --require-tool sup
       'mcp__fake__echo',
       '--require-tool',
       'mcp__fake__echo',
+      '--trust-project',
       '--output-format',
       'json',
     ],
@@ -414,6 +416,7 @@ test('runtime + CLI: --allowed-tools, --disallowed-tools, and --require-tool sup
       'mcp',
       '--require-tool',
       'mcp__fake__echo',
+      '--trust-project',
     ],
     badCap.io,
   );
@@ -470,6 +473,7 @@ test('tui and chat: /mcp lists connected servers and tools and closes cleanly on
       workspaceRoot: ws,
       sessionDir,
       configPath: 'none',
+      trustProject: true,
       autoVerify: false,
       script: [{ text: 'unused' }],
     },
@@ -494,6 +498,7 @@ test('tui and chat: /mcp lists connected servers and tools and closes cleanly on
       sessionDir,
       '--config',
       'none',
+      '--trust-project',
     ],
     chatCap.io,
   );

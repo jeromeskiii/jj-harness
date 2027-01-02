@@ -167,6 +167,12 @@ export function checkHooks(config) {
   return ok('hooks', parts.join(', '));
 }
 
+export function checkProjectTrust(config) {
+  const files = config.untrustedProjectFiles ?? [];
+  if (files.length === 0) return skip('trust', 'no untrusted project config');
+  return warn('trust', `ignored until trusted: ${files.join(', ')} (start jjh here to review, or pass --trust-project)`);
+}
+
 export function checkMemory(config) {
   if (config.memory === null) return skip('memory', 'disabled (--memory none / JJH_MEMORY=off)');
   const sources = listMemorySources(config);
@@ -192,6 +198,7 @@ export async function runDoctor(config, { online = false, run = defaultRun, fetc
     await checkMcp(config),
     checkCommands(config),
     checkHooks(config),
+    checkProjectTrust(config),
     checkMemory(config),
   ];
   return { ok: checks.every((c) => c.status !== 'fail'), checks };
