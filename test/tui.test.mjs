@@ -29,6 +29,10 @@ import {
   wrapText,
 } from '../src/cli/tui.mjs';
 
+// Pin a UTF-8 locale so glyph assertions do not depend on the host OS: Windows CI has no
+// WT_SESSION or TERM_PROGRAM, so detectUnicode would otherwise pick the ASCII glyph set.
+const UNICODE_IO_ENV = { LANG: 'en_US.UTF-8' };
+
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
 const plain = (text) => String(text).replace(ANSI, '');
 
@@ -381,7 +385,7 @@ test('tui sanitizes ANSI/OSC/control sequences and restores terminal on SIGTERM'
   const proc = new EventEmitter();
   const running = runTui({
     options: { provider: 'mock', workspaceRoot: ws, sessionPath: join(ws, 'sigterm.jsonl') },
-    io: { stdin: input, stdout: output, process: proc },
+    io: { env: UNICODE_IO_ENV, stdin: input, stdout: output, process: proc },
   });
   await waitFor(() => output.chunks.length > 0, 'first frame');
   proc.emit('SIGTERM');
@@ -535,7 +539,7 @@ test('tui shutdown waits for in-flight turn before sealing and never renders aft
   const proc = new EventEmitter();
   const running = runTui({
     options: { provider: 'mock', workspaceRoot: ws, sessionPath },
-    io: { stdin: input, stdout: output, process: proc },
+    io: { env: UNICODE_IO_ENV, stdin: input, stdout: output, process: proc },
     runtime,
   });
 
@@ -599,7 +603,7 @@ test('tui footer sanitizes escape sequences and newlines in session path', async
   const proc = new EventEmitter();
   const running = runTui({
     options: { provider: 'mock', workspaceRoot: ws },
-    io: { stdin: input, stdout: output, process: proc },
+    io: { env: UNICODE_IO_ENV, stdin: input, stdout: output, process: proc },
     runtime: { session: fakeSession, run: base.run },
   });
   await waitFor(() => output.chunks.length > 0, 'first frame');
@@ -668,6 +672,7 @@ test('tui shutdown waits for active run before sealing on SIGTERM', async () => 
     options: { provider: 'openai', model: 'gpt-4o-mini' },
     opts: {},
     io: {
+      env: UNICODE_IO_ENV,
       stdin: input,
       stdout: output,
       stderr: { write: (s) => stderr.push(s) },
@@ -762,7 +767,7 @@ test('tui restores terminal modes and exits 130 on external SIGINT', async () =>
   const proc = new EventEmitter();
   const running = runTui({
     options: { provider: 'mock', workspaceRoot: ws, sessionPath: join(ws, 'sigint.jsonl') },
-    io: { stdin: input, stdout: output, process: proc },
+    io: { env: UNICODE_IO_ENV, stdin: input, stdout: output, process: proc },
   });
   await waitFor(() => output.chunks.length > 0, 'first frame');
   proc.emit('SIGINT');
@@ -899,7 +904,7 @@ test('tui: mouse wheel scroll badge, Ctrl+O collapsible tool output, and slash c
   const output = new FakeOutput(90, 16);
   const running = runTui({
     options: { provider: 'mock', model: 'initial-model', workspaceRoot: ws },
-    io: { stdin: input, stdout: output, process: new EventEmitter() },
+    io: { env: UNICODE_IO_ENV, stdin: input, stdout: output, process: new EventEmitter() },
     runtime,
   });
 
@@ -951,7 +956,7 @@ test('tui sessionInfo handles Windows backslash paths cleanly', async () => {
   const output = new FakeOutput(90, 14);
   const running = runTui({
     options: { provider: 'mock', workspaceRoot: ws },
-    io: { stdin: input, stdout: output, process: new EventEmitter() },
+    io: { env: UNICODE_IO_ENV, stdin: input, stdout: output, process: new EventEmitter() },
     runtime: { ...base, session: fakeSession },
   });
   await waitFor(() => output.text().includes('my-jj-repo'), 'header with windows folder name');
